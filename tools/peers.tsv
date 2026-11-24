@@ -26,6 +26,7 @@ libdeflate-gzip	gzip	extended	1-12	1	6	12	full-buffer	yes	hint	yes
 libdeflate-zlib	zlib	extended	1-12	1	6	12	full-buffer	-	-	-
 gnu-gzip	gzip	extended	1-9	1	5	9	streaming	yes	yes	yes
 system-zlib	zlib	extended	0-9	1	5	9	streaming	-	-	-
+zflate-zlib	zlib	extended	1-12	1	6	12	full-buffer	-	-	-
 pigz	gzip	all	0-9	1	5	9	streaming	yes	yes	yes
 flate2-miniz	gzip	all	0-9	1	5	9	streaming	yes	yes	yes
 flate2-zlib-rs	gzip	all	0-9	1	5	9	streaming	yes	yes	yes
@@ -36,3 +37,4 @@ system-deflate	deflate	extended	0-9	1	5	9	streaming	-	-	-
 zipir-bgzf	bgzf	prime	1 5 9	1	5	9	streaming	-	-	-
 bgzip-libdeflate	bgzf	prime	0-9	1	5	9	streaming	-	-	-
 bgzip-zlib-ng	bgzf	prime	0-9	1	5	9	streaming	-	-	-
+zflate-bgzf	bgzf	prime	1-12	1	6	12	full-buffer	-	-	-

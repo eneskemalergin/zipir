@@ -39,6 +39,7 @@ ISAL_SHA256=d9f7179ab0e14a3db9b610fac22793854a1435e8423ec9ce07f4cbedc5f92f5e
 FLATE2_MINIZ_VERSION=1.1.10
 FLATE2_ZLIB_RS_VERSION=1.1.10
 ZLIB_RS_VERSION=0.6.7
+ZFLATE_VERSION=1.0.0
 ZLIB_NG_VERSION=2.3.3
 ZLIB_NG_URL=https://github.com/zlib-ng/zlib-ng/archive/refs/tags/2.3.3.tar.gz
 ZLIB_NG_SHA256=f9c65aa9c852eb8255b636fd9f07ce1c406f061ec19a2e7d508b318ca0c907d1
@@ -68,12 +69,12 @@ require_linux_x64() {
     [[ "$(uname -s)" == Linux && "$(uname -m)" == x86_64 ]] || die "${0##*/} supports Linux x86_64 only"
 }
 
-# Scratch space under /tmp. On exit its top-level files are removed one by one and the directory
-# is removed only if that leaves it empty; nothing is deleted recursively, so build trees stay in
-# /tmp (cleared at restart) and their path is printed. KEEP_TOOL_WORK=1 keeps everything. A script
+# Scratch space under $TMPDIR (default /tmp). On exit its top-level files are removed one by one and
+# the directory is removed only if that leaves it empty; nothing is deleted recursively, so build
+# trees stay there and their path is printed. KEEP_TOOL_WORK=1 keeps everything. A script
 # may define cleanup_extra for its own state.
 make_work() {
-    [[ -n "$WORK" ]] || WORK="$(mktemp -d "/tmp/zipir-$1.XXXXXX")"
+    [[ -n "$WORK" ]] || WORK="$(mktemp -d "${TMPDIR:-/tmp}/zipir-$1.XXXXXX")"
 }
 
 on_exit() {
@@ -107,6 +108,7 @@ version_for() {
         igzip) printf '%s\n' "$ISAL_VERSION" ;;
         flate2-miniz) printf '%s\n' "$FLATE2_MINIZ_VERSION" ;;
         flate2-zlib-rs) printf '%s\n' "$FLATE2_ZLIB_RS_VERSION" ;;
+        zflate-zlib | zflate-bgzf) printf '%s\n' "$ZFLATE_VERSION" ;;
         zlib-ng | zlib-ng-zlib | zlib-ng-deflate) printf '%s\n' "$ZLIB_NG_VERSION" ;;
         bgzip | bgzip-libdeflate | bgzip-zlib-ng) printf '%s\n' "$HTSLIB_VERSION" ;;
         *) usage_error "unknown tool: $1" ;;
@@ -467,7 +469,7 @@ tool_version_text() {
 
 # Sets CMD to the argv of TOOL doing OP (compress or decompress) at LEVEL on IN (- is stdin).
 # CMD_STDOUT=1 when the tool writes to stdout; otherwise the output path follows CMD.
-# EXPECTED is the plaintext size, passed only to the libdeflate adapters (full-buffer decode).
+# EXPECTED is the plaintext size, passed only to the libdeflate and zflate zlib adapters (full-buffer decode).
 tool_cmd() {
     local tool="$1" op="$2" level="$3" in="$4" expected="${5:-}" bin file=()
     bin="$(tool_path "$tool")"
@@ -487,7 +489,7 @@ tool_cmd() {
         # One thread; bgzip reads stdin when no file is named. Text is split at lines by default.
         bgzip-*:compress) CMD=("$bin" -@1 -l "$level" -c "${file[@]}") ;;
         bgzip-*:decompress) CMD=("$bin" -@1 -d -c "${file[@]}") ;;
-        libdeflate-zlib:decompress | libdeflate-deflate:decompress)
+        libdeflate-zlib:decompress | libdeflate-deflate:decompress | zflate-zlib:decompress)
             CMD_STDOUT=0
             CMD=("$bin" decompress)
             [[ -z "$expected" ]] || CMD+=(--expected-output-bytes "$expected")

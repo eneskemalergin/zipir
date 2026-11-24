@@ -198,6 +198,7 @@ check_target() {
         libdeflate-gzip | igzip) forbidden='libdeflate|libisal|libigzip' ;;
         libdeflate-zlib | libdeflate-deflate) forbidden='libz\.so|libdeflate|libisal|libigzip' ;;
         flate2-miniz | flate2-zlib-rs) forbidden='libz\.so|libminiz|libdeflate' ;;
+        zflate-zlib | zflate-bgzf) forbidden='libz\.so|libdeflate' ;;
         zlib-ng | zlib-ng-zlib | zlib-ng-deflate) forbidden='libz\.so|libdeflate|libisal' ;;
         bgzip) forbidden='libdeflate|libisal|libhts\.so' ;;
         bgzip-libdeflate) forbidden='libdeflate\.so|libisal|libhts\.so' ;;
@@ -237,6 +238,20 @@ build_flate2() {
         cargo build --locked --release --manifest-path "$TOOLS_DIR/rust/$name/Cargo.toml" -j "$TOOL_JOBS"
     publish "$name" "$work/target/release/$name" "crates.io flate2 $backend via tracked Cargo.lock" \
         "$(rustc --version)" "cargo-release;${backend%% *};target-cpu=native;ST"
+}
+
+# One zflate adapter binary serves both formats; it picks zlib or BGZF from the name it runs as.
+build_zflate() {
+    local name="$1" work="$WORK/zflate"
+    require_command cargo rustc
+    if [[ ! -x "$work/target/release/zflate-peer" ]]; then
+        mkdir -p "$work/cargo-home" "$work/target"
+        printf 'build: zflate %s\n' "$ZFLATE_VERSION"
+        CARGO_HOME="$work/cargo-home" CARGO_TARGET_DIR="$work/target" RUSTFLAGS='-C target-cpu=native' \
+            cargo build --locked --release --manifest-path "$TOOLS_DIR/rust/zflate/Cargo.toml" -j "$TOOL_JOBS"
+    fi
+    publish "$name" "$work/target/release/zflate-peer" "crates.io zflate $ZFLATE_VERSION via tracked Cargo.lock" \
+        "$(rustc --version)" "cargo-release;full-buffer;target-cpu=native;ST"
 }
 
 # libdeflate static library plus its gzip CLI, built once per run.
@@ -281,6 +296,7 @@ build_target() {
     case "$name" in
         std-gzip | std-zlib | zipir-*) build_zig_adapter "$name" ;;
         flate2-miniz | flate2-zlib-rs) build_flate2 "$name" ;;
+        zflate-zlib | zflate-bgzf) build_zflate "$name" ;;
         gnu-gzip | pigz)
             [[ "$(tool_version_text "$name")" == "$(version_for "$name")" ]] ||
                 die "host $name is $(tool_version_text "$name"), pin is $(version_for "$name")"
