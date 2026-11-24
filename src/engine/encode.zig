@@ -830,9 +830,10 @@ pub const Encoder = struct {
             self.icf_count = 0;
         }
         std.debug.assert(preset != .fast);
-        const budget: usize = if (preset == .dense) 160 else if (block) 32 else 12;
-        const nice: usize = if (preset == .dense) 258 else if (block) 258 else 96;
-        const lazy_below: usize = if (preset == .dense) 32 else if (block) 32 else 16;
+        const dense = comptime key == 4;
+        const budget: usize = if (dense) 100 else if (block) 32 else 12;
+        const nice: usize = if (dense) 130 else if (block) 258 else 96;
+        const lazy_below: usize = if (dense) nice else if (block) 32 else 16;
         var p = start;
         var n = self.icf_count;
         var held: ?u8 = null;
@@ -908,12 +909,16 @@ pub const Encoder = struct {
             if (p + 3 <= end) self.insert(p, m_hash);
             if (m.len >= 3 and m.len < lazy_below and p + 3 < end) {
                 pending_hash = self.hash(p + 1, end, key);
-                const next = self.findLonger(p + 1, end, if (preset == .dense) 64 else if (block) 16 else @min(budget, 8), nice, pending_hash, m.len);
-                if (next.len > m.len) {
+                const next = self.findLonger(p + 1, end, if (dense) 50 else if (block) 16 else @min(budget, 8), nice, pending_hash, if (dense) m.len - 1 else m.len);
+                const better = if (dense)
+                    next.len >= m.len and 4 * (next.len - m.len) + @as(usize, std.math.log2_int(usize, m.dist)) > 2 + @as(usize, std.math.log2_int(usize, @max(next.dist, 1)))
+                else
+                    next.len > m.len;
+                if (better) {
                     pending = next;
                     pending_pos = p + 1;
                     m.len = 2;
-                } else if (preset == .dense and p + 4 < end) {
+                } else if (!dense and preset == .dense and p + 4 < end) {
                     const hash2 = self.hash(p + 2, end, key);
                     const next2 = self.findLonger(p + 2, end, 16, nice, hash2, m.len + 1);
                     if (next2.len > m.len + 1) {
