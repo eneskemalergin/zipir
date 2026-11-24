@@ -6,6 +6,8 @@
 //! (MIT; its notice is in `NOTICE`): an 11-bit literal/length root and an 8-bit distance root with subtables.
 //! The owner of a `PairSession` that sets `pairs` before `begin` gets dynamic tables whose root entries also hold two
 //! literals where both codes fit the root. It pays when a table decodes many symbols; output and errors do not change.
+//! With `pairs_by_lengths` also set, each dynamic block gets pairs only when its literal code lengths cover at least
+//! `PAIR_MASS` of the 2048 root entries with pairs, for owners that do not know a stream's sizes.
 
 const std = @import("std");
 const copy = @import("../kernel/copy.zig");
@@ -217,6 +219,7 @@ const FAST_READ = loop.READ;
 const TAIL_RUN = 16;
 
 const PAIRS_MIN_INPUT = 2048;
+const PAIR_MASS = 64;
 
 const RUN_SLACK = 144;
 
@@ -226,6 +229,16 @@ const REVERSED: [1 << LIT_TABLEBITS]u16 = blk: {
     for (&r, 0..) |*e, i| e.* = @bitReverse(@as(u16, i)) >> (16 - LIT_TABLEBITS);
     break :blk r;
 };
+
+fn pairMass(lens: []const u4) u64 {
+    var count: [16]u64 = @splat(0);
+    for (lens[0..256]) |len| count[len] += 1;
+    var mass: u64 = 0;
+    for (1..LIT_TABLEBITS) |a| {
+        for (1..LIT_TABLEBITS + 1 - a) |b| mass += (count[a] * count[b]) << @intCast(LIT_TABLEBITS - a - b);
+    }
+    return mass;
+}
 
 pub fn pairsPay(compressed: usize, output: usize) bool {
     return compressed >= PAIRS_MIN_INPUT and compressed *| 8 >= output;
@@ -276,6 +289,8 @@ fn SessionOf(comptime Check: type, comptime can_pair: bool) type {
         block: Block = .end,
         final: bool = false,
         pairs: if (can_pair) bool else void = if (can_pair) false else {},
+        pairs_by_lengths: if (can_pair) bool else void = if (can_pair) false else {},
+        block_pairs: if (can_pair) bool else void = if (can_pair) false else {},
         stored_left: usize = 0,
         match_distance: usize = 0,
         match_left: usize = 0,
@@ -374,7 +389,7 @@ fn SessionOf(comptime Check: type, comptime can_pair: bool) type {
                 },
                 .dynamic => {
                     const h: Huff = .{ .lit = &self.tables.lit, .dist = &self.tables.dist, .lit_mask = (@as(u64, 1) << @intCast(self.tables.lit_bits)) - 1 };
-                    const stop = if (can_pair and self.pairs) try @call(.never_inline, decodeHuff, .{ self, h, true }) else try decodeHuff(self, h, false);
+                    const stop = if (can_pair and self.block_pairs) try @call(.never_inline, decodeHuff, .{ self, h, true }) else try decodeHuff(self, h, false);
                     switch (stop) {
                         .end => self.block = .header,
                         .full => return self.full(),
@@ -405,7 +420,8 @@ fn SessionOf(comptime Check: type, comptime can_pair: bool) type {
             const total_lens: usize = hlit + hdist;
             try readDynLens(br, clen_first[0..], lens[0..total_lens]);
             if (lens[256] == 0) return error.BadHuffman;
-            self.tables.lit_bits = if (can_pair and self.pairs)
+            if (can_pair) self.block_pairs = self.pairs and (!self.pairs_by_lengths or pairMass(lens[0..hlit]) >= PAIR_MASS);
+            self.tables.lit_bits = if (can_pair and self.block_pairs)
                 try @call(.never_inline, buildTable, .{ &self.tables.lit, lens[0..hlit], &lit_results, LIT_TABLEBITS, true, true })
             else
                 try buildTable(&self.tables.lit, lens[0..hlit], &lit_results, LIT_TABLEBITS, true, false);

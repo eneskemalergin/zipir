@@ -174,7 +174,10 @@ pub fn Decompressor(comptime Framing: type) type {
                             break;
                         }
                         self.check = Check.init();
-                        if (@hasDecl(Framing, "pairs")) self.session.pairs = self.framing.pairs();
+                        if (@hasDecl(Framing, "pairs")) {
+                            self.session.pairs = self.framing.pairs();
+                            self.session.pairs_by_lengths = @hasDecl(Framing, "pairs_by_lengths");
+                        }
                         self.session.begin(&self.br, &self.check);
                         self.phase = .body;
                     },
