@@ -865,6 +865,8 @@ pub const Encoder = struct {
             self.icf_count = n;
             return;
         }
+        var ahead_pos: usize = std.math.maxInt(usize);
+        var ahead_hash: usize = 0;
         while (p < end) {
             var m: Match = undefined;
             var m_hash: usize = undefined;
@@ -875,7 +877,12 @@ pub const Encoder = struct {
                 if (p + 3 <= end) m_hash = self.hash(p, end, key) else m_hash = 0;
                 m = .{};
             } else if (p + 3 <= end) {
-                m_hash = self.hash(p, end, key);
+                m_hash = if (ahead_pos == p) ahead_hash else self.hash(p, end, key);
+                if (p + 4 <= end) {
+                    ahead_pos = p + 1;
+                    ahead_hash = self.hash(p + 1, end, key);
+                    @prefetch(&self.head[ahead_hash], .{});
+                }
                 m = self.find(p, end, budget, nice, m_hash);
             } else {
                 m = .{};
