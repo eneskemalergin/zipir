@@ -10,7 +10,7 @@ cd "$(dirname "$0")"
 self_check=false
 if [[ "${1:-}" == --self-check ]]; then
     self_check=true
-    runs=2000000
+    runs=10000000
     log=${2:-$(mktemp /var/tmp/zipir-fuzz-check.XXXXXX)}
 else
     runs=${1:?usage: fuzz.sh RUNS [LOG] | fuzz.sh --self-check [LOG]}

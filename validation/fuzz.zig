@@ -4,13 +4,17 @@
 //! read sizes, and buffer sizes ends in success within its output limit or a documented error; the slice decoder and
 //! the reader agree; a BGZF block decodes as its gzip member does (pair tables against none); zipir and std's flate
 //! give the same bytes where both decode; every compressor round-trips. `-Dplanted` builds only a target with a planted
-//! crash, which `fuzz.sh --self-check` requires a campaign to find.
+//! crash, which `fuzz.sh --self-check` requires a campaign to find. The structure-aware tar target is `fuzz_tar.zig`.
 
 const std = @import("std");
 const zipir = @import("zipir");
 const support = @import("support");
 const fixtures = @import("fixtures");
 const planted_build = @import("fuzz_options").planted;
+
+test {
+    _ = @import("fuzz_tar.zig");
+}
 
 const Smith = std.testing.Smith;
 const LIMIT = 1 << 20;
