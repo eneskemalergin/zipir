@@ -101,16 +101,18 @@ const EncodeTree = struct {
     fn build(self: *EncodeTree, freq: []const u32, max_bits: u4) bool {
         var keys: [288]u64 = undefined;
         var n: usize = 0;
-        @memset(&self.lens, 0);
+        @memset(self.lens[0..freq.len], 0);
         for (freq, 0..) |f, i| {
-            if (f == 0) continue;
             keys[n] = @as(u64, f) << 9 | i;
-            n += 1;
+            n += @intFromBool(f != 0);
         }
         if (n == 0) return false;
         if (n == 1) {
             self.lens[@intCast(keys[0] & 511)] = 1;
-            return self.canonical();
+            var one: [16]u32 = @splat(0);
+            one[1] = 1;
+            self.assignCodes(freq.len, &one);
+            return true;
         }
         sortKeys(keys[0..n]);
         var a: [288]u32 = undefined;
@@ -182,41 +184,60 @@ const EncodeTree = struct {
                 self.lens[@intCast(keys[s] & 511)] = @intCast(l);
             }
         }
-        return self.canonical();
+        self.assignCodes(freq.len, count[0..16]);
+        return true;
+    }
+
+    fn assignCodes(self: *EncodeTree, symbols: usize, count: *const [16]u32) void {
+        var next: [16]u16 = undefined;
+        var code: u32 = 0;
+        next[0] = 0;
+        for (1..16) |l| {
+            code = (code + count[l - 1]) << 1;
+            next[l] = @truncate(code);
+        }
+        for (self.lens[0..symbols], self.codes[0..symbols]) |len, *c| {
+            c.* = bitReverse(next[len], len);
+            next[len] +%= @intFromBool(len != 0);
+        }
     }
 
     fn sortKeys(keys: []u64) void {
         var top: u64 = 0;
         for (keys) |k| top |= k;
-        if (keys.len < 64 or top >> 9 >= 1 << 18) return std.sort.pdq(u64, keys, {}, std.sort.asc(u64));
+        const freq_bits = 64 - @clz(top >> 9);
+        if (freq_bits > 18) return std.sort.pdq(u64, keys, {}, std.sort.asc(u64));
+        const passes = (freq_bits + 5) / 6;
         var other: [288]u64 = undefined;
         var from = keys;
         var to: []u64 = other[0..keys.len];
         inline for (0..3) |pass| {
-            const shift = 9 + 6 * pass;
-            var start: [64]u16 = @splat(0);
-            for (from) |k| start[@intCast((k >> shift) & 63)] += 1;
-            var sum: u16 = 0;
-            for (&start) |*c| {
-                const here = c.*;
-                c.* = sum;
-                sum += here;
+            if (pass < passes) {
+                const shift = 9 + 6 * pass;
+                var start: [64]u16 = @splat(0);
+                for (from) |k| start[@intCast((k >> shift) & 63)] += 1;
+                var sum: u16 = 0;
+                for (&start) |*c| {
+                    const here = c.*;
+                    c.* = sum;
+                    sum += here;
+                }
+                for (from) |k| {
+                    const b: usize = @intCast((k >> shift) & 63);
+                    to[start[b]] = k;
+                    start[b] += 1;
+                }
+                const swap = from;
+                from = to;
+                to = swap;
             }
-            for (from) |k| {
-                const b: usize = @intCast((k >> shift) & 63);
-                to[start[b]] = k;
-                start[b] += 1;
-            }
-            const swap = from;
-            from = to;
-            to = swap;
         }
-        @memcpy(keys, from);
+        if (from.ptr != keys.ptr) @memcpy(keys, from);
     }
 
-    fn canonical(self: *EncodeTree) bool {
-        buildCodes(&self.lens, &self.codes, .symbols) catch return false;
-        for (self.lens, &self.codes) |n, *code| code.* = bitReverse(code.*, n);
+    fn canonical(self: *EncodeTree, count: usize) bool {
+        buildCodes(self.lens[0..count], self.codes[0..count], .symbols) catch return false;
+        for (self.lens[0..count], self.codes[0..count]) |n, *code| code.* = bitReverse(code.*, n);
         return true;
     }
 };
@@ -284,14 +305,14 @@ const FIXED_LIT: EncodeTree = blk: {
     @setEvalBranchQuota(10000);
     var tree: EncodeTree = .{};
     tree.lens = FIXED_LIT_LENS;
-    if (!tree.canonical()) @compileError("invalid fixed Huffman tree");
+    if (!tree.canonical(288)) @compileError("invalid fixed Huffman tree");
     break :blk tree;
 };
 const FIXED_DIST: EncodeTree = blk: {
     @setEvalBranchQuota(10000);
     var tree: EncodeTree = .{};
     @memcpy(tree.lens[0..32], &FIXED_DIST_LENS);
-    if (!tree.canonical()) @compileError("invalid fixed Huffman tree");
+    if (!tree.canonical(32)) @compileError("invalid fixed Huffman tree");
     break :blk tree;
 };
 
@@ -300,6 +321,7 @@ pub const Preset = enum(u4) { fast = 1, even = 5, dense = 9 };
 const ICF_NONE: u32 = 30;
 const ICF_LITERAL: u32 = 31;
 const ICF_CAP = WINDOW + 4;
+const ICF_DIRECT = 256;
 
 const FAST_HASH = 32768;
 const SPARSE_CLEAR = 2048;
@@ -927,6 +949,27 @@ pub const Encoder = struct {
         return n;
     }
 
+    fn costs(lit_freq: *const [286]u32, dist_freq: *const [30]u32, lit: *const EncodeTree, dist: *const EncodeTree) [2]u64 {
+        var dynamic: u64 = 0;
+        var fixed: u64 = 0;
+        var extra: u64 = 0;
+        for (lit_freq[0..257], lit.lens[0..257], FIXED_LIT.lens[0..257]) |f, d, x| {
+            dynamic += @as(u64, f) * d;
+            fixed += @as(u64, f) * x;
+        }
+        for (lit_freq[257..], lit.lens[257..286], FIXED_LIT.lens[257..286], LEN_EXTRA) |f, d, x, e| {
+            dynamic += @as(u64, f) * d;
+            fixed += @as(u64, f) * x;
+            extra += @as(u64, f) * e;
+        }
+        for (dist_freq, dist.lens[0..30], FIXED_DIST.lens[0..30], DIST_EXTRA[0..30]) |f, d, x, e| {
+            dynamic += @as(u64, f) * d;
+            fixed += @as(u64, f) * x;
+            extra += @as(u64, f) * e;
+        }
+        return .{ dynamic + extra, fixed + extra };
+    }
+
     const Plan = struct {
         lit: EncodeTree = .{},
         dist: EncodeTree = .{},
@@ -939,7 +982,12 @@ pub const Encoder = struct {
         fixed: u64 = 0,
 
         fn init(plan: *Plan, lit_freq: *const [286]u32, dist_freq_in: *const [30]u32) void {
-            plan.* = .{};
+            plan.nl = 286;
+            plan.nd = 30;
+            plan.nc = 19;
+            plan.dynamic = std.math.maxInt(u64);
+            plan.run.count = 0;
+            plan.run.freq = @splat(0);
             var dist_freq = dist_freq_in.*;
             var sum: u32 = 0;
             for (dist_freq) |f| sum += f;
@@ -953,8 +1001,11 @@ pub const Encoder = struct {
                 plan.run.encode(lengths[0 .. plan.nl + plan.nd]);
                 if (plan.code.build(&plan.run.freq, 7)) {
                     while (plan.nc > 4 and plan.code.lens[CLEN_ORDER[plan.nc - 1]] == 0) plan.nc -= 1;
-                    plan.dynamic = 3 + 5 + 5 + 4 + 3 * plan.nc + cost(lit_freq, dist_freq_in, &plan.lit, &plan.dist);
+                    const both = costs(lit_freq, dist_freq_in, &plan.lit, &plan.dist);
+                    plan.dynamic = 3 + 5 + 5 + 4 + 3 * plan.nc + both[0];
                     for (plan.run.symbols[0..plan.run.count], plan.run.widths[0..plan.run.count]) |sym, w| plan.dynamic += plan.code.lens[sym] + @as(u8, w);
+                    plan.fixed = 3 + both[1];
+                    return;
                 }
             }
             plan.fixed = 3 + cost(lit_freq, dist_freq_in, &FIXED_LIT, &FIXED_DIST);
@@ -1052,19 +1103,27 @@ pub const Encoder = struct {
     }
 
     fn emitIcf(tokens: []const u32, bits: *BitWriter, lit: *const EncodeTree, dist: *const EncodeTree) EncodeError!void {
-        var first: [513]u64 = undefined;
-        for (first[0..256], 0..) |*e, s| e.* = lit.codes[s] | (@as(u64, lit.lens[s]) << 32);
-        first[256] = 0;
-        for (first[257..], 3..) |*e, len| {
+        var tables: IcfTables = undefined;
+        if (tokens.len <= ICF_DIRECT) return writeIcf(true, tokens, bits, lit, dist, &tables);
+        for (tables.first[0..256], 0..) |*e, s| e.* = lit.codes[s] | (@as(u64, lit.lens[s]) << 32);
+        tables.first[256] = 0;
+        for (tables.first[257..], 3..) |*e, len| {
             const l = LEN_CODE[len - 3];
             const code_len: u6 = lit.lens[257 + @as(usize, l)];
             const extra = @as(u64, len) - LEN_BASE[l];
             e.* = (lit.codes[257 + @as(usize, l)] | (extra << code_len)) | (@as(u64, code_len + LEN_EXTRA[l]) << 32);
         }
-        var second: [ICF_LITERAL + 256]u64 = undefined;
-        for (second[0..30], 0..) |*e, c| e.* = dist.codes[c] | (@as(u64, dist.lens[c]) << 32) | (@as(u64, DIST_EXTRA[c]) << 40);
-        second[ICF_NONE] = 0;
-        for (second[ICF_LITERAL..], 0..) |*e, s| e.* = lit.codes[s] | (@as(u64, lit.lens[s]) << 32);
+        for (tables.second[0..30], 0..) |*e, c| e.* = dist.codes[c] | (@as(u64, dist.lens[c]) << 32) | (@as(u64, DIST_EXTRA[c]) << 40);
+        tables.second[ICF_NONE] = 0;
+        @memcpy(tables.second[ICF_LITERAL..], tables.first[0..256]);
+        return writeIcf(false, tokens, bits, lit, dist, &tables);
+    }
+
+    const IcfTables = struct { first: [513]u64, second: [ICF_LITERAL + 256]u64 };
+
+    fn writeIcf(comptime direct: bool, tokens: []const u32, bits: *BitWriter, lit: *const EncodeTree, dist: *const EncodeTree, tables: *const IcfTables) EncodeError!void {
+        const first = &tables.first;
+        const second = &tables.second;
         try bits.drain();
         const w = bits.writer;
         var i: usize = 0;
@@ -1075,8 +1134,8 @@ pub const Encoder = struct {
             var count: u32 = bits.count;
             std.debug.assert(count <= 7);
             while (i + 2 <= tokens.len and buf.len - pos >= 16) : (i += 2) {
-                const c0 = icfCode(tokens[i], &first, &second);
-                const c1 = icfCode(tokens[i + 1], &first, &second);
+                const c0 = if (direct) icfDirect(tokens[i], lit, dist) else icfCode(tokens[i], first, second);
+                const c1 = if (direct) icfDirect(tokens[i + 1], lit, dist) else icfCode(tokens[i + 1], first, second);
                 if (c0.len + c1.len <= 56) {
                     value |= (c0.bits | (c1.bits << @intCast(c0.len))) << @intCast(count);
                     count += c0.len + c1.len;
@@ -1096,7 +1155,7 @@ pub const Encoder = struct {
                 count &= 7;
             }
             while (i < tokens.len and buf.len - pos >= 8) : (i += 1) {
-                const code = icfCode(tokens[i], &first, &second);
+                const code = if (direct) icfDirect(tokens[i], lit, dist) else icfCode(tokens[i], first, second);
                 value |= code.bits << @intCast(count);
                 count += code.len;
                 std.mem.writeInt(u64, buf[pos..][0..8], value, .little);
@@ -1108,7 +1167,7 @@ pub const Encoder = struct {
             bits.value = value;
             bits.count = count;
             if (i == tokens.len) break;
-            const code = icfCode(tokens[i], &first, &second);
+            const code = if (direct) icfDirect(tokens[i], lit, dist) else icfCode(tokens[i], first, second);
             i += 1;
             try bits.put(@as(u16, @truncate(code.bits)), @intCast(@min(code.len, 16)));
             if (code.len > 16) try bits.put(@as(u16, @truncate(code.bits >> 16)), @intCast(@min(code.len - 16, 16)));
@@ -1119,6 +1178,36 @@ pub const Encoder = struct {
     }
 
     const IcfCode = struct { bits: u64, len: u32 };
+
+    inline fn icfDirect(t: u32, lit: *const EncodeTree, dist: *const EncodeTree) IcfCode {
+        const i = t & 0x3ff;
+        var a_bits: u64 = 0;
+        var a_len: u6 = 0;
+        if (i < 256) {
+            a_bits = lit.codes[i];
+            a_len = lit.lens[i];
+        } else if (i > 256) {
+            const len = i - 254;
+            const l = LEN_CODE[len - 3];
+            const code_len: u6 = lit.lens[257 + @as(usize, l)];
+            a_bits = lit.codes[257 + @as(usize, l)] | (@as(u64, len - LEN_BASE[l]) << code_len);
+            a_len = code_len + LEN_EXTRA[l];
+        }
+        const j = (t >> 10) & 0x1ff;
+        var b_bits: u64 = 0;
+        var b_len: u6 = 0;
+        var b_extra: u32 = 0;
+        if (j < ICF_NONE) {
+            b_bits = dist.codes[j];
+            b_len = dist.lens[j];
+            b_extra = DIST_EXTRA[j];
+        } else if (j > ICF_NONE) {
+            b_bits = lit.codes[j - ICF_LITERAL];
+            b_len = lit.lens[j - ICF_LITERAL];
+        }
+        b_bits |= @as(u64, t >> 19) << b_len;
+        return .{ .bits = a_bits | (b_bits << a_len), .len = @as(u32, a_len) + b_len + b_extra };
+    }
 
     inline fn icfCode(t: u32, first: *const [513]u64, second: *const [ICF_LITERAL + 256]u64) IcfCode {
         const a = first[t & 0x3ff];
@@ -1139,10 +1228,10 @@ const TestCheck = struct {
 };
 
 test "[edge] - [deflate encoder]: over-depth encoding trees are shortened to complete limited codes" {
-    var tree: EncodeTree = .{};
     var fib: [25]u32 = @splat(1);
     for (2..fib.len) |i| fib[i] = fib[i - 1] + fib[i - 2];
     for ([_]struct { symbols: usize, limit: u4 }{ .{ .symbols = 25, .limit = 15 }, .{ .symbols = 19, .limit = 7 } }) |case| {
+        var tree: EncodeTree = .{};
         const freq = fib[0..case.symbols];
         try std.testing.expect(tree.build(freq, case.limit));
         var kraft: u32 = 0;
@@ -1157,6 +1246,7 @@ test "[edge] - [deflate encoder]: over-depth encoding trees are shortened to com
         try std.testing.expectEqual(@as(u32, 1) << @as(u5, case.limit), kraft);
         for (tree.lens[case.symbols..]) |len| try std.testing.expectEqual(@as(u4, 0), len);
     }
+    var tree: EncodeTree = .{};
     var freq: [25]u32 = @splat(0);
     freq[9] = 1;
     try std.testing.expect(tree.build(&freq, 15));
