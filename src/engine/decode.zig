@@ -386,15 +386,19 @@ fn SessionOf(comptime Check: type, comptime can_pair: bool) type {
 
         fn readTables(self: *Self) DecodeError!void {
             const br = self.br;
-            const hlit = try br.get(5) + 257;
-            const hdist = try br.get(5) + 1;
-            const hclen = try br.get(4) + 4;
-            if (hlit > 286 or hdist > 30 or hclen > 19) return error.BadHuffman;
+            const counts = try br.get(14);
+            const hlit = (counts & 31) + 257;
+            const hdist = ((counts >> 5) & 31) + 1;
+            const hclen = (counts >> 10) + 4;
+            if (hlit > 286 or hdist > 30) return error.BadHuffman;
             var clens: [19]u4 = .{0} ** 19;
-            var ci: u32 = 0;
-            while (ci < hclen) : (ci += 1) {
-                clens[CLEN_ORDER[ci]] = @intCast(try br.get(3));
+            try br.need(3 * hclen);
+            var packed_lens = br.bits;
+            for (CLEN_ORDER[0..hclen]) |symbol| {
+                clens[symbol] = @intCast(packed_lens & 7);
+                packed_lens >>= 3;
             }
+            br.consume(3 * hclen);
             var clen_first: [1 << 7]Entry = undefined;
             try fillFirst(clen_first[0..], 7, clens[0..19]);
             var lens: [318 + RUN_SLACK]u4 = undefined;
@@ -884,6 +888,17 @@ fn decodeTail(ctx: anytype, h: Huff, comptime pairs: bool) DecodeError!bool {
             bitsleft -%= code.bits;
             output[out] = @truncate(entry >> 16);
             out += 1;
+            if (!pairs) {
+                inline for (0..2) |_| {
+                    if (out == output.len) break;
+                    const next = lookupCareful(h.lit, h.lit_mask, lit_bits, bitbuf, false);
+                    if (!next.ok or next.entry & LITERAL == 0) break;
+                    bitbuf >>= @as(u6, @truncate(next.bits));
+                    bitsleft -%= next.bits;
+                    output[out] = @truncate(next.entry >> 16);
+                    out += 1;
+                }
+            }
             continue;
         }
         if (entry & END_OF_BLOCK != 0) {
