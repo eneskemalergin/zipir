@@ -604,6 +604,15 @@ pub const Encoder = struct {
         return best;
     }
 
+    fn minMatchFor(lit_freq: *const [286]u32) usize {
+        var distinct: usize = 0;
+        for (lit_freq[0..256]) |f| distinct += @intFromBool(f != 0);
+        if (distinct == 0) return 3;
+        const table = [_]struct { below: usize, len: usize }{ .{ .below = 6, .len = 9 }, .{ .below = 8, .len = 8 }, .{ .below = 10, .len = 7 }, .{ .below = 16, .len = 6 }, .{ .below = 45, .len = 5 }, .{ .below = 80, .len = 4 } };
+        for (table) |row| if (distinct < row.below) return row.len;
+        return 3;
+    }
+
     fn entropyBits(counts: *const [256]u32, n: usize) f64 {
         if (n == 0) return 0;
         const total: f64 = @floatFromInt(n);
@@ -867,7 +876,13 @@ pub const Encoder = struct {
         }
         var ahead_pos: usize = std.math.maxInt(usize);
         var ahead_hash: usize = 0;
+        var min_len: usize = if (key == 4) minMatchFor(&self.lit_freq) else 3;
+        var next_check = p + 4096;
         while (p < end) {
+            if (key == 4 and p >= next_check) {
+                min_len = minMatchFor(&self.lit_freq);
+                next_check = p + 4096;
+            }
             var m: Match = undefined;
             var m_hash: usize = undefined;
             if (pending.len >= 3 and pending_pos == p) {
@@ -889,6 +904,7 @@ pub const Encoder = struct {
                 m_hash = 0;
             }
             if (pending_pos == p) pending = .{};
+            if (key == 4 and m.len < min_len) m.len = 2;
             if (p + 3 <= end) self.insert(p, m_hash);
             if (m.len >= 3 and m.len < lazy_below and p + 3 < end) {
                 pending_hash = self.hash(p + 1, end, key);
