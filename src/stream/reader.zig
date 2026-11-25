@@ -40,7 +40,12 @@ pub fn Decompressor(comptime Framing: type) type {
         decoder: engine.Decoder align(8),
         input: *std.Io.Reader,
         staging: Staging,
-        session: if (@hasDecl(Framing, "pairs")) engine.PairSession(Check) else engine.Session(Check),
+        session: if (@hasDecl(Framing, "pairs_by_lengths"))
+            engine.LenPairSession(Check)
+        else if (@hasDecl(Framing, "pairs"))
+            engine.PairSession(Check)
+        else
+            engine.Session(Check),
         br: engine.BitReader,
         check: Check,
         phase: Phase,

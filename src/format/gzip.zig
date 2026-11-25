@@ -40,7 +40,7 @@ pub const Compressor = stream_writer.Compressor(CompressFraming);
 
 comptime {
     std.debug.assert(@sizeOf(Compressor) == 428632);
-    std.debug.assert(@sizeOf(Decompressor) == 175168);
+    std.debug.assert(@sizeOf(Decompressor) == 175296);
 }
 
 const format = @This();

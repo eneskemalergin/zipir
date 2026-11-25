@@ -7,7 +7,8 @@
 //! The owner of a `PairSession` that sets `pairs` before `begin` gets dynamic tables whose root entries also hold two
 //! literals where both codes fit the root. It pays when a table decodes many symbols; output and errors do not change.
 //! With `pairs_by_lengths` also set, each dynamic block gets pairs only when its literal code lengths cover at least
-//! `PAIR_MASS` of the 2048 root entries with pairs, for owners that do not know a stream's sizes.
+//! `PAIR_MASS` of the 2048 root entries with pairs, for owners that do not know a stream's sizes. A `LenPairSession`
+//! also gives those blocks entries that hold a literal below 128 and the length code after it.
 
 const std = @import("std");
 const copy = @import("../kernel/copy.zig");
@@ -264,14 +265,19 @@ pub const Stop = enum { end, full };
 const Block = enum { header, stored, fixed, dynamic, end };
 
 pub fn Session(comptime Check: type) type {
-    return SessionOf(Check, false);
+    return SessionOf(Check, .none);
 }
 
 pub fn PairSession(comptime Check: type) type {
-    return SessionOf(Check, true);
+    return SessionOf(Check, .literals);
 }
 
-fn SessionOf(comptime Check: type, comptime can_pair: bool) type {
+pub fn LenPairSession(comptime Check: type) type {
+    return SessionOf(Check, .lengths);
+}
+
+fn SessionOf(comptime Check: type, comptime mode: loop.Pairs) type {
+    const can_pair = mode != .none;
     return struct {
         const Self = @This();
 
@@ -291,6 +297,7 @@ fn SessionOf(comptime Check: type, comptime can_pair: bool) type {
         pairs: if (can_pair) bool else void = if (can_pair) false else {},
         pairs_by_lengths: if (can_pair) bool else void = if (can_pair) false else {},
         block_pairs: if (can_pair) bool else void = if (can_pair) false else {},
+        lit_lens: if (mode == .lengths) [128]u8 else void = if (mode == .lengths) undefined else {},
         stored_left: usize = 0,
         match_distance: usize = 0,
         match_left: usize = 0,
@@ -383,13 +390,16 @@ fn SessionOf(comptime Check: type, comptime can_pair: bool) type {
                     }
                     self.block = .header;
                 },
-                .fixed => switch (try decodeHuff(self, FIXED_HUFF, false)) {
+                .fixed => switch (try decodeHuff(self, FIXED_HUFF, .none)) {
                     .end => self.block = .header,
                     .full => return self.full(),
                 },
                 .dynamic => {
                     const h: Huff = .{ .lit = &self.tables.lit, .dist = &self.tables.dist, .lit_mask = (@as(u64, 1) << @intCast(self.tables.lit_bits)) - 1 };
-                    const stop = if (can_pair and self.block_pairs) try @call(.never_inline, decodeHuff, .{ self, h, true }) else try decodeHuff(self, h, false);
+                    const stop = if (can_pair and self.block_pairs)
+                        try @call(.never_inline, decodeHuff, .{ self, h, mode })
+                    else
+                        try decodeHuff(self, h, .none);
                     switch (stop) {
                         .end => self.block = .header,
                         .full => return self.full(),
@@ -425,6 +435,9 @@ fn SessionOf(comptime Check: type, comptime can_pair: bool) type {
                 try @call(.never_inline, buildTable, .{ &self.tables.lit, lens[0..hlit], &lit_results, LIT_TABLEBITS, true, true })
             else
                 try buildTable(&self.tables.lit, lens[0..hlit], &lit_results, LIT_TABLEBITS, true, false);
+            if (mode == .lengths and self.block_pairs) {
+                addLenPairs(&self.tables.lit, self.tables.lit_bits, lens[0..hlit], &self.lit_lens);
+            }
             _ = try buildTable(&self.tables.dist, lens[hlit..total_lens], &dist_results, DIST_TABLEBITS, false, false);
         }
 
@@ -506,6 +519,54 @@ fn addPairs(table: []u32, lits: *const [256]u32, starts: *const [17]u16, span: u
             const entry = LITERAL | PAIR | (first_len << 24) | (first & 0xff_0000) | span;
             for (lits[starts[second_len]..starts[second_len + 1]]) |second| {
                 table[(first & 0xffff) | ((second & 0xffff) << @intCast(first_len))] = entry | ((second >> 8) & 0xff00);
+            }
+        }
+    }
+}
+
+fn addLenPairs(table: []u32, bits: u32, lens: []const u4, lit_lens: *[128]u8) void {
+    var counts: [16]u32 = @splat(0);
+    for (lens) |len| counts[len] += 1;
+    counts[0] = 0;
+    var next: [16]u32 = undefined;
+    var code: u32 = 0;
+    for (1..16) |len| {
+        code = (code + counts[len - 1]) << 1;
+        next[len] = code;
+    }
+    const Sym = struct { rev: u32, len: u32, value: u32 };
+    var lits: [128]Sym = undefined;
+    var nlits: usize = 0;
+    var lengths: [28]Sym = undefined;
+    var nlens: usize = 0;
+    for (lens, 0..) |len, symbol| {
+        if (len == 0) {
+            if (symbol < 128) lit_lens[symbol] = 0;
+            continue;
+        }
+        const rev = @as(u32, @bitReverse(@as(u16, @intCast(next[len])))) >> @intCast(16 - @as(u32, len));
+        next[len] += 1;
+        if (symbol < 128) {
+            lit_lens[symbol] = len;
+            if (len < bits) {
+                lits[nlits] = .{ .rev = rev, .len = len, .value = @intCast(symbol) };
+                nlits += 1;
+            }
+        } else if (symbol >= 257 and symbol <= 284 and len < bits) {
+            lengths[nlens] = .{ .rev = rev, .len = len, .value = lit_results[symbol] };
+            nlens += 1;
+        }
+    }
+    for (lits[0..nlits]) |lit| {
+        for (lengths[0..nlens]) |length| {
+            const coded = lit.len + length.len;
+            if (coded > bits) continue;
+            const total = coded + (length.value & 0xff);
+            const entry = (lit.value << 24) | (length.value & 0x00ff_0000) | SUBTABLE | (coded << 8) | total;
+            const first = lit.rev | (length.rev << @intCast(lit.len));
+            var k: u32 = 0;
+            while (k < (@as(u32, 1) << @intCast(bits - coded))) : (k += 1) {
+                table[first | (k << @intCast(coded))] = entry;
             }
         }
     }
@@ -769,23 +830,28 @@ const varbits = loop.varbits;
 const subtableEntry = loop.subtableEntry;
 
 fn decodeFast(ctx: anytype, h: Huff) DecodeError!bool {
-    if (ctx.position() - ctx.stream_start >= WINDOW) return decodeFastImpl(ctx, h, true, false);
-    return decodeFastImpl(ctx, h, false, false);
+    if (ctx.position() - ctx.stream_start >= WINDOW) return decodeFastImpl(ctx, h, true, .none);
+    return decodeFastImpl(ctx, h, false, .none);
 }
 
 fn decodeFastPairs(ctx: anytype, h: Huff) DecodeError!bool {
-    if (ctx.position() - ctx.stream_start >= WINDOW) return decodeFastImpl(ctx, h, true, true);
-    return decodeFastImpl(ctx, h, false, true);
+    if (ctx.position() - ctx.stream_start >= WINDOW) return decodeFastImpl(ctx, h, true, .literals);
+    return decodeFastImpl(ctx, h, false, .literals);
 }
 
-fn decodeFastImpl(ctx: anytype, h: Huff, comptime full_history: bool, comptime pairs: bool) DecodeError!bool {
+fn decodeFastLenPairs(ctx: anytype, h: Huff) DecodeError!bool {
+    if (ctx.position() - ctx.stream_start >= WINDOW) return decodeFastImpl(ctx, h, true, .lengths);
+    return decodeFastImpl(ctx, h, false, .lengths);
+}
+
+fn decodeFastImpl(ctx: anytype, h: Huff, comptime full_history: bool, comptime pairs: loop.Pairs) DecodeError!bool {
     if (loop.has_backend and loop.useBackend()) return viaBackend(ctx, h, full_history, pairs);
     return loop.run(ctx, h.lit, h.dist, h.lit_mask, full_history, pairs);
 }
 
-fn viaBackend(ctx: anytype, h: Huff, comptime full_history: bool, comptime pairs: bool) loop.Error!bool {
+fn viaBackend(ctx: anytype, h: Huff, comptime full_history: bool, comptime pairs: loop.Pairs) loop.Error!bool {
     const br = ctx.br;
-    if (ctx.out.len - ctx.out_pos < FAST_ROOM or br.src.len - br.i < FAST_READ or br.nbits >= 64) return false;
+    if (ctx.out.len - ctx.out_pos < loop.room(pairs) or br.src.len - br.i < FAST_READ or br.nbits >= 64) return false;
     var state: loop.State = .{
         .src = br.src.ptr,
         .src_len = br.src.len,
@@ -811,37 +877,68 @@ fn viaBackend(ctx: anytype, h: Huff, comptime full_history: bool, comptime pairs
 
 const Code = struct { entry: u32, bits: u32, ok: bool };
 
-fn lookupCareful(table: [*]const u32, mask: u64, main_bits: u32, bits: u64, comptime pairs: bool) Code {
+fn Lens(comptime pairs: loop.Pairs) type {
+    return if (pairs == .lengths) *const [128]u8 else void;
+}
+
+fn lensOf(ctx: anytype, comptime pairs: loop.Pairs) Lens(pairs) {
+    return if (pairs == .lengths) &ctx.lit_lens else {};
+}
+
+fn lookupCareful(
+    table: [*]const u32,
+    mask: u64,
+    main_bits: u32,
+    bits: u64,
+    comptime pairs: loop.Pairs,
+    lens: Lens(pairs),
+) Code {
     var entry = table[@intCast(bits & mask)];
     var used: u32 = 0;
-    if (if (pairs) entry & (LITERAL | SUBTABLE) == SUBTABLE else entry & SUBTABLE != 0) {
+    if (pairs == .lengths and entry & (LITERAL | EXCEPTIONAL | SUBTABLE) == SUBTABLE) {
+        const literal = (entry >> 24) & 0x7f;
+        const len: u32 = lens[literal];
+        return .{ .entry = LITERAL | (literal << 16) | (len << 8) | len, .bits = len, .ok = true };
+    }
+    if (if (pairs != .none) entry & (LITERAL | SUBTABLE) == SUBTABLE else entry & SUBTABLE != 0) {
         used = main_bits;
         entry = subtableEntry(table, entry, bits >> @as(u6, @truncate(main_bits)));
     }
-    if (pairs and entry & LITERAL != 0) return .{ .entry = entry, .bits = used + ((entry >> @as(u5, @intCast(8 + ((entry >> 26) & 16)))) & 0xf), .ok = true };
+    if (pairs != .none and entry & LITERAL != 0) {
+        const first_bits = (entry >> @as(u5, @intCast(8 + ((entry >> 26) & 16)))) & 0xf;
+        return .{ .entry = entry, .bits = used + first_bits, .ok = true };
+    }
     if (entry & EXCEPTIONAL != 0 and entry & END_OF_BLOCK == 0) return .{ .entry = entry, .bits = 0, .ok = false };
     return .{ .entry = entry, .bits = used + ((entry >> 8) & 0xf), .ok = true };
 }
 
-fn decodeHuff(ctx: anytype, h: Huff, comptime pairs: bool) DecodeError!Stop {
+fn decodeHuff(ctx: anytype, h: Huff, comptime pairs: loop.Pairs) DecodeError!Stop {
     const br = ctx.br;
     const lit_bits: u32 = @intCast(@popCount(h.lit_mask));
     var more = true;
     while (true) {
         if (more and br.src.len - br.i < 8) {
             if (br.nbits >= 1) {
-                const code = lookupCareful(h.lit, h.lit_mask, lit_bits, br.bits, pairs);
-                if (code.ok and (if (pairs) code.entry & (LITERAL | END_OF_BLOCK) == END_OF_BLOCK else code.entry & END_OF_BLOCK != 0) and code.bits <= br.nbits) {
+                const code = lookupCareful(h.lit, h.lit_mask, lit_bits, br.bits, pairs, lensOf(ctx, pairs));
+                const ends = if (pairs != .none)
+                    code.entry & (LITERAL | END_OF_BLOCK) == END_OF_BLOCK
+                else
+                    code.entry & END_OF_BLOCK != 0;
+                if (code.ok and ends and code.bits <= br.nbits) {
                     br.consume(code.bits);
                     return .end;
                 }
             }
             more = try br.refill(8);
         }
-        if (try @call(.never_inline, if (pairs) decodeFastPairs else decodeFast, .{ ctx, h })) return .end;
+        if (try @call(.never_inline, switch (pairs) {
+            .none => decodeFast,
+            .literals => decodeFastPairs,
+            .lengths => decodeFastLenPairs,
+        }, .{ ctx, h })) return .end;
         if (try @call(.never_inline, decodeTail, .{ ctx, h, pairs })) return .end;
         try br.fill(15);
-        const code = lookupCareful(h.lit, h.lit_mask, lit_bits, br.bits, pairs);
+        const code = lookupCareful(h.lit, h.lit_mask, lit_bits, br.bits, pairs, lensOf(ctx, pairs));
         if (br.nbits < 15 and (!code.ok or code.bits > br.nbits)) return error.Truncated;
         if (!code.ok) return error.BadSymbol;
         const entry = code.entry;
@@ -861,7 +958,7 @@ fn decodeHuff(ctx: anytype, h: Huff, comptime pairs: bool) DecodeError!Stop {
         const add = if (extra != 0) try br.get(extra) else 0;
         const length: usize = (entry >> 16) + add;
         try br.fill(15);
-        const d = lookupCareful(h.dist, 0xff, DIST_TABLEBITS, br.bits, false);
+        const d = lookupCareful(h.dist, 0xff, DIST_TABLEBITS, br.bits, .none, {});
         if (br.nbits < 15 and (!d.ok or d.bits > br.nbits)) return error.Truncated;
         if (!d.ok) return error.BadSymbol;
         br.consume(d.bits);
@@ -871,7 +968,7 @@ fn decodeHuff(ctx: anytype, h: Huff, comptime pairs: bool) DecodeError!Stop {
     }
 }
 
-fn decodeTail(ctx: anytype, h: Huff, comptime pairs: bool) DecodeError!bool {
+fn decodeTail(ctx: anytype, h: Huff, comptime pairs: loop.Pairs) DecodeError!bool {
     const br = ctx.br;
     const input = br.src;
     const output = ctx.out;
@@ -896,7 +993,7 @@ fn decodeTail(ctx: anytype, h: Huff, comptime pairs: bool) DecodeError!bool {
         const symbol_bits = bitbuf;
         const symbol_left = bitsleft;
         const symbol_in = in;
-        const code = lookupCareful(h.lit, h.lit_mask, lit_bits, bitbuf, pairs);
+        const code = lookupCareful(h.lit, h.lit_mask, lit_bits, bitbuf, pairs, lensOf(ctx, pairs));
         if (!code.ok) return error.BadSymbol;
         const entry = code.entry;
         if (entry & LITERAL != 0) {
@@ -904,10 +1001,10 @@ fn decodeTail(ctx: anytype, h: Huff, comptime pairs: bool) DecodeError!bool {
             bitsleft -%= code.bits;
             output[out] = @truncate(entry >> 16);
             out += 1;
-            if (!pairs) {
+            if (pairs == .none) {
                 inline for (0..2) |_| {
                     if (out == output.len) break;
-                    const next = lookupCareful(h.lit, h.lit_mask, lit_bits, bitbuf, false);
+                    const next = lookupCareful(h.lit, h.lit_mask, lit_bits, bitbuf, .none, {});
                     if (!next.ok or next.entry & LITERAL == 0) break;
                     bitbuf >>= @as(u6, @truncate(next.bits));
                     bitsleft -%= next.bits;
@@ -928,7 +1025,7 @@ fn decodeTail(ctx: anytype, h: Huff, comptime pairs: bool) DecodeError!bool {
         const length: usize = (entry >> 16) + @as(u32, @intCast(varbits(bitbuf, extra)));
         bitbuf >>= @as(u6, @truncate(extra));
         bitsleft -%= extra;
-        const d = lookupCareful(h.dist, 0xff, DIST_TABLEBITS, bitbuf, false);
+        const d = lookupCareful(h.dist, 0xff, DIST_TABLEBITS, bitbuf, .none, {});
         if (!d.ok) return error.BadSymbol;
         bitbuf >>= @as(u6, @truncate(d.bits));
         bitsleft -%= d.bits;
@@ -1174,7 +1271,7 @@ const SumCheck = struct {
     }
 };
 
-fn pumpSession(session: *PairSession(SumCheck), size: usize, expected: []const u8) !void {
+fn pumpSession(session: anytype, size: usize, expected: []const u8) !void {
     var seek: usize = 0;
     var got: usize = 0;
     var stop = try session.run();
@@ -1230,12 +1327,28 @@ test "[property] - [deflate decoder]: paused decoding returns the stream at ever
             try pumpSession(&session, size, plain);
             try std.testing.expectEqual(@as(u64, plain.len), session.position());
             try std.testing.expectEqual(expected, check);
+            var len_reader = std.Io.Reader.fixed(writer.buffered());
+            var len_br: BitReader = .{ .reader = &len_reader };
+            var len_check: SumCheck = .{};
+            var len_session: LenPairSession(SumCheck) = .{
+                .tables = &decoder.tables,
+                .storage = &decoder.buffer,
+                .max_output_bytes = std.math.maxInt(u64),
+            };
+            len_session.pairs = true;
+            len_session.begin(&len_br, &len_check);
+            try pumpSession(&len_session, size, plain);
+            try std.testing.expectEqual(expected, len_check);
         }
         for ([_]u64{ plain.len, plain.len - 1 }) |max| {
             var reader = std.Io.Reader.fixed(writer.buffered());
             var br: BitReader = .{ .reader = &reader };
             var check: SumCheck = .{};
-            var session: PairSession(SumCheck) = .{ .tables = &decoder.tables, .storage = &decoder.buffer, .max_output_bytes = max };
+            var session: LenPairSession(SumCheck) = .{
+                .tables = &decoder.tables,
+                .storage = &decoder.buffer,
+                .max_output_bytes = max,
+            };
             session.pairs = preset != .fast;
             session.begin(&br, &check);
             if (max == plain.len) {
@@ -1249,7 +1362,7 @@ test "[property] - [deflate decoder]: paused decoding returns the stream at ever
 
 test "[property] - [deflate decoder]: damaged streams decode or fail the same with and without pairs" {
     const allocator = std.testing.allocator;
-    const decoders = try allocator.create([2]Decoder);
+    const decoders = try allocator.create([3]Decoder);
     defer allocator.destroy(decoders);
     const encoder = try allocator.create(encode.Encoder);
     defer allocator.destroy(encoder);
@@ -1277,23 +1390,31 @@ test "[property] - [deflate decoder]: damaged streams decode or fail the same wi
                 1 => input[random.random().uintLessThan(usize, input.len)] ^= @as(u8, 1) << random.random().int(u3),
                 else => input = input[0..random.random().uintLessThan(usize, input.len)],
             }
-            var results: [2]struct { failure: ?DecodeError, stop: Stop, len: usize } = undefined;
-            for (&results, decoders, 0..) |*result, *decoder, pairs| {
+            var results: [3]struct { failure: ?DecodeError, stop: Stop, len: usize } = undefined;
+            inline for (.{ loop.Pairs.literals, loop.Pairs.literals, loop.Pairs.lengths }, 0..) |mode, k| {
+                const decoder = &decoders[k];
                 var reader = std.Io.Reader.fixed(input);
                 var br: BitReader = .{ .reader = &reader };
                 var check: TestCheck = .{};
-                var session: PairSession(TestCheck) = .{ .tables = &decoder.tables, .storage = &decoder.buffer, .max_output_bytes = std.math.maxInt(u64) };
-                session.pairs = pairs == 1;
+                var session: SessionOf(TestCheck, mode) = .{
+                    .tables = &decoder.tables,
+                    .storage = &decoder.buffer,
+                    .max_output_bytes = std.math.maxInt(u64),
+                };
+                session.pairs = k != 0;
                 session.begin(&br, &check);
-                result.* = .{ .failure = null, .stop = .end, .len = 0 };
+                results[k] = .{ .failure = null, .stop = .end, .len = 0 };
                 if (session.run()) |stop| {
-                    result.stop = stop;
-                } else |err| result.failure = err;
-                result.len = session.out_pos;
+                    results[k].stop = stop;
+                } else |err| results[k].failure = err;
+                results[k].len = session.out_pos;
             }
-            try std.testing.expectEqual(results[0], results[1]);
-            try std.testing.expectEqualSlices(u8, decoders[0].buffer[0..results[0].len], decoders[1].buffer[0..results[1].len]);
-            if (trial % 3 == 0) try std.testing.expectEqualSlices(u8, &plain, decoders[1].buffer[0..results[1].len]);
+            for (1..3) |k| {
+                try std.testing.expectEqual(results[0], results[k]);
+                const want = decoders[0].buffer[0..results[0].len];
+                try std.testing.expectEqualSlices(u8, want, decoders[k].buffer[0..results[k].len]);
+            }
+            if (trial % 3 == 0) try std.testing.expectEqualSlices(u8, &plain, decoders[2].buffer[0..results[2].len]);
         }
     }
 }
@@ -1322,14 +1443,19 @@ test "[property] - [deflate decoder]: the BMI2 loop decodes as the loop built fo
             var input: [70_000]u8 = undefined;
             @memcpy(input[0..stream.len], stream);
             if (trial != 0) input[random.random().uintLessThan(usize, stream.len)] ^= @as(u8, 1) << random.random().int(u3);
-            inline for (.{ false, true }) |pairs| {
+            inline for (.{ loop.Pairs.none, loop.Pairs.literals, loop.Pairs.lengths }) |pairs| {
                 var ends: [2]struct { failure: ?loop.Error, ended: bool, at: usize, bits: u64, nbits: u32, len: usize } = undefined;
                 for (&ends, decoders, 0..) |*end, *decoder, backend| {
                     var reader = std.Io.Reader.fixed(input[0..stream.len]);
                     var br: BitReader = .{ .reader = &reader };
                     var check: TestCheck = .{};
-                    var session: PairSession(TestCheck) = .{ .tables = &decoder.tables, .storage = &decoder.buffer, .max_output_bytes = std.math.maxInt(u64) };
-                    session.pairs = pairs;
+                    const mode: loop.Pairs = if (pairs == .lengths) .lengths else .literals;
+                    var session: SessionOf(TestCheck, mode) = .{
+                        .tables = &decoder.tables,
+                        .storage = &decoder.buffer,
+                        .max_output_bytes = std.math.maxInt(u64),
+                    };
+                    session.pairs = pairs != .none;
                     session.begin(&br, &check);
                     end.* = .{ .failure = null, .ended = false, .at = 0, .bits = 0, .nbits = 0, .len = 0 };
                     const header = br.get(3) catch continue;
@@ -1411,7 +1537,7 @@ test "[property] - [deflate decoder]: fast literals consume exact bits within ou
                 .out_pos = WINDOW,
                 .max_output_bytes = std.math.maxInt(u64),
             };
-            const ended = try decodeFastImpl(&ctx, FIXED_HUFF, false, false);
+            const ended = try decodeFastImpl(&ctx, FIXED_HUFF, false, .none);
             const written = ctx.out_pos - WINDOW;
             try std.testing.expect(written <= length and written <= room);
             if (ended) try std.testing.expectEqual(length, written);
@@ -1473,7 +1599,7 @@ test "[property] - [deflate decoder]: tail matches of every short distance equal
                     .out_pos = WINDOW,
                     .max_output_bytes = std.math.maxInt(u64),
                 };
-                try std.testing.expectEqual(spare != 0, try decodeTail(&ctx, FIXED_HUFF, false));
+                try std.testing.expectEqual(spare != 0, try decodeTail(&ctx, FIXED_HUFF, .none));
                 try std.testing.expectEqual(WINDOW + total, ctx.out_pos);
                 try std.testing.expectEqual(if (spare != 0) position else position - 7, br.i * 8 - br.nbits);
                 try std.testing.expectEqualSlices(u8, expected[WINDOW..][0..total], decoder.buffer[WINDOW..][0..total]);
@@ -1518,7 +1644,7 @@ test "[edge] - [deflate decoder]: lookahead retains unread bits after a maximum-
             .out_pos = WINDOW,
             .max_output_bytes = std.math.maxInt(u64),
         };
-        try std.testing.expect(try decodeFastImpl(&ctx, h, true, false));
+        try std.testing.expect(try decodeFastImpl(&ctx, h, true, .none));
         try std.testing.expectEqual(WINDOW + 259, ctx.out_pos);
         try std.testing.expectEqual(consumed, br.i * 8 - br.nbits);
         try std.testing.expectEqualSlices(u8, decoder.buffer[0..258], decoder.buffer[WINDOW..][0..258]);

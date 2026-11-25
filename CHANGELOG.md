@@ -14,9 +14,10 @@ Compression is faster at every preset and `dense` is smaller on long reads and t
 - In BGZF blocks, `even` searches less deep, for slightly larger blocks: BAM, FASTQ, and text are written faster.
 - `fast` in BGZF skips ahead sooner over data that does not compress.
 - Writing a small stream costs less setup, with the same compressed bytes: many small zlib streams, as mzML arrays are written, compress much faster.
-- gzip decoding pairs two literals in one table entry for the blocks whose codes make that pay, as BGZF reading already does.
+- gzip decoding pairs two literals, or a literal and the length code after it, in one table entry for the blocks whose codes make that pay: FASTQ decodes up to 16% faster. BGZF reading keeps pairs of literals.
 - Short streams decode with fewer input refills.
 - Every compressor workspace is 8 bytes larger: `gzip`, `zlib`, and `deflate` `Compressor` 428,632 bytes, `bgzf.BlockEncoder` 428,592, `bgzf.Compressor` 657,552.
+- `gzip.Decompressor` is 128 bytes larger, 175,296 bytes; the other decompressors keep their sizes.
 
 ## [0.3.2] - 2026-11-23
 

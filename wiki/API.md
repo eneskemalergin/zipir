@@ -58,7 +58,7 @@ Every workspace has a fixed size, checked at compile time, on the supported 64-b
 
 | Workspace                                      |   Bytes |
 | ---------------------------------------------- | ------: |
-| `gzip.Decompressor`                            | 175,168 |
+| `gzip.Decompressor`                            | 175,296 |
 | `zlib.Decompressor`                            | 175,160 |
 | `deflate.Decompressor`                         | 175,152 |
 | `bgzf.Decompressor`                            | 175,520 |

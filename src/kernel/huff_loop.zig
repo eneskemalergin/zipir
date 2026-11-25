@@ -2,8 +2,10 @@
 //! buffers and reports why it stopped. A build whose target lacks BMI2 also carries the loop compiled with it and
 //! takes that copy when the running CPU has BMI1 and BMI2. Table entries are libdeflate's (MIT; notice in `NOTICE`):
 //! low byte the bits to consume, bits 8 to 11 the code length, bit 31 a literal in bits 16 to 23, and with `PAIR` a
-//! second literal in bits 8 to 15 and the first code's length in bits 24 to 27. The caller assumes nothing about
-//! `out[0..]` past the returned position.
+//! second literal in bits 8 to 15 and the first code's length in bits 24 to 27. With `Pairs.lengths` a length entry
+//! may also carry a literal below 128 in bits 24 to 30 that comes before it, flagged by bit 14, which the match path
+//! stores without a branch; that mode needs one more byte of room. The caller assumes nothing about `out[0..]` past
+//! the returned position.
 
 const std = @import("std");
 const options = @import("kernel_options");
@@ -21,6 +23,12 @@ pub const END_OF_BLOCK: u32 = 0x2000;
 pub const PAIR: u32 = 0x4000_0000;
 
 pub const ROOM = 4 + 258 + 5 * 8 - 1;
+
+pub const Pairs = enum(u2) { none, literals, lengths };
+
+pub fn room(comptime pairs: Pairs) usize {
+    return if (pairs == .lengths) ROOM + 1 else ROOM;
+}
 
 pub const READ = (63 + 2 * LIT_TABLEBITS + 20 + 28 + 7) / 8 + 8;
 
@@ -47,8 +55,8 @@ pub fn useBackend() bool {
     return cpu.has(.bmi2) and cpu.has(.bmi);
 }
 
-pub fn backend(state: *State, comptime full_history: bool, comptime pairs: bool) Error!bool {
-    const variant = @as(u32, @intFromBool(full_history)) | @as(u32, @intFromBool(pairs)) << 1;
+pub fn backend(state: *State, comptime full_history: bool, comptime pairs: Pairs) Error!bool {
+    const variant = @as(u32, @intFromBool(full_history)) | @as(u32, @intFromEnum(pairs)) << 1;
     return switch (@as(Result, @enumFromInt(zipir_huff_loop_x86_bmi2_run(state, variant)))) {
         .more => false,
         .end => true,
@@ -65,8 +73,8 @@ pub inline fn subtableEntry(table: [*]const u32, entry: u32, bits: u64) u32 {
     return table[(entry >> 16) + @as(u32, @intCast(varbits(bits, (entry >> 8) & 0x3f)))];
 }
 
-inline fn putLiteral(out: [*]u8, entry: anytype, comptime pairs: bool) [*]u8 {
-    if (!pairs) {
+inline fn putLiteral(out: [*]u8, entry: anytype, comptime pairs: Pairs) [*]u8 {
+    if (pairs == .none) {
         out[0] = entry;
         return out + 1;
     }
@@ -76,23 +84,30 @@ inline fn putLiteral(out: [*]u8, entry: anytype, comptime pairs: bool) [*]u8 {
 
 pub const Error = error{ BadSymbol, BadDistance };
 
-pub fn run(ctx: anytype, lit_in: [*]const u32, dist_in: [*]const u32, mask_in: u64, comptime full_history: bool, comptime pairs: bool) Error!bool {
+pub fn run(
+    ctx: anytype,
+    lit_in: [*]const u32,
+    dist_in: [*]const u32,
+    mask_in: u64,
+    comptime full_history: bool,
+    comptime pairs: Pairs,
+) Error!bool {
     const br = ctx.br;
     const output = ctx.out;
     const input = br.src;
-    if (output.len - ctx.out_pos < ROOM or input.len - br.i < READ or br.nbits >= 64) return false;
+    if (output.len - ctx.out_pos < room(pairs) or input.len - br.i < READ or br.nbits >= 64) return false;
     var bitbuf = br.bits;
     var bitsleft: u32 = br.nbits;
     var in: [*]const u8 = input.ptr + br.i;
     const in_stop: [*]const u8 = input.ptr + (input.len - READ);
     var out: [*]u8 = output.ptr + ctx.out_pos;
     const out_start = out;
-    const out_stop: [*]u8 = output.ptr + (output.len - ROOM);
+    const out_stop: [*]u8 = output.ptr + (output.len - room(pairs));
     const history = ctx.position() - ctx.stream_start;
     const lit = lit_in;
     const dist = dist_in;
     const mask = mask_in;
-    const Held = if (pairs) u32 else u8;
+    const Held = if (pairs != .none) u32 else u8;
     defer {
         br.bits = bitbuf;
         br.nbits = bitsleft & 0xff;
@@ -108,21 +123,21 @@ pub fn run(ctx: anytype, lit_in: [*]const u32, dist_in: [*]const u32, mask_in: u
         bitbuf >>= @as(u6, @truncate(entry));
         bitsleft -%= entry;
         if (entry & LITERAL != 0) {
-            var literal: Held = if (pairs) entry else @truncate(entry >> 16);
+            var literal: Held = if (pairs != .none) entry else @truncate(entry >> 16);
             entry = lit[@intCast(bitbuf & mask)];
             saved = bitbuf;
             bitbuf >>= @as(u6, @truncate(entry));
             bitsleft -%= entry;
             out = putLiteral(out, literal, pairs);
             if (entry & LITERAL != 0) {
-                literal = if (pairs) entry else @truncate(entry >> 16);
+                literal = if (pairs != .none) entry else @truncate(entry >> 16);
                 entry = lit[@intCast(bitbuf & mask)];
                 saved = bitbuf;
                 bitbuf >>= @as(u6, @truncate(entry));
                 bitsleft -%= entry;
                 out = putLiteral(out, literal, pairs);
                 if (entry & LITERAL != 0) {
-                    literal = if (pairs) entry else @truncate(entry >> 16);
+                    literal = if (pairs != .none) entry else @truncate(entry >> 16);
                     entry = lit[@intCast(bitbuf & mask)];
                     bitbuf |= std.mem.readInt(u64, in[0..8], .little) << @as(u6, @truncate(bitsleft));
                     in += 7 - ((bitsleft >> 3) & 7);
@@ -156,7 +171,15 @@ pub fn run(ctx: anytype, lit_in: [*]const u32, dist_in: [*]const u32, mask_in: u
                 return error.BadSymbol;
             }
         }
-        const length: usize = (entry >> 16) + @as(u32, @intCast(varbits(saved, entry) >> @as(u6, @truncate(entry >> 8))));
+        const base = if (pairs == .lengths)
+            (entry >> 16) & (@as(u32, 0x1ff) >> @as(u5, @intCast((entry >> 14) & 1)))
+        else
+            entry >> 16;
+        const length: usize = base + @as(u32, @intCast(varbits(saved, entry) >> @as(u6, @truncate(entry >> 8))));
+        if (pairs == .lengths) {
+            out[0] = @truncate(entry >> 24);
+            out += (entry >> 14) & 1;
+        }
         entry = dist[@intCast(bitbuf & 0xff)];
         if (entry & EXCEPTIONAL != 0) {
             if (entry & SUBTABLE == 0) return error.BadSymbol;
