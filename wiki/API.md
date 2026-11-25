@@ -64,9 +64,9 @@ Every workspace has a fixed size, checked at compile time, on the supported 64-b
 | `bgzf.Decompressor`                            | 175,520 |
 | `zlib.SliceDecoder`, `deflate.SliceDecoder`    |  10,980 |
 | `bgzf.BlockDecoder`                            |  76,516 |
-| `gzip`, `zlib`, and `deflate` `Compressor`     | 428,624 |
-| `bgzf.BlockEncoder`                            | 428,584 |
-| `bgzf.Compressor`                              | 657,544 |
+| `gzip`, `zlib`, and `deflate` `Compressor`     | 428,632 |
+| `bgzf.BlockEncoder`                            | 428,592 |
+| `bgzf.Compressor`                              | 657,552 |
 
 - `SliceDecoder.decode` also uses about 16.3 KiB of stack for outputs under 16 KiB.
 - A release that changes one of these sizes says so in the changelog.

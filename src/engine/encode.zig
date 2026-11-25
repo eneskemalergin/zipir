@@ -340,6 +340,23 @@ fn log2Table(x: u32) f64 {
     return @as(f64, @floatFromInt(e)) + LOG2_FRACTION[m];
 }
 
+fn distinctBytes(data: []const u8) usize {
+    var seen: [256]bool = @splat(false);
+    for (data) |b| seen[b] = true;
+    var count: usize = 0;
+    for (seen) |x| count += @intFromBool(x);
+    return count;
+}
+
+fn sampledDistinct(data: []const u8) usize {
+    var seen: [256]bool = @splat(false);
+    var i: usize = 0;
+    while (i < data.len) : (i += 4) seen[data[i]] = true;
+    var count: usize = 0;
+    for (seen) |x| count += @intFromBool(x);
+    return count;
+}
+
 fn fastHash(v: u32) usize {
     return (v *% 0x1e35a7bd) >> 17;
 }
@@ -363,6 +380,7 @@ pub const Encoder = struct {
     skip_search: bool = false,
     pending: bool = false,
     clear_due: bool = false,
+    wide: bool = false,
     first_lit: [286]u32 = undefined,
     first_dist: [30]u32 = undefined,
     first_tokens: usize = 0,
@@ -425,7 +443,7 @@ pub const Encoder = struct {
                 }
             } else {
                 var p = history - 2;
-                while (p < history and p + 3 <= end) : (p += 1) self.insert(p, if (preset == .even) self.hash(p, end, 5) else self.hash(p, end, 4));
+                while (p < history and p + 3 <= end) : (p += 1) self.insert(p, if (preset == .dense and self.wide) self.hash(p, end, 4) else self.hash(p, end, 5));
             }
         }
         if (preset == .fast and !block) {
@@ -450,7 +468,7 @@ pub const Encoder = struct {
                 _ = try self.emit(&bits, self.window[history..end], final);
             }
         } else {
-            if (preset == .even) self.parse(history, end, preset, self.skip_search, !self.pending, 5, false, block) else self.parse(history, end, preset, self.skip_search, !self.pending, 4, true, block);
+            if (preset == .even) self.parse(history, end, preset, self.skip_search, !self.pending, 5, false, block) else if (self.wide) self.parse(history, end, preset, self.skip_search, !self.pending, 4, true, block) else self.parse(history, end, preset, self.skip_search, !self.pending, 5, true, block);
             if (!last and !self.pending) {
                 self.first_lit = self.lit_freq;
                 self.first_dist = self.dist_freq;
@@ -495,6 +513,7 @@ pub const Encoder = struct {
     fn clear(self: *Encoder, n: usize, last: bool, preset: Preset, comptime block: bool) void {
         std.debug.assert(self.history == 0);
         self.clear_due = false;
+        if (preset == .dense) self.wide = n < 4096 or sampledDistinct(self.window[0..n]) >= 100;
         if (last and n <= SPARSE_CLEAR) self.clearHashed(n, preset, block) else self.clearTables(preset, block);
     }
 
@@ -515,7 +534,7 @@ pub const Encoder = struct {
                 self.head[self.hash(p, end, 5)] = 0;
             },
             .dense => while (p + 3 <= end) : (p += 1) {
-                self.head[self.hash(p, end, 4)] = 0;
+                self.head[if (self.wide) self.hash(p, end, 4) else self.hash(p, end, 5)] = 0;
             },
         }
     }
@@ -553,9 +572,17 @@ pub const Encoder = struct {
         return if (dense) len else 3;
     }
 
+    fn minMatchForData(data: []const u8) usize {
+        return minMatchForCount(distinctBytes(data));
+    }
+
     fn minMatchFor(lit_freq: *const [286]u32) usize {
         var distinct: usize = 0;
         for (lit_freq[0..256]) |f| distinct += @intFromBool(f != 0);
+        return minMatchForCount(distinct);
+    }
+
+    fn minMatchForCount(distinct: usize) usize {
         if (distinct == 0) return 3;
         const table = [_]struct { below: usize, len: usize }{ .{ .below = 6, .len = 9 }, .{ .below = 8, .len = 8 }, .{ .below = 10, .len = 7 }, .{ .below = 16, .len = 6 }, .{ .below = 45, .len = 5 }, .{ .below = 80, .len = 4 } };
         for (table) |row| if (distinct < row.below) return row.len;
@@ -771,7 +798,7 @@ pub const Encoder = struct {
         return n + count / 2;
     }
 
-    fn parse(self: *Encoder, start: usize, end: usize, preset: Preset, skip_search: bool, fresh: bool, comptime key: u4, comptime dense: bool, comptime block: bool) void {
+    noinline fn parse(self: *Encoder, start: usize, end: usize, preset: Preset, skip_search: bool, fresh: bool, comptime key: u4, comptime dense: bool, comptime block: bool) void {
         if (fresh) {
             @memset(&self.lit_freq, 0);
             @memset(&self.dist_freq, 0);
@@ -819,7 +846,7 @@ pub const Encoder = struct {
             return;
         }
         const lazy_budget: usize = if (dense) 50 else if (block) 16 else 8;
-        var min_len: usize = minLenFor(dense, &self.lit_freq);
+        var min_len: usize = if (dense and end - start >= 4096 and std.mem.allEqual(u32, self.lit_freq[0..256], 0)) minMatchForData(self.window[start..@min(end, start + 4096)]) else minLenFor(dense, &self.lit_freq);
         var next_check = p + 4096;
         var h: usize = if (p + 4 <= end) self.hash(p, end, key) else 0;
         while (p < end) {
@@ -1237,7 +1264,7 @@ pub const Encoder = struct {
 };
 
 comptime {
-    std.debug.assert(@sizeOf(Encoder) == 428584);
+    std.debug.assert(@sizeOf(Encoder) == 428592);
 }
 
 const TestCheck = struct {

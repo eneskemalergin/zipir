@@ -271,8 +271,8 @@ pub const BlockEncoder = struct {
 };
 
 comptime {
-    std.debug.assert(@sizeOf(BlockEncoder) == 428584);
-    std.debug.assert(@sizeOf(Compressor) == 657544);
+    std.debug.assert(@sizeOf(BlockEncoder) == 428592);
+    std.debug.assert(@sizeOf(Compressor) == 657552);
 }
 
 pub const CompressOptions = struct {

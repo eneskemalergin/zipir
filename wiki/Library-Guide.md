@@ -140,7 +140,7 @@ try out.writeAll(&zipir.bgzf.EOF_MARKER);
 
 ### Many outputs through one encoder
 
-`bgzf.Compressor` holds its own `BlockEncoder` (428,584 bytes). A program writing many BGZF outputs at once, such as one file per group of records, can share one encoder: each output keeps only its pending input and its own `BlockSplitter`, and calls `compressBlock` on the shared encoder whenever a block is ready.
+`bgzf.Compressor` holds its own `BlockEncoder` (428,592 bytes). A program writing many BGZF outputs at once, such as one file per group of records, can share one encoder: each output keeps only its pending input and its own `BlockSplitter`, and calls `compressBlock` on the shared encoder whenever a block is ready.
 
 ### Copy unchanged blocks
 

@@ -39,7 +39,7 @@ pub const CompressError = std.Io.Writer.Error;
 pub const Compressor = stream_writer.Compressor(CompressFraming);
 
 comptime {
-    std.debug.assert(@sizeOf(Compressor) == 428624);
+    std.debug.assert(@sizeOf(Compressor) == 428632);
     std.debug.assert(@sizeOf(Decompressor) == 175168);
 }
 
