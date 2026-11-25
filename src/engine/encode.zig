@@ -747,8 +747,8 @@ pub const Encoder = struct {
                 } else held = byte;
                 misses += 1;
                 p += 1;
-                if (misses >= 64) {
-                    const extra = @min(misses >> 5, end - p);
+                if (misses >= 16) {
+                    const extra = @min(misses >> 4, end - p);
                     for (self.window[p..][0..extra]) |b| {
                         self.lit_freq[b] += 1;
                         if (held) |first| {
