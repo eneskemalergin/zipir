@@ -4,6 +4,19 @@ Changes by version, newest first. Before 1.0, a minor version may change the API
 
 ## [Unreleased]
 
+Compression is faster at every preset and `dense` is smaller on long reads and text; compressed bytes differ from 0.3.2, decoded bytes and errors do not. gzip decoding is faster on FASTQ and text, and short streams encode and decode faster.
+
+### Changed
+
+- `even` and `dense` look for a match and record the position in one pass, carry the next position's hash ahead and prefetch its table slot, and compare the end of a match eight bytes at a time.
+- `dense` searches a shallower chain with one look-ahead step, takes its shortest match from the variety of bytes in the data, and chooses a 4-byte or 5-byte hash key for each stream or BGZF block from the data it starts with: smaller output on long reads, FASTQ, and XML, and faster on every input.
+- In BGZF blocks of binary data, such as BAM, `even` searches less deep, for slightly larger blocks.
+- `fast` in BGZF skips ahead sooner over data that does not compress.
+- Writing a small stream costs less setup, with the same compressed bytes: many small zlib streams, as mzML arrays are written, compress much faster.
+- gzip decoding pairs two literals in one table entry for the blocks whose codes make that pay, as BGZF reading already does.
+- Short streams decode with fewer input refills.
+- Every compressor workspace is 8 bytes larger: `gzip`, `zlib`, and `deflate` `Compressor` 428,632 bytes, `bgzf.BlockEncoder` 428,592, `bgzf.Compressor` 657,552.
+
 ## [0.3.2] - 2026-11-23
 
 0.3.2 fixes a crash on crafted BGZF input and adds the CRC-32 and Adler-32 checks to the public API. If you read BGZF files you did not write, move to this release. Decoded and compressed bytes, and every other error, are the same as in 0.3.1.
