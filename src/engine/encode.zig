@@ -548,62 +548,6 @@ pub const Encoder = struct {
 
     const Match = struct { len: usize = 2, dist: usize = 0 };
 
-    fn find(self: *const Encoder, p: usize, end: usize, budget: usize, nice: usize, h: usize) Match {
-        var best: Match = .{};
-        if (p + 3 > end) return best;
-        const limit = @min(258, end - p);
-        const lower = p -| WINDOW;
-        var entry = self.head[h];
-        var attempts = budget;
-        while (entry != 0 and attempts != 0) : (attempts -= 1) {
-            const q: usize = entry - 1;
-            if (q < lower or q >= p) break;
-            const head_same = std.mem.readInt(u16, self.window[q..][0..2], .little) == std.mem.readInt(u16, self.window[p..][0..2], .little);
-            const end_same = if (best.len >= 3)
-                std.mem.readInt(u32, self.window[q + best.len - 3 ..][0..4], .little) == std.mem.readInt(u32, self.window[p + best.len - 3 ..][0..4], .little)
-            else
-                self.window[q + best.len] == self.window[p + best.len];
-            if (head_same and end_same) {
-                const len = matchLength(self.window[p..][0..limit], self.window[q..][0..limit]);
-                if (len > best.len) {
-                    best = .{ .len = len, .dist = p - q };
-                    if (len >= nice or len == limit) break;
-                }
-            }
-            const next = self.previous[q & (WINDOW - 1)];
-            if (next >= entry) break;
-            entry = next;
-        }
-        return best;
-    }
-
-    noinline fn findLonger(self: *const Encoder, p: usize, end: usize, budget: usize, nice: usize, h: usize, beat: usize) Match {
-        var best: Match = .{ .len = beat };
-        if (p + 3 > end) return best;
-        const limit = @min(258, end - p);
-        if (beat >= limit) return best;
-        const lower = p -| WINDOW;
-        var entry = self.head[h];
-        var attempts = budget;
-        while (entry != 0 and attempts != 0) : (attempts -= 1) {
-            const q: usize = entry - 1;
-            if (q < lower or q >= p) break;
-            if (std.mem.readInt(u32, self.window[q + best.len - 3 ..][0..4], .little) == std.mem.readInt(u32, self.window[p + best.len - 3 ..][0..4], .little) and
-                std.mem.readInt(u16, self.window[q..][0..2], .little) == std.mem.readInt(u16, self.window[p..][0..2], .little))
-            {
-                const len = matchLength(self.window[p..][0..limit], self.window[q..][0..limit]);
-                if (len > best.len) {
-                    best = .{ .len = len, .dist = p - q };
-                    if (len >= nice or len == limit) break;
-                }
-            }
-            const next = self.previous[q & (WINDOW - 1)];
-            if (next >= entry) break;
-            entry = next;
-        }
-        return best;
-    }
-
     fn minLenFor(comptime dense: bool, lit_freq: *const [286]u32) usize {
         const len = minMatchFor(lit_freq);
         return if (dense) len else 3;
@@ -874,140 +818,45 @@ pub const Encoder = struct {
             self.icf_count = n;
             return;
         }
-        if (dense) {
-            const lazy_budget: usize = if (dense) 50 else if (block) 16 else 8;
-            var min_len: usize = minLenFor(dense, &self.lit_freq);
-            var next_check = p + 4096;
-            var h: usize = if (p + 4 <= end) self.hash(p, end, key) else 0;
-            while (p < end) {
-                if (p + 4 > end) {
-                    n = self.pushLiteral(n, &held, self.window[p]);
-                    p += 1;
-                    continue;
-                }
-                if (p >= next_check) {
-                    min_len = minLenFor(dense, &self.lit_freq);
-                    next_check = p + 4096;
-                }
-                var cur = self.searchInsert(p, end, budget, nice, &h, min_len - 1, key);
-                if (cur.len < min_len) {
-                    n = self.pushLiteral(n, &held, self.window[p]);
-                    p += 1;
-                    continue;
-                }
+        const lazy_budget: usize = if (dense) 50 else if (block) 16 else 8;
+        var min_len: usize = minLenFor(dense, &self.lit_freq);
+        var next_check = p + 4096;
+        var h: usize = if (p + 4 <= end) self.hash(p, end, key) else 0;
+        while (p < end) {
+            if (p + 4 > end) {
+                n = self.pushLiteral(n, &held, self.window[p]);
                 p += 1;
-                while (true) {
-                    if (cur.len >= (if (dense) nice else if (block) 32 else 16) or p + 4 > end) {
-                        n = self.pushMatch(n, &held, cur);
-                        self.insertRun(p, end, cur.len - 1, cur.dist, &h, key);
-                        p += cur.len - 1;
-                        break;
-                    }
-                    const next = self.searchInsert(p, end, lazy_budget, nice, &h, if (dense) cur.len - 1 else cur.len, key);
-                    p += 1;
-                    if (if (dense) next.len >= cur.len and 4 * (next.len - cur.len) + @as(usize, std.math.log2_int(usize, cur.dist)) > 2 + @as(usize, std.math.log2_int(usize, @max(next.dist, 1))) else next.len > cur.len) {
-                        n = self.pushLiteral(n, &held, self.window[p - 2]);
-                        cur = next;
-                        continue;
-                    }
+                continue;
+            }
+            if (p >= next_check) {
+                min_len = minLenFor(dense, &self.lit_freq);
+                next_check = p + 4096;
+            }
+            var cur = self.searchInsert(p, end, budget, nice, &h, min_len - 1, key);
+            if (cur.len < min_len) {
+                n = self.pushLiteral(n, &held, self.window[p]);
+                p += 1;
+                continue;
+            }
+            p += 1;
+            while (true) {
+                if (cur.len >= (if (dense) nice else if (block) 32 else 16) or p + 4 > end) {
                     n = self.pushMatch(n, &held, cur);
-                    self.insertRun(p, end, cur.len - 2, cur.dist, &h, key);
-                    p += cur.len - 2;
+                    self.insertRun(p, end, cur.len - 1, cur.dist, &h, key);
+                    p += cur.len - 1;
                     break;
                 }
-            }
-        } else {
-            var pending: Match = .{};
-            var pending_hash: usize = 0;
-            var pending_pos: usize = 0;
-            var literal_until: usize = 0;
-            const lazy_below: usize = if (block) 32 else 16;
-            var ahead_pos: usize = std.math.maxInt(usize);
-            var ahead_hash: usize = 0;
-            var min_len: usize = if (key == 4) minMatchFor(&self.lit_freq) else 3;
-            var next_check = p + 4096;
-            while (p < end) {
-                if (key == 4 and p >= next_check) {
-                    min_len = minMatchFor(&self.lit_freq);
-                    next_check = p + 4096;
+                const next = self.searchInsert(p, end, lazy_budget, nice, &h, if (dense) cur.len - 1 else cur.len, key);
+                p += 1;
+                if (if (dense) next.len >= cur.len and 4 * (next.len - cur.len) + @as(usize, std.math.log2_int(usize, cur.dist)) > 2 + @as(usize, std.math.log2_int(usize, @max(next.dist, 1))) else next.len > cur.len) {
+                    n = self.pushLiteral(n, &held, self.window[p - 2]);
+                    cur = next;
+                    continue;
                 }
-                var m: Match = undefined;
-                var m_hash: usize = undefined;
-                if (pending.len >= 3 and pending_pos == p) {
-                    m = pending;
-                    m_hash = pending_hash;
-                } else if (p < literal_until) {
-                    if (p + 3 <= end) m_hash = self.hash(p, end, key) else m_hash = 0;
-                    m = .{};
-                } else if (p + 3 <= end) {
-                    m_hash = if (ahead_pos == p) ahead_hash else self.hash(p, end, key);
-                    if (p + 4 <= end) {
-                        ahead_pos = p + 1;
-                        ahead_hash = self.hash(p + 1, end, key);
-                        @prefetch(&self.head[ahead_hash], .{});
-                    }
-                    m = self.find(p, end, budget, nice, m_hash);
-                } else {
-                    m = .{};
-                    m_hash = 0;
-                }
-                if (pending_pos == p) pending = .{};
-                if (key == 4 and m.len < min_len) m.len = 2;
-                if (p + 3 <= end) self.insert(p, m_hash);
-                if (m.len >= 3 and m.len < lazy_below and p + 3 < end) {
-                    pending_hash = self.hash(p + 1, end, key);
-                    const next = self.findLonger(p + 1, end, if (dense) 50 else if (block) 16 else @min(budget, 8), nice, pending_hash, if (dense) m.len - 1 else m.len);
-                    const better = if (dense)
-                        next.len >= m.len and 4 * (next.len - m.len) + @as(usize, std.math.log2_int(usize, m.dist)) > 2 + @as(usize, std.math.log2_int(usize, @max(next.dist, 1)))
-                    else
-                        next.len > m.len;
-                    if (better) {
-                        pending = next;
-                        pending_pos = p + 1;
-                        m.len = 2;
-                    } else if (!dense and preset == .dense and p + 4 < end) {
-                        const hash2 = self.hash(p + 2, end, key);
-                        const next2 = self.findLonger(p + 2, end, 16, nice, hash2, m.len + 1);
-                        if (next2.len > m.len + 1) {
-                            pending = next2;
-                            pending_hash = hash2;
-                            pending_pos = p + 2;
-                            literal_until = p + 2;
-                            m.len = 2;
-                        }
-                    }
-                }
-                if (m.len >= 3) {
-                    if (held) |byte| {
-                        self.icf[n] = @as(u32, byte) | ICF_NONE << 10;
-                        n += 1;
-                        held = null;
-                    }
-                    const dc = distCode(m.dist);
-                    self.icf[n] = @as(u32, @intCast(254 + m.len)) | @as(u32, @intCast(dc)) << 10 | @as(u32, @intCast(m.dist - DIST_BASE[dc])) << 19;
-                    n += 1;
-                    self.lit_freq[257 + @as(usize, LEN_CODE[m.len - 3])] += 1;
-                    self.dist_freq[dc] += 1;
-                    const stop = p + m.len;
-                    p += 1;
-                    if (m.dist + 6 < m.len) {
-                        const first_end = p + 3;
-                        while (p < first_end) : (p += 1) self.insert(p, self.hash(p, end, key));
-                        p = stop - (m.dist + 3);
-                    }
-                    while (p < stop) : (p += 1) {
-                        if (p + 3 <= end) self.insert(p, self.hash(p, end, key));
-                    }
-                } else {
-                    const byte = self.window[p];
-                    self.lit_freq[byte] += 1;
-                    if (held) |first| {
-                        self.icf[n] = @as(u32, first) | (ICF_LITERAL + @as(u32, byte)) << 10;
-                        n += 1;
-                        held = null;
-                    } else held = byte;
-                    p += 1;
-                }
+                n = self.pushMatch(n, &held, cur);
+                self.insertRun(p, end, cur.len - 2, cur.dist, &h, key);
+                p += cur.len - 2;
+                break;
             }
         }
         if (held) |byte| {
@@ -1052,7 +901,7 @@ pub const Encoder = struct {
             p = @max(p, stop -| (dist + 3));
         }
         while (p < stop and p + 4 <= end) : (p += 1) self.insert(p, self.hash(p, end, key));
-        if (stop + 4 <= end) h.* = self.hash(stop, end, 4);
+        if (stop + 4 <= end) h.* = self.hash(stop, end, key);
     }
 
     inline fn searchInsert(self: *Encoder, p: usize, end: usize, budget: usize, nice: usize, h: *usize, beat: usize, comptime key: u4) Match {
