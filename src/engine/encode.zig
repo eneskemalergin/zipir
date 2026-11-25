@@ -551,20 +551,23 @@ pub const Encoder = struct {
     }
 
     fn hash(self: *const Encoder, p: usize, end: usize, comptime key: u4) usize {
+        if (p + 8 <= end) return hashWord(std.mem.readInt(u64, self.window[p..][0..8], .little), key);
         if (key == 5) {
-            const v = if (p + 8 <= end) std.mem.readInt(u64, self.window[p..][0..8], .little) & 0xff_ffff_ffff else blk: {
-                var bytes: [8]u8 = @splat(0);
-                const n = @min(5, end - p);
-                @memcpy(bytes[0..n], self.window[p..][0..n]);
-                break :blk std.mem.readInt(u64, &bytes, .little);
-            };
-            return @intCast((v *% 0x9e3779b97f4a7c15) >> 48);
+            var bytes: [8]u8 = @splat(0);
+            const n = @min(5, end - p);
+            @memcpy(bytes[0..n], self.window[p..][0..n]);
+            return hashWord(std.mem.readInt(u64, &bytes, .little), key);
         }
         const v = if (p + 4 <= end)
             std.mem.readInt(u32, self.window[p..][0..4], .little)
         else
             @as(u32, self.window[p]) | (@as(u32, self.window[p + 1]) << 8) | (@as(u32, self.window[p + 2]) << 16);
-        return (v *% 0x1e35a7bd) >> 16;
+        return hashWord(v, key);
+    }
+
+    fn hashWord(word: u64, comptime key: u4) usize {
+        if (key == 5) return @intCast(((word & 0xff_ffff_ffff) *% 0x9e3779b97f4a7c15) >> 48);
+        return (@as(u32, @truncate(word)) *% 0x1e35a7bd) >> 16;
     }
 
     fn insert(self: *Encoder, p: usize, h: usize) void {
@@ -832,6 +835,9 @@ pub const Encoder = struct {
             for (&total, 0..) |*t, b| t.* = counts[0][b] + counts[1][b] + counts[2][b] + counts[3][b];
             if (entropyBits(&total, end - start) < 7.9) break :search_off;
             q = start;
+            while (q + 8 <= end) : (q += 4) {
+                self.insert(q, hashWord(std.mem.readInt(u64, self.window[q..][0..8], .little), key));
+            }
             while (q + 3 <= end) : (q += 4) self.insert(q, self.hash(q, end, key));
             for (0..256) |b| self.lit_freq[b] += total[b];
             q = start;
@@ -866,7 +872,7 @@ pub const Encoder = struct {
                 min_len = minLenFor(dense, &self.lit_freq);
                 next_check = p + 4096;
             }
-            var cur = self.searchInsert(p, end, budget, nice, &h, min_len - 1, key);
+            var cur = self.searchInsert(p, end, budget, nice, &h, min_len - 1, key, dense);
             if (cur.len < min_len) {
                 n = self.pushLiteral(n, &held, self.window[p]);
                 p += 1;
@@ -880,7 +886,8 @@ pub const Encoder = struct {
                     p += cur.len - 1;
                     break;
                 }
-                const next = self.searchInsert(p, end, lazy_budget, nice, &h, if (dense) cur.len - 1 else cur.len, key);
+                const beat = if (dense) cur.len - 1 else cur.len;
+                const next = self.searchInsert(p, end, lazy_budget, nice, &h, beat, key, dense);
                 p += 1;
                 if (if (dense) next.len >= cur.len and 4 * (next.len - cur.len) + @as(usize, std.math.log2_int(usize, cur.dist)) > 2 + @as(usize, std.math.log2_int(usize, @max(next.dist, 1))) else next.len > cur.len) {
                     n = self.pushLiteral(n, &held, self.window[p - 2]);
@@ -934,16 +941,33 @@ pub const Encoder = struct {
             while (p < first_end and p + 4 <= end) : (p += 1) self.insert(p, self.hash(p, end, key));
             p = @max(p, stop -| (dist + 3));
         }
+        const whole = @min(stop, end -| 7);
+        while (p < whole) : (p += 1) {
+            self.insert(p, hashWord(std.mem.readInt(u64, self.window[p..][0..8], .little), key));
+        }
         while (p < stop and p + 4 <= end) : (p += 1) self.insert(p, self.hash(p, end, key));
         if (stop + 4 <= end) h.* = self.hash(stop, end, key);
     }
 
-    inline fn searchInsert(self: *Encoder, p: usize, end: usize, budget: usize, nice: usize, h: *usize, beat: usize, comptime key: u4) Match {
+    inline fn searchInsert(
+        self: *Encoder,
+        p: usize,
+        end: usize,
+        budget: usize,
+        nice: usize,
+        h: *usize,
+        beat: usize,
+        comptime key: u4,
+        comptime hold: bool,
+    ) Match {
         const slot = h.*;
         var entry: usize = self.head[slot];
         self.previous[p & (WINDOW - 1)] = @intCast(entry);
         self.head[slot] = @intCast(p + 1);
-        if (p + 5 <= end) {
+        if (p + 9 <= end) {
+            h.* = hashWord(std.mem.readInt(u64, self.window[p + 1 ..][0..8], .little), key);
+            @prefetch(&self.head[h.*], .{});
+        } else if (p + 5 <= end) {
             h.* = self.hash(p + 1, end, key);
             @prefetch(&self.head[h.*], .{});
         }
@@ -957,9 +981,9 @@ pub const Encoder = struct {
         const first_len: usize = if (best.len < 3) 3 else 4;
         if (best.len < 4) {
             while (true) {
-                if (entry == 0 or attempts == 0) return best;
+                if (entry <= lower or attempts == 0) return best;
                 const q = entry - 1;
-                if (q < lower or q >= p) return best;
+                std.debug.assert(q < p);
                 attempts -= 1;
                 const next: usize = self.previous[q & (WINDOW - 1)];
                 if ((std.mem.readInt(u32, self.window[q..][0..4], .little) ^ seq4) & first_mask == 0) {
@@ -973,17 +997,25 @@ pub const Encoder = struct {
                 entry = next;
             }
         }
-        while (entry != 0 and attempts != 0) : (attempts -= 1) {
+        var held_at = best.len - 3;
+        var held: u32 = 0;
+        if (hold) held = std.mem.readInt(u32, self.window[p + held_at ..][0..4], .little);
+        while (entry > lower and attempts != 0) : (attempts -= 1) {
             const q = entry - 1;
-            if (q < lower or q >= p) break;
-            const at = best.len - 3;
-            if (std.mem.readInt(u32, self.window[q + at ..][0..4], .little) == std.mem.readInt(u32, self.window[p + at ..][0..4], .little) and
+            std.debug.assert(q < p);
+            const at = if (hold) held_at else best.len - 3;
+            const tail = if (hold) held else std.mem.readInt(u32, self.window[p + at ..][0..4], .little);
+            if (std.mem.readInt(u32, self.window[q + at ..][0..4], .little) == tail and
                 std.mem.readInt(u32, self.window[q..][0..4], .little) == seq4)
             {
                 const len = 4 + matchLength(self.window[p + 4 ..][0 .. limit - 4], self.window[q + 4 ..][0 .. limit - 4]);
                 if (len > best.len) {
                     best = .{ .len = len, .dist = p - q };
                     if (len >= nice or len == limit) break;
+                    if (hold) {
+                        held_at = len - 3;
+                        held = std.mem.readInt(u32, self.window[p + held_at ..][0..4], .little);
+                    }
                 }
             }
             const next: usize = self.previous[q & (WINDOW - 1)];
