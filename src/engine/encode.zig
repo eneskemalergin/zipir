@@ -326,8 +326,8 @@ const ICF_NONE: u32 = 30;
 const ICF_LITERAL: u32 = 31;
 const ICF_CAP = WINDOW + 4;
 const ICF_DIRECT = 256;
-const WIDE_BUDGET = 16;
-const WIDE_LAZY = 8;
+const BLOCK_BUDGET = 16;
+const BLOCK_LAZY = 8;
 
 const FAST_HASH = 32768;
 const SPARSE_CLEAR = 2048;
@@ -520,7 +520,6 @@ pub const Encoder = struct {
         std.debug.assert(self.history == 0);
         self.clear_due = false;
         if (preset == .dense) self.wide = n < 4096 or sampledDistinct(self.window[0..n], 4) >= 100;
-        if (block and preset == .even) self.wide = n >= 4096 and sampledDistinct(self.window[0..n], 16) >= 76;
         if (last and n <= SPARSE_CLEAR) self.clearHashed(n, preset, block) else self.clearTables(preset, block);
     }
 
@@ -816,7 +815,7 @@ pub const Encoder = struct {
             self.icf_count = 0;
         }
         std.debug.assert(preset != .fast);
-        const budget: usize = if (dense) 100 else if (block) (if (self.wide) WIDE_BUDGET else 32) else 12;
+        const budget: usize = if (dense) 100 else if (block) BLOCK_BUDGET else 12;
         const nice: usize = if (dense) 130 else if (block) 258 else 96;
         var p = start;
         var n = self.icf_count;
@@ -858,7 +857,7 @@ pub const Encoder = struct {
             self.icf_count = n;
             return;
         }
-        const lazy_budget: usize = if (dense) 50 else if (block) (if (self.wide) WIDE_LAZY else 16) else 8;
+        const lazy_budget: usize = if (dense) 50 else if (block) BLOCK_LAZY else 8;
         var min_len: usize = if (dense and end - start >= 4096 and std.mem.allEqual(u32, self.lit_freq[0..256], 0)) minMatchForData(self.window[start..@min(end, start + 4096)]) else minLenFor(dense, &self.lit_freq);
         var next_check = p + 4096;
         var h: usize = if (p + 4 <= end) self.hash(p, end, key) else 0;

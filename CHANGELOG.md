@@ -11,7 +11,7 @@ Compression is faster at every preset and `dense` is smaller on long reads and t
 - `even` and `dense` look for a match and record the position in one pass, carry the next position's hash ahead and prefetch its table slot, and compare the end of a match eight bytes at a time.
 - `even` and `dense` test each earlier match candidate and record each position with fewer instructions, with the same compressed bytes.
 - `dense` searches a shallower chain with one look-ahead step, takes its shortest match from the variety of bytes in the data, and chooses a 4-byte or 5-byte hash key for each stream or BGZF block from the data it starts with: smaller output on long reads, FASTQ, and XML, and faster on every input.
-- In BGZF blocks of binary data, such as BAM, `even` searches less deep, for slightly larger blocks.
+- In BGZF blocks, `even` searches less deep, for slightly larger blocks: BAM, FASTQ, and text are written faster.
 - `fast` in BGZF skips ahead sooner over data that does not compress.
 - Writing a small stream costs less setup, with the same compressed bytes: many small zlib streams, as mzML arrays are written, compress much faster.
 - gzip decoding pairs two literals in one table entry for the blocks whose codes make that pay, as BGZF reading already does.
