@@ -40,6 +40,10 @@ fn matchLength(a: []const u8, b: []const u8) usize {
         const mask: u32 = @bitCast(different);
         if (mask != 0) return n + @ctz(mask);
     }
+    while (n + 8 <= a.len) : (n += 8) {
+        const x = std.mem.readInt(u64, a[n..][0..8], .little) ^ std.mem.readInt(u64, b[n..][0..8], .little);
+        if (x != 0) return n + @ctz(x) / 8;
+    }
     while (n < a.len and a[n] == b[n]) : (n += 1) {}
     return n;
 }
