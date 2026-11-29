@@ -4,7 +4,7 @@ Published benchmark reports for users, one directory per measured target. Each r
 
 | Target | Host | zipir | Report |
 | --- | --- | --- | --- |
-| `linux-x86-avx2` | AMD Ryzen 9 3950X (Zen 2), Linux x86-64 | `fca02df` (peers timed with `ff8e9e8`) | [linux-x86-avx2/README.md](linux-x86-avx2/README.md) |
+| `linux-x86-avx2` | AMD Ryzen 9 3950X (Zen 2), Linux x86-64 | `d04ecd8` (every peer in the same run) | [linux-x86-avx2/README.md](linux-x86-avx2/README.md) |
 
 ## How the numbers are made
 

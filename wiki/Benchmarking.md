@@ -12,15 +12,15 @@ The published report is [bench/linux-x86-avx2](https://github.com/eneskemalergin
 
 ![Peak memory of zipir and every peer for each format and operation](https://raw.githubusercontent.com/eneskemalergin/zipir/main/bench/linux-x86-avx2/figures/memory-summary-light.svg)
 
-zipir holds each stream in one fixed workspace, so its peak stays near 0.6 MiB on every path and every file. The Zig standard library, also a static Zig program, lands at the same place but takes two to six times as long; part of the gap to the C tools is their libc runtime, not only their codec state.
+zipir holds each stream in one fixed workspace, so its peak stays near 0.6 MiB on every path and every file. The Zig standard library, also a static Zig program, lands at the same place but takes 2.5 to 11 times as long; part of the gap to the C tools is their libc runtime, not only their codec state.
 
 ## Peers
 
-zlib-ng, ISA-L igzip, the Zig standard library, and htslib `bgzip` built with libdeflate and with zlib-ng, each single-threaded, at the levels the report lists. The preset frontier figures add every level of libdeflate's own command.
+zlib-ng, ISA-L igzip, the Zig standard library, htslib `bgzip` built with libdeflate and with zlib-ng, and zflate for BGZF, each single-threaded, at the levels the report lists. zflate's adapter holds the whole input in memory, so its rows are reported but it is never ranked as the fastest peer.
 
 ## This release
 
-The report measures 0.3.0. Every zipir row, compression and decompression, comes from commit `fca02df`, timed alone on the same core as the peers' rows, which come from an earlier run with unchanged peers. A control batch timed zipir and zlib-ng together on the gzip medium files: zipir's time relative to zlib-ng there agrees with the report's rows within 3%. The report's method section gives both runs.
+The report measures 0.4.0: zipir at commit `d04ecd8` and every peer, timed together in the same rounds on one pinned core, in one run. BGZF on the Silesia tar is not in it; the report's limits say why, and its noise section names the batches where other work shared the core.
 
 ## Run it yourself
 

@@ -51,11 +51,11 @@ The library has no external dependencies, does not create threads, and does not 
     <picture>
       <source media="(prefers-color-scheme: dark)" srcset="bench/linux-x86-avx2/figures/memory-summary-dark.svg">
       <source media="(prefers-color-scheme: light)" srcset="bench/linux-x86-avx2/figures/memory-summary-light.svg">
-      <img src="bench/linux-x86-avx2/figures/memory-summary-light.svg" alt="Peak memory of zipir and every peer for each format and operation on Linux x86-64: zipir about 0.6 MiB on every path, the C peers 1.6 to 5.0 MiB" width="100%">
+      <img src="bench/linux-x86-avx2/figures/memory-summary-light.svg" alt="Peak memory of zipir and every peer for each format and operation on Linux x86-64: zipir about 0.6 MiB on every path, the C peers 1.6 to 5.1 MiB, zflate up to 89 MiB because it holds the whole input" width="100%">
     </picture>
   </a>
 </p>
-<p align="center"><sub>Peak memory of the whole process on the same runs. zipir holds each stream in one fixed workspace, so its peak stays near 0.6 MiB on every path and every file. The Zig standard library, also a static Zig program, lands at the same place but takes two to six times as long; part of the gap to the C tools is their libc runtime, not only their codec state.</sub></p>
+<p align="center"><sub>Peak memory of the whole process on the same runs. zipir holds each stream in one fixed workspace, so its peak stays near 0.6 MiB on every path and every file. The Zig standard library, also a static Zig program, lands at the same place but takes 2.5 to 11 times as long; part of the gap to the C tools is their libc runtime, not only their codec state.</sub></p>
 
 ## A few honest tradeoffs
 
@@ -64,7 +64,7 @@ The library has no external dependencies, does not create threads, and does not 
 >
 > Acceleration is x86-64 first. The CRC-32 (PCLMUL) and Adler-32 (AVX2) kernels are chosen at run time, and every speed number I publish is from Linux x86-64 with AVX2. On ARM64, CRC-32 uses the ARMv8 CRC instruction when the build targets a CPU that has it; the rest runs on the portable path. Every accelerated kernel keeps a portable fallback, so no feature depends on the CPU, only speed does.
 
-The benchmark report measures this release: every zipir row comes from commit `fca02df`, timed alone on the core the peers were timed on, with a control batch against zlib-ng to show how far the machine's load moved between the two runs.
+The benchmark report measures this release: zipir at commit `d04ecd8` and every peer, zflate included, timed together in the same rounds on one pinned core.
 
 zipir lists, tests, and creates tar archives, but it does not extract them: writing files named by an archive needs a filesystem-safety policy, and GNU tar already has one. Zstandard, LZ4, XZ, and bzip2 are possible later formats, not promises.
 

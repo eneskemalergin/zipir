@@ -1,17 +1,17 @@
 op	format	level	files	fastest_tool	fastest_level	fastest_time_ratio	fastest_time_min	fastest_time_max	fastest_size_ratio	equal_tool	equal_level	equal_time_ratio	equal_size_ratio	zipir_mbs_min	zipir_mbs_max
-decompress	gzip	-	6	igzip	-	1.1313	0.9265	1.3778	1.0000	igzip	-	1.1313	1.0000	623.3	1217.9
-decompress	zlib	-	6	zlib-ng-zlib	-	1.3440	1.1276	1.4478	1.0000	zlib-ng-zlib	-	1.3440	1.0000	651.9	1352.9
-decompress	deflate	-	6	zlib-ng-deflate	-	1.3222	1.2073	1.4066	1.0000	zlib-ng-deflate	-	1.3222	1.0000	591.6	1193.2
-decompress	bgzf	-	6	bgzip-libdeflate	-	1.0330	0.9464	1.2269	1.0000	bgzip-libdeflate	-	1.0330	1.0000	627.7	1245.1
-compress	gzip	1	5	igzip	0	0.8198	0.7147	0.9770	1.2170					249.1	451.8
-compress	gzip	5	5	igzip	1	0.2646	0.2027	0.3732	1.1516					60.9	138.2
-compress	gzip	9	5	igzip	2	0.1282	0.0575	0.2981	1.1508					16.5	88.6
-compress	zlib	1	5	zlib-ng-zlib	1	1.2937	1.0622	1.5008	1.3406					250.3	460.4
-compress	zlib	5	5	zlib-ng-zlib	5	1.0180	0.9115	1.1070	1.0150					59.5	132.6
-compress	zlib	9	5	zlib-ng-zlib	9	1.9295	1.1971	3.8779	1.0187					16.3	90.0
-compress	deflate	1	5	zlib-ng-deflate	1	1.2500	1.0297	1.3909	1.3406					257.5	464.8
-compress	deflate	5	5	zlib-ng-deflate	5	0.9872	0.9054	1.1601	1.0150					61.0	132.0
-compress	deflate	9	5	zlib-ng-deflate	9	1.8399	1.1594	3.8441	1.0187					16.8	74.9
-compress	bgzf	1	5	bgzip-zlib-ng	1	0.7806	0.6984	0.9507	1.4098	bgzip-libdeflate	1	0.9431	1.0001	164.2	269.7
-compress	bgzf	5	5	bgzip-zlib-ng	5	0.8984	0.8135	1.1074	1.0282	bgzip-libdeflate	5	0.9637	1.0011	73.2	124.4
-compress	bgzf	9	5	bgzip-zlib-ng	9	1.6689	1.1755	3.0335	1.0257	bgzip-libdeflate	9	15.8873	0.9420	37.3	95.6
+decompress	gzip	-	6	igzip	-	1.2644	1.1489	1.6884	1.0000	igzip	-	1.2644	1.0000	759.7	1418.7
+decompress	zlib	-	6	zlib-ng-zlib	-	1.4041	1.3459	1.4421	1.0000	zlib-ng-zlib	-	1.4041	1.0000	639.2	1318.1
+decompress	deflate	-	6	zlib-ng-deflate	-	1.3693	1.1703	1.4479	1.0000	zlib-ng-deflate	-	1.3693	1.0000	264.7	1357.4
+decompress	bgzf	-	5	bgzip-libdeflate	-	1.1682	1.0831	1.3702	1.0000	bgzip-libdeflate	-	1.1682	1.0000	334.1	1282.4
+compress	gzip	1	6	igzip	0	0.8290	0.7215	1.0249	1.2019					260.0	469.8
+compress	gzip	5	6	igzip	1	0.3497	0.2729	0.5346	1.1457					83.0	184.5
+compress	gzip	9	6	igzip	2	0.2144	0.1412	0.4256	1.1500					40.9	125.9
+compress	zlib	1	6	zlib-ng-zlib	1	1.3900	1.2312	1.5137	1.3187					260.7	465.9
+compress	zlib	5	6	zlib-ng-zlib	5	1.4377	1.3105	1.5900	1.0108					83.1	183.4
+compress	zlib	9	6	zlib-ng-zlib	9	3.2353	1.7604	6.9956	1.0175					40.0	119.7
+compress	deflate	1	6	zlib-ng-deflate	1	1.3386	1.2044	1.4895	1.3187					132.3	460.6
+compress	deflate	5	6	zlib-ng-deflate	5	1.4273	1.2907	1.6130	1.0108					64.1	187.6
+compress	deflate	9	6	zlib-ng-deflate	9	3.2092	1.7633	6.9408	1.0175					38.7	109.5
+compress	bgzf	1	5	bgzip-zlib-ng	1	0.8555	0.7576	1.0222	1.4035	bgzip-libdeflate	1	1.0292	0.9956	92.7	271.8
+compress	bgzf	5	5	bgzip-zlib-ng	5	1.3341	1.2649	1.5051	1.0199	bgzip-libdeflate	5	1.4281	0.9930	56.2	159.7
+compress	bgzf	9	5	bgzip-zlib-ng	9	2.5746	1.6714	5.8839	1.0334	bgzip-libdeflate	9	24.7948	0.9491	35.8	122.0
