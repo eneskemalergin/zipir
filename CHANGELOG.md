@@ -6,18 +6,16 @@ Changes by version, newest first. Before 1.0, a minor version may change the API
 
 ## [0.4.0] - 2026-11-29
 
-Compression is faster at every preset and `dense` is smaller on long reads and text; compressed bytes differ from 0.3.2, decoded bytes and errors do not. gzip decoding is faster on FASTQ and text, and short streams encode and decode faster.
+0.4.0 makes `even` compression take about 20% to 33% less CPU time and `dense` about 25% to 60% less, and gzip decoding of FASTQ 15% to 19% less. It is a minor release because compressed output changes: BGZF files at every preset, and gzip, zlib, and raw DEFLATE streams at `even` and `dense`, differ from 0.3.2's, so tests that compare compressed bytes need new expected files. `fast` writes the same gzip, zlib, and raw DEFLATE bytes as 0.3.2. Decoded bytes, errors, and the API do not change. Sizes below compare exact output with 0.3.2's on the files of the benchmark report (Silesia, not compressed in earlier reports, excepted); times are CPU time on the same files, and on generated streams for the two lines about small streams.
 
 ### Changed
 
-- `even` and `dense` look for a match and record the position in one pass, carry the next position's hash ahead and prefetch its table slot, and compare the end of a match eight bytes at a time.
-- `even` and `dense` test each earlier match candidate and record each position with fewer instructions, with the same compressed bytes.
-- `dense` searches a shallower chain with one look-ahead step, takes its shortest match from the variety of bytes in the data, and chooses a 4-byte or 5-byte hash key for each stream or BGZF block from the data it starts with: smaller output on long reads, FASTQ, and XML, and faster on every input.
-- In BGZF blocks, `even` searches less deep, for slightly larger blocks: BAM, FASTQ, and text are written faster.
-- `fast` in BGZF skips ahead sooner over data that does not compress.
-- Writing a small stream costs less setup, with the same compressed bytes: many small zlib streams, as mzML arrays are written, compress much faster.
-- gzip decoding pairs two literals, or a literal and the length code after it, in one table entry for the blocks whose codes make that pay: FASTQ decodes up to 16% faster. BGZF reading keeps pairs of literals.
-- Short streams decode with fewer input refills.
+- `even` compression takes about 20% to 33% less CPU time. Its gzip, zlib, and raw DEFLATE output stays within 100 bytes of 0.3.2's. In BGZF blocks it searches less deep, so BGZF files are 0.2% to 2.3% larger (VCF 2.3%, BAM 0.8%, XML 0.4%).
+- `dense` compression takes about 25% to 60% less CPU time: it searches a shallower match chain, and takes its shortest match and its hash key (4 or 5 bytes) from the data of each stream or BGZF block. Its output ranges from 4.7% smaller (mzIdentML) to 1.2% larger (a 57 MB FASTQ) than 0.3.2's, and is within 0.8% on the other files.
+- `fast` in BGZF skips ahead sooner over data that does not compress: up to 8% less CPU time, for files 0.1% to 1.5% larger (XML 1.5%).
+- Writing a small stream costs less setup, with the same compressed bytes: 256-byte zlib streams, such as the binary arrays of an mzML file, compress in 42% to 46% less time, 1 KiB streams in 22% to 34% less.
+- gzip decoding reads a literal and the literal or length code after it in one table lookup, in blocks where that pays: FASTQ decodes in 15% to 19% less CPU time and mzIdentML in about 22% less; other gzip files stay within 3%. zlib and raw DEFLATE decoding do not use these entries, and BGZF decoding keeps the pairs of literals it has used since 0.3.1.
+- Streams of a few hundred bytes decode with fewer input refills: 256-byte streams in about 10% less time.
 - Every compressor workspace is 8 bytes larger: `gzip`, `zlib`, and `deflate` `Compressor` 428,632 bytes, `bgzf.BlockEncoder` 428,592, `bgzf.Compressor` 657,552.
 - `gzip.Decompressor` is 128 bytes larger, 175,296 bytes; the other decompressors keep their sizes.
 
