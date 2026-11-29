@@ -4,6 +4,8 @@ Changes by version, newest first. Before 1.0, a minor version may change the API
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-11-29
+
 Compression is faster at every preset and `dense` is smaller on long reads and text; compressed bytes differ from 0.3.2, decoded bytes and errors do not. gzip decoding is faster on FASTQ and text, and short streams encode and decode faster.
 
 ### Changed
@@ -143,7 +145,10 @@ The first version under the name zipir (it began as z-flate). It was tagged but 
 - Streaming zlib decompression with RFC 1950 header checks, Adler-32 (an AVX2 kernel when the CPU has it), a trailing-data policy, and an output limit.
 - The `zipir compress`, `decompress`, and `test` commands for gzip.
 
-[Unreleased]: https://github.com/eneskemalergin/zipir/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/eneskemalergin/zipir/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/eneskemalergin/zipir/compare/v0.3.2...v0.4.0
+[0.3.2]: https://github.com/eneskemalergin/zipir/compare/v0.3.1...v0.3.2
+[0.3.1]: https://github.com/eneskemalergin/zipir/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/eneskemalergin/zipir/compare/v0.2.1...v0.3.0
 [0.2.1]: https://github.com/eneskemalergin/zipir/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/eneskemalergin/zipir/compare/v0.1.2...v0.2.0

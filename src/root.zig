@@ -73,8 +73,8 @@ pub fn Compressor(comptime format: Format) type {
 
 pub const version: std.SemanticVersion = .{
     .major = 0,
-    .minor = 3,
-    .patch = 2,
+    .minor = 4,
+    .patch = 0,
 };
 
 test {
