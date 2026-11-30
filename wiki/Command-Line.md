@@ -17,7 +17,7 @@ zipir --help
 
 Writes one gzip member at the `even` preset unless options say otherwise.
 
-- `--format` chooses `gzip`, `zlib`, `deflate` (raw DEFLATE, no header or check), or `bgzf`.
+- `--format` chooses `gzip`, `zlib`, `deflate` (raw DEFLATE, no header or check), `zstd`, or `bgzf`.
 - `--fast`, `--even`, and `--dense` choose the preset. `--level 1`, `--level 5`, and `--level 9` are accepted as their older spellings.
 - `--binary` cuts BGZF blocks at full size; with any other format it is a usage error. Without it, BGZF blocks end at text lines, as `bgzip`'s do, unless the input contains a NUL byte.
 
@@ -28,7 +28,7 @@ The same input and preset give the same bytes on every CPU and build of one vers
 `decompress` writes the decoded bytes; `test` checks the whole stream and discards them.
 
 - `--format auto` (the default) detects gzip by its magic bytes, BGZF by its first member's `BC` subfield, zlib by a valid two-byte header, and zstd by its frame or skippable-frame magic. zstd frames with windows up to 8 MiB are decoded; a larger window is `WindowTooLarge`. Raw DEFLATE has no signature and needs `--format deflate`. `--format gzip` reads BGZF as ordinary gzip.
-- Concatenated gzip members decode as one stream.
+- Concatenated gzip members decode as one stream, and so do concatenated zstd frames, with any skippable frames between them skipped.
 - `--max-output-bytes N` fails once the decoded output would pass `N` bytes.
 - BGZF input without its 28-byte EOF marker is a warning for `decompress` and an error for `test`.
 

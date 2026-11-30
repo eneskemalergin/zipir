@@ -1,6 +1,6 @@
 # Benchmarking
 
-The published report is [bench/linux-x86-avx2](https://github.com/eneskemalergin/zipir/blob/main/bench/linux-x86-avx2/README.md). It compares zipir with the fastest single-threaded tools on one Linux x86-64 host (AMD Ryzen 9 3950X, AVX2), on sequencing, mass spectrometry, and general corpus files, for every format zipir writes and reads.
+The published report is [bench/linux-x86-avx2](https://github.com/eneskemalergin/zipir/blob/main/bench/linux-x86-avx2/README.md). It compares zipir with the fastest single-threaded tools on one Linux x86-64 host (AMD Ryzen 9 3950X, AVX2), on sequencing, mass spectrometry, and general corpus files, for gzip, zlib, raw DEFLATE, and BGZF. zstd is not in it yet.
 
 ## What it measures
 
@@ -12,7 +12,7 @@ The published report is [bench/linux-x86-avx2](https://github.com/eneskemalergin
 
 ![Peak memory of zipir and every peer for each format and operation](https://raw.githubusercontent.com/eneskemalergin/zipir/main/bench/linux-x86-avx2/figures/memory-summary-light.svg)
 
-zipir holds each stream in one fixed workspace, so its peak stays near 0.6 MiB on every path and every file. The Zig standard library, also a static Zig program, lands at the same place but takes 2.5 to 11 times as long; part of the gap to the C tools is their libc runtime, not only their codec state.
+zipir holds each stream in one fixed workspace, so its peak stays near 0.6 MiB on every gzip, zlib, raw DEFLATE, and BGZF path and every file. The Zig standard library, also a static Zig program, lands at the same place but takes 2.5 to 11 times as long; part of the gap to the C tools is their libc runtime, not only their codec state.
 
 ## Peers
 

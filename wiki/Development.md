@@ -2,11 +2,11 @@
 
 ## Layout
 
-- `src/engine/`: the DEFLATE decoder and encoder shared by every format.
-- `src/stream/`: the `std.Io.Reader` and `std.Io.Writer` every decompressor and compressor is.
-- `src/format/`: gzip, zlib, raw DEFLATE, and BGZF.
+- `src/engine/`: the DEFLATE decoder and encoder shared by gzip, zlib, raw DEFLATE, and BGZF; `src/engine/zstd/` holds the zstd decoder and encoder.
+- `src/stream/`: the `std.Io.Reader` and `std.Io.Writer` the gzip, zlib, raw DEFLATE, and BGZF decompressors and compressors are; zstd's are in `src/format/zstd.zig`.
+- `src/format/`: gzip, zlib, raw DEFLATE, BGZF, and zstd.
 - `src/archive/`: tar.
-- `src/kernel/`: CRC-32, Adler-32, and match copies, with their CPU-specific paths.
+- `src/kernel/`: CRC-32, Adler-32, the DEFLATE decode loop, and match copies, with their CPU-specific paths.
 - `src/cli/`: the `zipir` command.
 - `tests/`: the public contract tests and their fixtures, kept quick: under 250 ms a test and 3 s a test binary in Debug.
 - `validation/`: the long and heavy checks, as their own package; not part of the source package (its `README.md`).
@@ -41,5 +41,5 @@ A release is a tag `vX.Y.Z` on `main`'s head; nothing else starts one. The tag m
 ## Conventions
 
 - Zig source carries one comment: the `//!` module statement at the top of each file, which holds every contract the code cannot show. There are no `//` or `///` comments.
-- Commit messages are one line, `type: subject`, 72 characters or less: `feat`, `fix`, `perf`, `refactor`, `build`, `test`, `docs`, `chore`, `ci`, or `revert`.
+- Commit messages are one line, `type: subject`, 60 characters or less: `feat`, `fix`, `perf`, `refactor`, `test`, `docs`, `style`, `chore`, `bench`, `build`, or `ci`.
 - Windows is not a supported platform; please do not send changes for it.

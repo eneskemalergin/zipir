@@ -3,7 +3,7 @@
 <div align="center">
   <img src="assets/logo-readme.svg" alt="Zipir logo" width="170">
   <!-- <h1>ZIPIR</h1> -->
-  <p><strong>Streaming DEFLATE-family compression for Zig, in fixed memory.</strong></p>
+  <p><strong>Streaming compression for Zig, in fixed memory.</strong></p>
   <p>
     <a href="https://github.com/eneskemalergin/zipir/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/eneskemalergin/zipir/ci.yml?branch=main&amp;style=flat-square&amp;label=CI&amp;logo=githubactions" alt="CI status"></a>
     <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/version-0.4.0-2C8EBB?style=flat-square" alt="Version 0.4.0"></a>
@@ -33,14 +33,14 @@ The library has no external dependencies, does not create threads, and does not 
 - **gzip, zlib, raw DEFLATE, and zstd**, compressed and decompressed, with three presets: `fast`, `even` (the default), and `dense`.
 - **BGZF**, the blocked gzip of bioinformatics: blocks that end at text lines as `bgzip`'s do, `.gzi` indexes, seeking by virtual or uncompressed offset, and the virtual offset of the next byte for BAM indexes.
 - **tar** archives (ustar, pax, GNU), read and written through any of the formats above.
-- A library of `std.Io` readers and writers over workspaces you own, a decoder for whole zlib and raw DEFLATE streams held in memory, and a `zipir` command for all of it.
+- A library of `std.Io` readers and writers over workspaces you own, decoders for whole zlib, raw DEFLATE, and zstd streams held in memory, and a `zipir` command for all of it.
 
 <p align="center">
   <a href="bench/linux-x86-avx2/README.md">
     <picture>
       <source media="(prefers-color-scheme: dark)" srcset="bench/linux-x86-avx2/figures/summary-dark.svg">
       <source media="(prefers-color-scheme: light)" srcset="bench/linux-x86-avx2/figures/summary-light.svg">
-      <img src="bench/linux-x86-avx2/figures/summary-light.svg" alt="zipir against the fastest single-threaded peer for every format, operation, and level on Linux x86-64 with AVX2" width="100%">
+      <img src="bench/linux-x86-avx2/figures/summary-light.svg" alt="zipir against the fastest single-threaded peer for gzip, zlib, raw DEFLATE, and BGZF, every operation and level, on Linux x86-64 with AVX2" width="100%">
     </picture>
   </a>
 </p>
@@ -51,22 +51,22 @@ The library has no external dependencies, does not create threads, and does not 
     <picture>
       <source media="(prefers-color-scheme: dark)" srcset="bench/linux-x86-avx2/figures/memory-summary-dark.svg">
       <source media="(prefers-color-scheme: light)" srcset="bench/linux-x86-avx2/figures/memory-summary-light.svg">
-      <img src="bench/linux-x86-avx2/figures/memory-summary-light.svg" alt="Peak memory of zipir and every peer for each format and operation on Linux x86-64: zipir about 0.6 MiB on every path, the C peers 1.6 to 5.1 MiB, zflate up to 89 MiB because it holds the whole input" width="100%">
+      <img src="bench/linux-x86-avx2/figures/memory-summary-light.svg" alt="Peak memory of zipir and every peer for each format and operation on Linux x86-64: zipir about 0.6 MiB on every gzip, zlib, raw DEFLATE, and BGZF path, the C peers 1.6 to 5.1 MiB, zflate up to 89 MiB because it holds the whole input" width="100%">
     </picture>
   </a>
 </p>
-<p align="center"><sub>Peak memory of the whole process on the same runs. zipir holds each stream in one fixed workspace, so its peak stays near 0.6 MiB on every path and every file. The Zig standard library, also a static Zig program, lands at the same place but takes 2.5 to 11 times as long; part of the gap to the C tools is their libc runtime, not only their codec state.</sub></p>
+<p align="center"><sub>Peak memory of the whole process on the same runs. zipir holds each stream in one fixed workspace, so its peak stays near 0.6 MiB on every gzip, zlib, raw DEFLATE, and BGZF path and every file. The Zig standard library, also a static Zig program, lands at the same place but takes 2.5 to 11 times as long; part of the gap to the C tools is their libc runtime, not only their codec state.</sub></p>
 
 ## A few honest tradeoffs
 
 > [!NOTE]
 > zipir supports Linux and macOS on x86-64 and ARM64, and CI tests all four. Windows is not supported. I would like to support it properly, but keeping native Windows builds reliable takes more time than I can justify, and I would rather say so than publish something I cannot support well. WSL with the Linux build may work; I have not tested it.
 >
-> Acceleration is x86-64 first. The CRC-32 (PCLMUL) and Adler-32 (AVX2) kernels are chosen at run time, and every speed number I publish is from Linux x86-64 with AVX2. On ARM64, CRC-32 uses the ARMv8 CRC instruction when the build targets a CPU that has it; the rest runs on the portable path. Every accelerated kernel keeps a portable fallback, so no feature depends on the CPU, only speed does.
+> Acceleration is x86-64 first. The CRC-32 (PCLMUL), Adler-32 (AVX2), and DEFLATE decode loop (BMI2) kernels are chosen at run time, and every speed number I publish is from Linux x86-64 with AVX2. On ARM64, CRC-32 uses the ARMv8 CRC instruction when the build targets a CPU that has it; the rest runs on the portable path. Every accelerated kernel keeps a portable fallback, so no feature depends on the CPU, only speed does.
 
-The benchmark report measures this release: zipir at commit `d04ecd8` and every peer, zflate included, timed together in the same rounds on one pinned core.
+The benchmark report measures this release: zipir at commit `d04ecd8` and every peer, zflate included, timed together in the same rounds on one pinned core. It covers gzip, zlib, raw DEFLATE, and BGZF; zstd is not in it yet.
 
-zipir lists, tests, and creates tar archives, but it does not extract them: writing files named by an archive needs a filesystem-safety policy, and GNU tar already has one. LZ4, XZ, and bzip2 are possible later formats, not promises; zstd dictionaries are not supported.
+zipir lists, tests, and creates tar archives, but it does not extract them: writing files named by an archive needs a filesystem-safety policy, and GNU tar already has one. LZ4 (planned for 0.6.0) and Snappy (planned for 0.7.0) are the next formats; zstd dictionaries are not supported.
 
 ## Start
 

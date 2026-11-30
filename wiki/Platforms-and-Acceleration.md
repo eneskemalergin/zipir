@@ -8,7 +8,7 @@ Windows is not supported. I would like to support it properly, but keeping nativ
 
 ## CPU kernels
 
-The DEFLATE engine is portable Zig on every system. Two checksum kernels and the decode loop have faster paths:
+The DEFLATE and zstd engines are portable Zig on every system. Two checksum kernels and the decode loop have faster paths:
 
 | Kernel              | x86-64                          | ARM64                                              |
 | ------------------- | ------------------------------- | -------------------------------------------------- |

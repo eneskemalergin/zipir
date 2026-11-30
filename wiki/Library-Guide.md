@@ -27,10 +27,11 @@ To build against a local checkout without editing `build.zig.zon`, run `zig buil
 
 A workspace is large, so allocate it once and reuse it:
 
-- about 172 KB for any decompressor;
-- 7.7 KB for a zlib or raw DEFLATE `SliceDecoder`, and 73 KB for a `bgzf.BlockDecoder`;
+- about 175 KB for a gzip, zlib, raw DEFLATE, or BGZF decompressor;
+- 11 KB for a zlib or raw DEFLATE `SliceDecoder`, and 77 KB for a `bgzf.BlockDecoder`;
 - 429 KB for a gzip, zlib, or raw DEFLATE compressor;
-- 658 KB for a BGZF compressor, which stages two blocks of input to cut blocks as `bgzip` does.
+- 658 KB for a BGZF compressor, which stages two blocks of input to cut blocks as `bgzip` does;
+- 8.8 MB for a zstd decompressor, 27 KB for a zstd `SliceDecoder`, and 11 MB for a zstd compressor. A zstd workspace is touched only as far as a frame or preset needs, so the part a stream does not use costs address space, not memory.
 
 `init` sets a workspace up in place and resets it, also after an error. The reader or writer lives inside it, so the workspace must not move while it is in use.
 
@@ -54,7 +55,7 @@ while (decoder.reader.peekGreedy(1)) |chunk| {
 
 A borrowed chunk is a view of the decompressor's own buffer, so this loop copies no decoded byte; the chunk stays valid until the next call on `decoder.reader`. Reading into a buffer of your own (`readSliceShort`, `readSliceAll`) copies each byte once more, and a record that spans two chunks can be taken whole, still borrowed, with `takeDelimiterInclusive` or `take(n)`, as long as it is at most 128 KiB (64 KiB for BGZF): a peek of that size always fits.
 
-A failed read is always `error.ReadFailed`; `decoder.err` then holds the reason, such as `CrcMismatch`, `Truncated`, `TrailingData`, or the input reader's own `ReadFailed`. Bytes read before that error came before the failed check, so treat them as unverified until the end of the stream ([when decoded bytes become readable](Formats-and-Limits#when-decoded-bytes-become-readable)). To decode a whole stream into a writer, use one pump: `decoder.reader.streamRemaining(writer)`. The input reader's buffer can be any size, except that `trailing_data = .leave` needs 16 bytes (28 for BGZF) to leave the following bytes in it.
+A failed read is always `error.ReadFailed`; `decoder.err` then holds the reason, such as `CrcMismatch`, `Truncated`, `TrailingData`, or the input reader's own `ReadFailed`. Bytes read before that error came before the failed check, so treat them as unverified until the end of the stream ([when decoded bytes become readable](Formats-and-Limits#when-decoded-bytes-become-readable)). To decode a whole stream into a writer, use one pump: `decoder.reader.streamRemaining(writer)`. The input reader's buffer can be any size, except that `trailing_data = .leave` needs 16 bytes (28 for BGZF, 4 for zstd) to leave the following bytes in it.
 
 Options bound what untrusted input can cost:
 
@@ -78,7 +79,7 @@ try out.interface.flush();
 
 ## zlib and raw DEFLATE
 
-Every format namespace (`zipir.gzip`, `zipir.zlib`, `zipir.deflate`, `zipir.bgzf`) has the same `Decompressor`, `DecompressOptions`, `DecompressError`, `Compressor`, `CompressOptions`, and `CompressError`, so zlib and raw DEFLATE read and write exactly as above. `zipir.Decompressor(.zlib)` and `zipir.Compressor(.zlib)` name the same types when the format is a comptime value.
+Every format namespace (`zipir.gzip`, `zipir.zlib`, `zipir.deflate`, `zipir.zstd`, `zipir.bgzf`) has the same `Decompressor`, `DecompressOptions`, `DecompressError`, `Compressor`, `CompressOptions`, and `CompressError`, so zlib and raw DEFLATE read and write exactly as above. `zipir.Decompressor(.zlib)` and `zipir.Compressor(.zlib)` name the same types when the format is a comptime value.
 
 For many independent streams already in memory, such as the binary arrays of an mzML file, `SliceDecoder` decodes one complete zlib or raw DEFLATE stream straight into a buffer you own, with an 11 KB workspace and up to about 16.3 KiB of stack:
 
@@ -91,6 +92,21 @@ if (n != values.len) return error.ShortArray;
 ```
 
 For zlib, `decode` checks the header and the Adler-32; for either format it rejects bytes after the stream, and `OutputLimitExceeded` means the stream needs more room than the buffer. Bytes of the buffer past the returned length are unspecified. Use the `Decompressor` reader for files and pipes, `SliceDecoder` for streams held whole in memory, and `bgzf.BlockDecoder` for single BGZF blocks.
+
+## zstd
+
+`zipir.zstd` reads and writes zstd frames (RFC 8878) through the same reader and writer as above. The `Decompressor` reads concatenated frames, skips skippable frames, and checks each frame's content checksum and content size when the frame carries them. It decodes frames whose window is at most 8 MiB, which covers every level of the `zstd` command up to 19 without `--long`; a larger window is `WindowTooLarge`.
+
+The `Compressor` writes one frame with a content checksum; input that ends within its first 128 KiB is written as a single frame segment that records its size. Unlike the DEFLATE compressors, `encoder.writer.flush()` ends the current block without restarting the history, and it also flushes your output writer.
+
+For frames held whole in memory, `zstd.SliceDecoder` decodes every frame of a slice into a buffer you own. The buffer is also the history, so it takes frames of any window:
+
+```zig
+// Every frame of a zstd stream in memory, decoded into a buffer of the size you expect.
+var slicer: zipir.zstd.SliceDecoder = .{};
+const n = try slicer.decode(compressed, values);
+if (n != values.len) return error.ShortArray;
+```
 
 ## BGZF, indexes, and seeking
 

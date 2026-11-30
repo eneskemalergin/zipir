@@ -28,7 +28,7 @@ cmp input input.out
 ./zig-out/bin/zipir test < input.gz
 ```
 
-`compress` writes gzip at the `even` preset. `--fast` trades size for speed and `--dense` speed for size; `--format zlib`, `--format deflate`, and `--format bgzf` choose the other formats. `decompress` and `test` detect gzip, BGZF, and zlib by themselves.
+`compress` writes gzip at the `even` preset. `--fast` trades size for speed and `--dense` speed for size; `--format zlib`, `--format deflate`, `--format zstd`, and `--format bgzf` choose the other formats. `decompress` and `test` detect gzip, BGZF, zlib, and zstd by themselves.
 
 ## BGZF and tar
 
