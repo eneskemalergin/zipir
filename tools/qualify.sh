@@ -114,6 +114,8 @@ qualify_empty() {
             zlib) printf '\x78\x9c\x03\x00\x00\x00\x00\x01' >"$encoded" ;;
             deflate) printf '\x03\x00' >"$encoded" ;;
             bgzf) python3 -c 'import sys; sys.stdout.buffer.write(bytes.fromhex("1f8b08040000000000ff0600424302001b0003000000000000000000"))' >"$encoded" ;;
+            # One empty frame: magic, single-segment header with content size 0, and an empty last raw block.
+            zstd) printf '\x28\xb5\x2f\xfd\x20\x00\x01\x00\x00' >"$encoded" ;;
         esac
         expect_decode decompress empty "$encoded" "$empty"
         return
@@ -257,6 +259,41 @@ qualify_bgzf_file() {
     qualify_compressor bgzf "$plain"
 }
 
+qualify_zstd_file() {
+    local input="$1" plain="$WORK/plain" bad="$WORK/bad.zst" out="$WORK/out"
+    attempt zstd_decode "$input" "$plain"
+    if [[ "$ST" != 0 ]]; then
+        rec decompress corpus_test blocking fail "status $ST $ERR"
+        return
+    fi
+    rec decompress corpus_test blocking pass ''
+    expect_decode decompress plaintext "$input" "$plain"
+    if [[ "$CLS" == sanity ]]; then
+        expect_decode decompress stdin - "$plain" <"$input"
+        # Two frames back to back are one zstd stream, and the decoder must return both.
+        cat -- "$input" "$input" >"$bad"
+        cat -- "$plain" "$plain" >"$WORK/plain2"
+        expect_decode decompress concat "$bad" "$WORK/plain2"
+        head -c "$(($(stat -c '%s' "$input") - 1))" -- "$input" >"$bad"
+        expect_reject truncated "$bad"
+        { cat -- "$input" && printf 'tail'; } >"$bad"
+        expect_reject trailing "$bad"
+        flip_byte "$input" 0 "$bad" && expect_reject bad_magic "$bad"
+        # The content checksum is the last four bytes. Recorded, not required: a decoder may skip the check.
+        flip_byte "$input" -1 "$bad"
+        attempt dec "$bad" "$out"
+        if [[ "$ST" != 0 ]]; then
+            rec decompress corrupt_checksum observed pass "status $ST $ERR"
+        else
+            rec decompress corrupt_checksum observed gap 'exit 0 with a flipped content checksum'
+        fi
+        rec decompress bounds skip skip 'adapter CLI has no output cap flag'
+    fi
+    # Every level file has the same plaintext; the compressors are checked once, through the level 3 row.
+    [[ "$FILE" == *.l3.zst ]] || return 0
+    qualify_compressor zstd "$plain"
+}
+
 qualify_gzip_file() {
     local gz="$1" plain="$WORK/plain" bad="$WORK/bad.gz" out="$WORK/out" new="$WORK/tool.gz" level
     attempt gzip -t -- "$gz"
@@ -361,6 +398,7 @@ qualify_tool() {
         case "${P_FORMAT[$TOOL]}" in
             gzip) printf 'oracle\t%s\n' "$(gzip --version | head -1)" ;;
             bgzf) printf 'oracle\t%s; common.sh BGZF walker\n' "$(gzip --version | head -1)" ;;
+            zstd) printf 'oracle\tlibzstd %s zstd-cli -d\n' "$ZSTD_VERSION" ;;
             *) printf 'oracle\tpython-zlib %s\n' "$(python3 -c 'import zlib; print(zlib.ZLIB_RUNTIME_VERSION)')" ;;
         esac
         host_state

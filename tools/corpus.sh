@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Fetch or derive every corpus file listed in tools/corpus.tsv into gitignored data/.
-# One row per category, class, and format; data/{category}/{format}/{class}/{filename}.
+# One row per category, class, format, and file; data/{category}/{format}/{class}/{filename}.
 
 set -euo pipefail
 # shellcheck source=tools/common.sh
@@ -16,10 +16,11 @@ usage() {
         '       tools/corpus.sh --force [CATEGORY|all]' \
         '' \
         'categories: sequencing, ms, generalized' \
-        'formats: gzip, zlib, bgzf' \
+        'formats: gzip, zlib, deflate, bgzf, zstd' \
         '' \
         'Reads tools/corpus.tsv. Writes gitignored data/. Requires curl, gzip, sha256sum, python3.' \
-        'Rows derived with bgzip-6 also need tools/bin/bgzip (tools/install.sh bgzip).'
+        'Rows derived with bgzip-6 also need tools/bin/bgzip (tools/install.sh bgzip).' \
+        'Rows derived with zstd-N need tools/bin/zstd-cli (tools/install.sh zstd-cli).'
 }
 
 # Prints valid rows as: category class format filename bytes sha256 source.
@@ -40,23 +41,24 @@ each_row() {
                 ;;
         esac
         case "$format" in
-            gzip | zlib | deflate | bgzf) ;;
+            gzip | zlib | deflate | bgzf | zstd) ;;
             *)
                 printf 'error: unknown format in manifest: %s\n' "$format" >&2
                 return 1
                 ;;
         esac
-        key="$category/$class/$format"
+        key="$category/$class/$format/$filename"
         [[ -z "${seen[$key]:-}" ]] || {
             printf 'error: more than one manifest row for %s\n' "$key" >&2
             return 1
         }
         seen[$key]=1
         case "$source" in
-            derive:zlib-6 | derive:deflate-6 | derive:bgzip-6)
+            derive:zlib-6 | derive:deflate-6 | derive:bgzip-6 | derive:zstd-1 | derive:zstd-3 | derive:zstd-19)
                 local recipe_format=zlib
                 [[ "$source" == derive:bgzip-6 ]] && recipe_format=bgzf
                 [[ "$source" == derive:deflate-6 ]] && recipe_format=deflate
+                [[ "$source" == derive:zstd-* ]] && recipe_format=zstd
                 [[ "$bytes" == - && "$sha256" == - && "$format" == "$recipe_format" ]] || {
                     printf 'error: derived row needs - for bytes and sha256 and format %s: %s\n' "$recipe_format" "$key" >&2
                     return 1
@@ -122,6 +124,14 @@ verify_deflate_file() {
     }
 }
 
+# pipefail makes a zstd decode error fail the check even when the bytes before it match.
+verify_zstd_file() {
+    zstd_decode "$1" /dev/stdout | cmp -s - <(gzip -dc -- "$2") || {
+        printf 'error: %s does not decode to the plaintext of %s\n' "$1" "$2" >&2
+        return 1
+    }
+}
+
 # Content check of one file. Derived rows pass their gzip source so decoded bytes are compared.
 verify_format() {
     local format="$1" path="$2" source="${3:-}"
@@ -142,6 +152,13 @@ verify_format() {
             verify_deflate_file "$path" "$source"
             ;;
         bgzf) gzip -t "$path" && verify_bgzf_file "$path" "$source" ;;
+        zstd)
+            [[ -n "$source" ]] || {
+                printf 'error: zstd rows are derived and need their gzip source\n' >&2
+                return 1
+            }
+            verify_zstd_file "$path" "$source"
+            ;;
         *) return 64 ;;
     esac
 }
@@ -155,6 +172,13 @@ recipe_tool() {
                 return 1
             }
             printf 'bgzip %s\n' "$HTSLIB_VERSION"
+            ;;
+        derive:zstd-*)
+            [[ -x "$ZSTD_CLI" && "$("$ZSTD_CLI" --version | sed -n 's/.* v\([0-9.]*\),.*/\1/p')" == "$ZSTD_VERSION" ]] || {
+                printf 'error: %s needs zstd-cli %s; run tools/install.sh zstd-cli\n' "$1" "$ZSTD_VERSION" >&2
+                return 1
+            }
+            printf 'zstd-cli %s\n' "$ZSTD_VERSION"
             ;;
         *) return 64 ;;
     esac
@@ -224,6 +248,19 @@ PY
                 return 1
             }
             verify_format bgzf "$part" "$source" || {
+                rm -f -- "$part"
+                return 1
+            }
+            ;;
+        derive:zstd-1 | derive:zstd-3 | derive:zstd-19)
+            # The plaintext goes through a file so the frame records its size, as zstd does for files.
+            local level="${recipe#derive:zstd-}" plain="$part.plain"
+            gzip -dc -- "$source" >"$plain" && "$ZSTD_CLI" -T1 "-$level" --check -q -c -- "$plain" >"$part" || {
+                rm -f -- "$part" "$plain"
+                return 1
+            }
+            rm -f -- "$plain"
+            verify_format zstd "$part" "$source" || {
                 rm -f -- "$part"
                 return 1
             }

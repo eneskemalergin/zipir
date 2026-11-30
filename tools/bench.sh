@@ -25,7 +25,7 @@ usage() {
         '--category sequencing|ms|generalized, --class CLASS[,CLASS...] or all (sanity small medium large)' \
         '--full                       every class (default classes are sanity and small)' \
         '--op compress|decompress     time only that operation (default both)' \
-        '--format gzip|zlib|deflate|bgzf  time only that format (default all)' \
+        '--format gzip|zlib|deflate|bgzf|zstd  time only that format (default all)' \
         '--rounds N, --warmup N       measured rounds and warmups per batch (default 25 and 3); fewer' \
         '                             rounds suit placing points on a curve, not publication numbers' \
         '--force                      re-time batches that are already complete' \
@@ -174,7 +174,7 @@ main() {
         for row in "${rows[@]}"; do
             IFS=$'\t' read -r category class filename <<<"$row"
             input="$(data_path "$category" "$format" "$class" "$filename")"
-            if [[ ${#comp[@]} -gt 0 && " $OPS " == *" compress "* ]]; then
+            if [[ ${#comp[@]} -gt 0 && " $OPS " == *" compress "* ]] && is_compress_row "$format" "$filename"; then
                 run_batch "$format" compress "$category" "$class" "$input" "${comp[@]}"
             fi
             if [[ " $OPS " == *" decompress "* ]]; then

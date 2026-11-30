@@ -47,6 +47,20 @@ SYSTEM_ZLIB_VERSION=1.3.1.zlib-ng
 HTSLIB_VERSION=1.24
 HTSLIB_URL=https://github.com/samtools/htslib/releases/download/1.24/htslib-1.24.tar.bz2
 HTSLIB_SHA256=28a8de191381c7a97a35675ceac76fa1ea95e7b678d6a2e9d600a7874e4077de
+ZSTD_VERSION=1.5.7
+ZSTD_URL=https://github.com/facebook/zstd/releases/download/v1.5.7/zstd-1.5.7.tar.gz
+ZSTD_SHA256=eb33e51f49a15e023950cd7825ca74a4a2b43db8354825ac24fc1b7ee09e6fa3
+STD_ZSTD_VERSION=0.16.0
+ZEFIRO_VERSION=1.0.0
+RUST_ZSTD_VERSION=0.4.1
+STRUCTURED_ZSTD_VERSION=0.4.3
+ZRIP_VERSION=0.8.24
+KLAUSPOST_ZSTD_VERSION=1.20.5
+GO_VERSION=1.27.4
+GO_URL=https://go.dev/dl/go1.27.4.linux-amd64.tar.gz
+GO_SHA256=7226736c2339719cda28fbf3a54d71aa63bcefe376e98cef00034268dab24840
+# The zstd CLI of the pinned libzstd: the timed zstd-cli peer, the reference decoder, and the encoder of the derived zstd rows.
+ZSTD_CLI="$BIN_DIR/zstd-cli"
 
 die() {
     printf 'error: %s\n' "$*" >&2
@@ -111,6 +125,13 @@ version_for() {
         zflate-zlib | zflate-bgzf) printf '%s\n' "$ZFLATE_VERSION" ;;
         zlib-ng | zlib-ng-zlib | zlib-ng-deflate) printf '%s\n' "$ZLIB_NG_VERSION" ;;
         bgzip | bgzip-libdeflate | bgzip-zlib-ng) printf '%s\n' "$HTSLIB_VERSION" ;;
+        std-zstd) printf '%s\n' "$STD_ZSTD_VERSION" ;;
+        zstd-cli | libzstd) printf '%s\n' "$ZSTD_VERSION" ;;
+        zefiro) printf '%s\n' "$ZEFIRO_VERSION" ;;
+        rust-zstd) printf '%s\n' "$RUST_ZSTD_VERSION" ;;
+        structured-zstd) printf '%s\n' "$STRUCTURED_ZSTD_VERSION" ;;
+        zrip) printf '%s\n' "$ZRIP_VERSION" ;;
+        klauspost-zstd) printf '%s\n' "$KLAUSPOST_ZSTD_VERSION" ;;
         *) usage_error "unknown tool: $1" ;;
     esac
 }
@@ -137,7 +158,7 @@ expand_levels() {
     for part in $1; do
         if [[ "$part" =~ ^([0-9]+)-([0-9]+)$ ]]; then
             for ((level = BASH_REMATCH[1]; level <= BASH_REMATCH[2]; level++)); do list+=("$level"); done
-        elif [[ "$part" =~ ^[0-9]+$ ]]; then
+        elif [[ "$part" =~ ^-?[0-9]+$ ]]; then
             list+=("$part")
         else
             return 1
@@ -152,7 +173,7 @@ load_peers() {
         [[ -z "${tool:-}" || "$tool" == \#* || "$tool" == tool ]] && continue
         [[ -n "${concat:-}" && -z "${extra:-}" ]] || die "peers.tsv: $tool needs 11 columns"
         [[ -z "${P_FORMAT[$tool]:-}" ]] || die "peers.tsv: duplicate row for $tool"
-        [[ "$format" =~ ^(gzip|zlib|deflate|bgzf)$ ]] || die "peers.tsv: $tool format must be gzip, zlib, deflate, or bgzf"
+        [[ "$format" =~ ^(gzip|zlib|deflate|bgzf|zstd)$ ]] || die "peers.tsv: $tool format must be gzip, zlib, deflate, bgzf, or zstd"
         [[ "$tier" =~ ^(prime|extended|all)$ ]] || die "peers.tsv: $tool tier must be prime, extended, or all"
         [[ "$decode" =~ ^(streaming|full-buffer)$ ]] || die "peers.tsv: $tool decode must be streaming or full-buffer"
         if [[ "$levels" == - ]]; then
@@ -333,6 +354,13 @@ if not d.eof or d.unused_data:
 PY
 }
 
+# Reference zstd decoder: the pinned zstd CLI (libzstd 1.5.7), which verifies every content checksum
+# present and rejects truncated frames and bytes after the last frame.
+zstd_decode() {
+    [[ -x "$ZSTD_CLI" ]] || die "zstd reference missing: run tools/install.sh zstd-cli"
+    "$ZSTD_CLI" -d -c -q -- "$1" >"$2"
+}
+
 # Independent BGZF structure check (no zipir code). With a gzip source path, also
 # compares every decoded byte with that source's plaintext.
 verify_bgzf_file() {
@@ -400,7 +428,7 @@ PY
 }
 
 # Formats timed and qualified, in report order.
-FORMATS=(gzip zlib deflate bgzf)
+FORMATS=(gzip zlib deflate bgzf zstd)
 
 # Reference plaintext of a file in FORMAT. BGZF is gzip members, so GNU gzip reads it.
 plain_of() {
@@ -408,8 +436,15 @@ plain_of() {
         gzip | bgzf) gzip -dc -- "$2" >"$3" ;;
         zlib) zlib_decode "$2" "$3" ;;
         deflate) deflate_decode "$2" "$3" ;;
+        zstd) zstd_decode "$2" "$3" ;;
         *) die "no reference decoder for $1" ;;
     esac
+}
+
+# zstd has one corpus row per level (.l1.zst, .l3.zst, .l19.zst), all of one plaintext. Decoders are
+# timed and checked on every row; compressors read the plaintext once, through the level 3 row.
+is_compress_row() {
+    [[ "$1" != zstd || "$2" == *.l3.zst ]]
 }
 
 # Reference check of a compressor's output in FORMAT: BGZF structure first, then the reference
@@ -463,6 +498,7 @@ tool_version_text() {
         libdeflate-gzip) "$path" -V | awk 'NR==1{v=$NF; sub(/^v/, "", v); print v}' ;;
         igzip | zlib-ng) version_for "$1" ;;
         bgzip-*) "$path" --version | awk 'NR==1{print $3}' ;;
+        zstd-cli) "$path" --version | sed -n 's/.* v\([0-9.]*\),.*/\1/p' ;;
         *) "$path" --version | awk '{print $2}' ;;
     esac
 }
@@ -489,6 +525,9 @@ tool_cmd() {
         # One thread; bgzip reads stdin when no file is named. Text is split at lines by default.
         bgzip-*:compress) CMD=("$bin" -@1 -l "$level" -c "${file[@]}") ;;
         bgzip-*:decompress) CMD=("$bin" -@1 -d -c "${file[@]}") ;;
+        # One thread, checksum written as the default does; stdin is read when no file is named.
+        zstd-cli:compress) CMD=("$bin" -T1 "-$level" --check -q -c -- "${file[@]}") ;;
+        zstd-cli:decompress) CMD=("$bin" -d -c -q -- "${file[@]}") ;;
         libdeflate-zlib:decompress | libdeflate-deflate:decompress | zflate-zlib:decompress)
             CMD_STDOUT=0
             CMD=("$bin" decompress)

@@ -1,0 +1,16 @@
+[package]
+name = "zstd-peers"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+zefiro = "=1.0.0"
+rust-zstd = { version = "=0.4.1", default-features = false }
+structured-zstd = { version = "=0.4.3", default-features = false, features = ["hash", "std", "kernel-scalar", "kernel-sse", "kernel-bmi2", "kernel-avx2"] }
+zrip = "=0.8.24"
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1

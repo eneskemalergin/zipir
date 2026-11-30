@@ -20,9 +20,13 @@ pub fn build(b: *std.Build) void {
         installZig(b, target, optimize, strip, "std-zlib", b.path("zig/std_zlib.zig"), &.{
             .{ .name = "adapter", .module = adapterModule(b, target, optimize) },
         }, null);
+    } else if (std.mem.eql(u8, adapter, "std-zstd")) {
+        installZig(b, target, optimize, strip, "std-zstd", b.path("zig/std_zstd.zig"), &.{
+            .{ .name = "adapter", .module = adapterModule(b, target, optimize) },
+        }, null);
     } else if (std.mem.startsWith(u8, adapter, "zipir-")) {
         const format = adapter["zipir-".len..];
-        const known = [_][]const u8{ "gzip", "zlib", "deflate", "bgzf" };
+        const known = [_][]const u8{ "gzip", "zlib", "deflate", "bgzf", "zstd" };
         for (known) |name| {
             if (std.mem.eql(u8, format, name)) break;
         } else std.debug.panic("unknown adapter: {s}", .{adapter});

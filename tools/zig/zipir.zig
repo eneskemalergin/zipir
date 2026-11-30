@@ -1,5 +1,6 @@
-//! Streaming peer adapter for zipir's gzip, zlib, raw DEFLATE, and BGZF codecs. `--level N` names a preset by the
-//! zlib level it is compared with; BGZF splits as the CLI does (whole blocks for binary input, lines for text).
+//! Streaming peer adapter for zipir's gzip, zlib, raw DEFLATE, BGZF, and zstd codecs. `--level N` names a preset by
+//! the lane it is compared in (1, 5, or 9); BGZF splits as the CLI does (whole blocks for binary input, lines for
+//! text).
 
 const std = @import("std");
 const build_options = @import("build_options");
@@ -13,6 +14,7 @@ const FORMAT: zipir.Format = blk: {
     if (std.mem.eql(u8, build_options.format, "gzip") or BGZF) break :blk .gzip;
     if (std.mem.eql(u8, build_options.format, "zlib")) break :blk .zlib;
     if (std.mem.eql(u8, build_options.format, "deflate")) break :blk .deflate;
+    if (std.mem.eql(u8, build_options.format, "zstd")) break :blk .zstd;
     @compileError("unsupported zipir adapter format");
 };
 const NAME = "zipir-" ++ build_options.format;

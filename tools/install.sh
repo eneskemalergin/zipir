@@ -203,6 +203,8 @@ check_target() {
         bgzip) forbidden='libdeflate|libisal|libhts\.so' ;;
         bgzip-libdeflate) forbidden='libdeflate\.so|libisal|libhts\.so' ;;
         bgzip-zlib-ng) forbidden='libz\.so|libdeflate|libisal|libhts\.so' ;;
+        zstd-cli) forbidden='libz\.so|liblzma|liblz4|libzstd\.so' ;;
+        libzstd) forbidden='libzstd\.so|libz\.so' ;;
         system-zlib | system-deflate)
             ldd "$path" 2>/dev/null | grep -Eq 'libz\.so' ||
                 { printf 'error: %s is not using the host libz\n' "$path" >&2 && return 1; }
@@ -254,6 +256,81 @@ build_zflate() {
         "$(rustc --version)" "cargo-release;full-buffer;target-cpu=native;ST"
 }
 
+# The four Rust zstd peers share one cargo package; each of its binaries is published under its own name.
+build_zstd_rust() {
+    local name="$1" build="$LOCAL_DIR/build/zstd-rust"
+    require_command cargo rustc
+    # cargo is incremental: an up-to-date build costs one check, and each name publishes from the same tree.
+    mkdir -p "$build/cargo-home" "$build/target"
+    printf 'build: zstd Rust peers (zefiro, rust-zstd, structured-zstd, zrip)\n'
+    CARGO_HOME="$build/cargo-home" CARGO_TARGET_DIR="$build/target" RUSTFLAGS='-C target-cpu=native' \
+        cargo build --locked --release --bins --manifest-path "$TOOLS_DIR/rust/zstd/Cargo.toml" -j "$TOOL_JOBS"
+    publish "$name" "$build/target/release/$name" "crates.io $name $(version_for "$name") via tracked Cargo.lock" \
+        "$(rustc --version)" "cargo-release;streaming;target-cpu=native;ST"
+}
+
+# The Go toolchain pinned in common.sh, unpacked under tools/.local/toolchains (kept between runs). Sets GO_ROOT.
+ensure_go_toolchain() {
+    local archive
+    GO_ROOT="$LOCAL_DIR/toolchains/go$GO_VERSION"
+    [[ -x "$GO_ROOT/bin/go" ]] && return 0
+    require_command curl sha256sum tar
+    make_work tools
+    archive="$WORK/go$GO_VERSION.tar.gz"
+    mkdir -p "$LOCAL_DIR/toolchains"
+    printf 'download: %s\n' "$GO_URL"
+    curl --fail --location --retry 3 --show-error --silent "$GO_URL" --output "$archive"
+    printf '%s  %s\n' "$GO_SHA256" "$archive" | sha256sum -c --status || die "sha256 mismatch: $GO_URL"
+    mkdir -p "$GO_ROOT.part"
+    tar -xf "$archive" -C "$GO_ROOT.part" --strip-components=1
+    mv -- "$GO_ROOT.part" "$GO_ROOT"
+    rm -f -- "$archive"
+}
+
+# klauspost/compress zstd, built by the pinned Go toolchain with GOAMD64=v3. Module and build caches stay
+# under tools/.local/go.
+build_klauspost_zstd() {
+    local name=klauspost-zstd work="$WORK/klauspost-zstd"
+    ensure_go_toolchain
+    mkdir -p "$work" "$LOCAL_DIR/go/mod" "$LOCAL_DIR/go/cache" "$LOCAL_DIR/go/path"
+    printf 'build: klauspost/compress %s (Go %s)\n' "$KLAUSPOST_ZSTD_VERSION" "$GO_VERSION"
+    (
+        cd "$TOOLS_DIR/go/$name" || exit 1
+        GOTOOLCHAIN=local GOROOT="$GO_ROOT" PATH="$GO_ROOT/bin:$PATH" GOMAXPROCS=2 GOAMD64=v3 \
+            GOMODCACHE="$LOCAL_DIR/go/mod" GOCACHE="$LOCAL_DIR/go/cache" GOPATH="$LOCAL_DIR/go/path" \
+            go build -p 2 -trimpath -o "$work/$name" .
+    )
+    publish "$name" "$work/$name" "github.com/klauspost/compress $KLAUSPOST_ZSTD_VERSION via tracked go.sum" \
+        "go $GO_VERSION" "go-build;trimpath;GOAMD64=v3;streaming;ST"
+}
+
+# libzstd's command-line tool: the zstd-cli peer, and the zstd reference of the corpus and of qualify.
+# Built without zlib, lzma, and lz4, so it links no host compression library.
+build_zstd_cli() {
+    local source="$LOCAL_DIR/build/zstd/source"
+    require_command make cc
+    fetch_source "$ZSTD_URL" "$ZSTD_SHA256" "$source"
+    printf 'build: libzstd %s CLI (no zlib, lzma, or lz4)\n' "$ZSTD_VERSION"
+    make -C "$source/programs" -j"$TOOL_JOBS" zstd HAVE_ZLIB=0 HAVE_LZMA=0 HAVE_LZ4=0 \
+        CFLAGS="-O3 -march=native" >/dev/null
+    publish zstd-cli "$source/programs/zstd" "$ZSTD_URL" "$(cc_version)" \
+        'Release;static-libzstd;no-zlib;no-lzma;no-lz4;march=native;streaming;ST'
+}
+
+# libzstd through its C API: the adapter links the static library built from the same source tree.
+build_libzstd_api() {
+    local source="$LOCAL_DIR/build/zstd/source" build="$LOCAL_DIR/build/zstd/api"
+    require_command make cc
+    fetch_source "$ZSTD_URL" "$ZSTD_SHA256" "$source"
+    mkdir -p "$build"
+    printf 'build: libzstd %s static library and API adapter\n' "$ZSTD_VERSION"
+    make -C "$source/lib" -j"$TOOL_JOBS" libzstd.a CFLAGS="-O3 -march=native" >/dev/null
+    cc -O3 -march=native -std=c11 -I"$source/lib" "$TOOLS_DIR/c/libzstd_adapter.c" \
+        "$source/lib/libzstd.a" -o "$build/libzstd"
+    publish libzstd "$build/libzstd" "$ZSTD_URL" "$(cc_version)" \
+        'Release;static;libzstd-api;streaming;march=native;ST;content-checksum'
+}
+
 # libdeflate static library plus its gzip CLI, built once per run.
 build_libdeflate() {
     local work="$WORK/libdeflate"
@@ -294,9 +371,13 @@ build_target() {
     # One C adapter source per API serves both formats; -DZIPIR_RAW selects raw DEFLATE.
     [[ "$name" != *-deflate ]] || raw=(-DZIPIR_RAW)
     case "$name" in
-        std-gzip | std-zlib | zipir-*) build_zig_adapter "$name" ;;
+        std-gzip | std-zlib | std-zstd | zipir-*) build_zig_adapter "$name" ;;
         flate2-miniz | flate2-zlib-rs) build_flate2 "$name" ;;
         zflate-zlib | zflate-bgzf) build_zflate "$name" ;;
+        rust-zstd | zefiro | structured-zstd | zrip) build_zstd_rust "$name" ;;
+        klauspost-zstd) build_klauspost_zstd ;;
+        zstd-cli) build_zstd_cli ;;
+        libzstd) build_libzstd_api ;;
         gnu-gzip | pigz)
             [[ "$(tool_version_text "$name")" == "$(version_for "$name")" ]] ||
                 die "host $name is $(tool_version_text "$name"), pin is $(version_for "$name")"
