@@ -18,6 +18,7 @@ zipir reads and writes zstd (RFC 8878), in the library and the command, without 
 ### Changed
 
 - `zipir.Format` has a fourth value, `.zstd`: a `switch` over it needs a `.zstd` prong.
+- The x86-64 release binaries are built for the x86-64-v3 instruction set (AVX2, BMI2, FMA) instead of the oldest x86-64 CPU. On an older CPU the Linux binary prints one line and exits with status 2; build from source there. The library still builds for any x86-64 CPU and picks its kernels at run time.
 
 ## [0.4.0] - 2026-11-29
 

@@ -6,8 +6,9 @@
 #   release.sh package source OUTPUT_DIR   write and check zipir-VERSION-source.tar.gz (CI only: it fetches)
 #   release.sh package SYSTEM OUTPUT_DIR   write and smoke-test zipir-VERSION-SYSTEM.tar.gz on its own runner
 #
-# SYSTEM is linux-x86_64, linux-aarch64, macos-x86_64, or macos-aarch64. Work directories are left in
-# RUNNER_TEMP (or a mktemp directory under /tmp); nothing is deleted.
+# SYSTEM is linux-x86_64, linux-aarch64, macos-x86_64, or macos-aarch64. The x86-64 binaries are built for the
+# x86-64-v3 set (AVX2, BMI2, FMA); the Linux one stops with a message on an older CPU. Work directories are left
+# in RUNNER_TEMP (or a mktemp directory under /tmp); nothing is deleted.
 
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
@@ -83,15 +84,16 @@ ZON
 }
 
 package_binary() {
-    local system="$1" output="$2" work stage smoke name size binary
+    local system="$1" output="$2" work stage smoke name size binary cpu=baseline
     case "$system" in
         linux-x86_64 | linux-aarch64 | macos-x86_64 | macos-aarch64) ;;
         *) die "unknown system: $system" ;;
     esac
     work=$(workdir)
     name="zipir-$version-$system"
-    # Baseline CPU: the x86_64 binary runs on any x86-64 and still picks PCLMUL and AVX2 at run time.
-    zig build -Doptimize=ReleaseFast -Dcpu=baseline --prefix "$work/install"
+    # x86-64 binaries target the x86-64-v3 set; ARM64 binaries the baseline of the architecture.
+    case "$system" in *-x86_64) cpu=x86_64_v3 ;; esac
+    zig build -Doptimize=ReleaseFast -Dcpu="$cpu" --prefix "$work/install"
     stage="$work/$name"
     mkdir "$stage"
     cp "$work/install/bin/zipir" LICENSE NOTICE "$stage/"
@@ -111,6 +113,17 @@ package_binary() {
         export PATH=/usr/bin:/bin
         ! command -v zig > /dev/null || die "zig is still on PATH"
         [[ "$("$binary" --version)" == "zipir $version" ]] || die "--version is not 'zipir $version'"
+        # With a user-mode emulator on PATH: a CPU without the x86-64-v3 set gets the message and status 2.
+        if [[ "$system" == linux-x86_64 ]]; then
+            for emulator in qemu-x86_64 qemu-x86_64-static; do
+                command -v "$emulator" > /dev/null || continue
+                status=0
+                "$emulator" -cpu Nehalem "$binary" --version > /dev/null 2> older-cpu.err || status=$?
+                [[ "$status" -eq 2 ]] || die "on a CPU without x86-64-v3 the binary exits $status, not 2"
+                grep -q 'x86-64-v3' older-cpu.err || die "no message on a CPU without x86-64-v3"
+                break
+            done
+        fi
         awk 'BEGIN { for (i = 0; i < 40000; i++) printf "@read%d\nACGTACGTNNACGT%d\n+\nIIIIIIIIIIIIII\n", i, i % 97 }' > reads.fastq
         for format in gzip zlib deflate bgzf zstd; do
             decode=auto

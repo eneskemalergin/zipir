@@ -2,6 +2,8 @@
 //! writes the package that dependents fetch: every `.paths` entry of `build.zig.zon`, archived by zipir's own
 //! `tar create` (owner 0, time 0, directory contents sorted), so the same tree gives the same bytes on every host.
 //! The contract suites run at `TestScale.unit`; `validation/` compiles the same suite files at `full` and `long`.
+//! A Linux command built for the x86-64-v3 set starts in `src/cli/x86_64_entry.zig`, which stops with a message on a
+//! CPU without the set.
 
 const std = @import("std");
 
@@ -55,6 +57,12 @@ pub fn build(b: *std.Build) void {
             },
         }),
     });
+    if (target.result.cpu.arch == .x86_64 and target.result.os.tag == .linux and
+        std.Target.x86.featureSetHasAll(target.result.cpu.features, .{ .avx2, .bmi, .bmi2, .fma, .f16c, .lzcnt, .movbe }))
+    {
+        exe.root_module.addObject(entryObject(b, target, optimize));
+        exe.entry = .{ .symbol_name = "zipir_x86_64_entry" };
+    }
 
     b.installArtifact(exe);
 
@@ -117,6 +125,20 @@ pub fn build(b: *std.Build) void {
     const archive = pack.captureStdOut(.{ .basename = archive_name });
     const install_archive = b.addInstallFileWithDir(archive, .prefix, archive_name);
     b.step("source", "Write the source package dependents fetch").dependOn(&install_archive.step);
+}
+
+fn entryObject(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode) *std.Build.Step.Compile {
+    var query = target.query;
+    query.cpu_model = .baseline;
+    query.cpu_features_add = .empty;
+    query.cpu_features_sub = .empty;
+    return b.addObject(.{ .name = "x86_64_entry", .use_llvm = true, .root_module = b.createModule(.{
+        .root_source_file = b.path("src/cli/x86_64_entry.zig"),
+        .target = b.resolveTargetQuery(query),
+        .optimize = optimize,
+        .single_threaded = true,
+        .strip = optimize == .ReleaseFast,
+    }) });
 }
 
 fn backendMode(target: std.Build.ResolvedTarget, features: []const std.Target.x86.Feature) Mode {

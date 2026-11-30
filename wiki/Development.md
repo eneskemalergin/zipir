@@ -21,6 +21,7 @@ zig build test --summary all
 zig build test -Doptimize=ReleaseFast --summary all
 zig build test -Dkernel-backend=portable --summary all
 zig build test -Dcpu=baseline --summary all
+zig build test -Dcpu=x86_64_v3 --summary all
 cd integration/package-consumer && zig build test --summary all
 ```
 

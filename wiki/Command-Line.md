@@ -51,4 +51,4 @@ zipir does not extract archives.
 
 - `0`: success, including the warnings above.
 - `1`: the input is corrupt, truncated, or has trailing data, or a file could not be read or written. Standard error names the reason, for example `zipir: CrcMismatch`.
-- `2`: the arguments are wrong, or `--format auto` could not recognize the input.
+- `2`: the arguments are wrong, or `--format auto` could not recognize the input. An x86-64 release binary also exits with `2`, and says so, on a CPU without the x86-64-v3 instruction set.

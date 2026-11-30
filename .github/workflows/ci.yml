@@ -201,10 +201,20 @@ jobs:
           zig build test -Dcpu=baseline --summary all
           (cd integration/package-consumer && zig build test -Dcpu=baseline --summary all)
 
+      # The level the x86-64 release binaries are built for: every kernel compiled in, and the command starting
+      # through its CPU check.
+      - name: Test x86-64-v3
+        if: matrix.extra
+        run: zig build test -Dcpu=x86_64_v3 --summary all
+
       # Ship mode on both Linux architectures: the fast decode loop's unchecked pointer walk runs as released.
       - name: Test ReleaseFast
         if: matrix.extra || matrix.ship
         run: zig build test -Doptimize=ReleaseFast --summary all
+
+      - name: Install an emulator for the older-CPU check
+        if: inputs.release && matrix.system == 'linux-x86_64'
+        run: sudo apt-get update && sudo apt-get install --yes qemu-user
 
       - name: Package and smoke-test the release binary
         if: inputs.release
