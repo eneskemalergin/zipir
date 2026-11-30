@@ -112,7 +112,7 @@ package_binary() {
         ! command -v zig > /dev/null || die "zig is still on PATH"
         [[ "$("$binary" --version)" == "zipir $version" ]] || die "--version is not 'zipir $version'"
         awk 'BEGIN { for (i = 0; i < 40000; i++) printf "@read%d\nACGTACGTNNACGT%d\n+\nIIIIIIIIIIIIII\n", i, i % 97 }' > reads.fastq
-        for format in gzip zlib deflate bgzf; do
+        for format in gzip zlib deflate bgzf zstd; do
             decode=auto
             [[ "$format" == deflate ]] && decode=deflate
             [[ "$format" == bgzf ]] && decode=gzip
