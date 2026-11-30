@@ -1,20 +1,22 @@
-//! Streams gzip, BGZF, zlib, and raw DEFLATE files and standard input through zipir, and lists, tests, and
+//! Streams gzip, BGZF, zlib, raw DEFLATE, and zstd files and standard input through zipir, and lists, tests, and
 //! creates tar archives in those formats or plain. `--format auto` tries a plain tar header first (tar commands),
-//! then gzip (BGZF by its first member's `BC` subfield) and zlib by its header; input under two bytes is truncated
-//! gzip. `tar list` prints GNU `tar -tv --full-time`'s line without the owner column, in UTC. `tar create` never
-//! follows symlinks, refuses absolute and `..` names, writes directory contents in byte order of names, and does
-//! not detect hardlinks (`std.Io.File.Stat` has no device number).
+//! then gzip (BGZF by its first member's `BC` subfield), zlib by its header, and zstd by its frame or skippable
+//! frame magic; input under two bytes is truncated gzip. gzip, zlib, raw DEFLATE, and zstd workspaces come from the
+//! page allocator without a fill, so the zstd reader's 8 MiB window cap costs only what a frame touches.
+//! `tar list` prints GNU `tar -tv --full-time`'s line without the owner column, in UTC. `tar create` never follows
+//! symlinks, refuses absolute and `..` names, writes directory contents in byte order of names, and does not detect
+//! hardlinks (`std.Io.File.Stat` has no device number).
 
 const std = @import("std");
 const zipir = @import("zipir");
 
 const USAGE =
-    \\Usage: zipir compress [--format gzip|zlib|deflate|bgzf] [--binary] [--fast|--even|--dense] [--] [FILE|-]
-    \\       zipir decompress [--format auto|gzip|zlib|deflate] [--max-output-bytes N] [--] [FILE|-]
-    \\       zipir test [--format auto|gzip|zlib|deflate] [--max-output-bytes N] [--] [FILE|-]
+    \\Usage: zipir compress [--format gzip|zlib|deflate|zstd|bgzf] [--binary] [--fast|--even|--dense] [--] [FILE|-]
+    \\       zipir decompress [--format auto|gzip|zlib|deflate|zstd] [--max-output-bytes N] [--] [FILE|-]
+    \\       zipir test [--format auto|gzip|zlib|deflate|zstd] [--max-output-bytes N] [--] [FILE|-]
     \\       zipir bgzf index [--] FILE
-    \\       zipir tar list|test [--format auto|gzip|zlib|bgzf|none] [--] [FILE|-]
-    \\       zipir tar create [--format gzip|zlib|bgzf|none] [--fast|--even|--dense] [--] PATH...
+    \\       zipir tar list|test [--format auto|gzip|zlib|zstd|bgzf|none] [--] [FILE|-]
+    \\       zipir tar create [--format gzip|zlib|zstd|bgzf|none] [--fast|--even|--dense] [--] PATH...
     \\       zipir --version
     \\       zipir --help
     \\
@@ -22,7 +24,7 @@ const USAGE =
     \\--fast trades size for speed, and --dense speed for size.
     \\BGZF blocks end at text lines, as bgzip's do, unless the input has NUL bytes or --binary is given.
     \\decompress writes to stdout; test verifies and discards output.
-    \\--format auto, the default for decompress and test, detects gzip, BGZF, and zlib;
+    \\--format auto, the default for decompress and test, detects gzip, BGZF, zlib, and zstd;
     \\raw DEFLATE has no signature and needs --format deflate; --format gzip reads BGZF as plain gzip.
     \\BGZF input without its EOF marker is a warning for decompress and an error for test.
     \\bgzf index writes FILE.gzi, the index bgzip -r writes, and never replaces an existing one.
@@ -30,7 +32,8 @@ const USAGE =
     \\tar --format auto also detects a plain archive (none); an archive without end blocks is a warning
     \\for list and an error for test. tar create writes an archive of PATH... (relative, without ..) to
     \\stdout, gzip unless --format says otherwise, with owner 0 and time 0; hardlinked files are stored whole.
-    \\FILE defaults to stdin. Concatenated gzip members are supported.
+    \\FILE defaults to stdin. Concatenated gzip members and zstd frames are supported; zstd frames with
+    \\windows up to 8 MiB are decoded.
     \\Corrupt, truncated, or trailing data returns a nonzero status.
     \\Output may be partial on failure. Input files are preserved.
     \\
@@ -145,8 +148,8 @@ fn run(io: std.Io, process_args: std.process.Args) !u8 {
     if (compress) {
         switch (format orelse .gzip) {
             inline else => |selected| {
-                const encoder = try allocator.create(zipir.Compressor(selected));
-                defer allocator.destroy(encoder);
+                const encoder = try createWorkspace(zipir.Compressor(selected));
+                defer destroyWorkspace(encoder);
                 try encoder.init(&stdout.interface, compress_options);
                 try compressAll(&reader.interface, &encoder.writer);
                 _ = try encoder.finish();
@@ -162,8 +165,8 @@ fn run(io: std.Io, process_args: std.process.Args) !u8 {
     if (input == .codec) {
         switch (input.codec) {
             inline else => |known| {
-                const decoder = try allocator.create(zipir.Decompressor(known));
-                defer allocator.destroy(decoder);
+                const decoder = try createWorkspace(zipir.Decompressor(known));
+                defer destroyWorkspace(decoder);
                 try decompressAll(decoder, &reader.interface, writer, .{ .max_output_bytes = max_output_bytes });
             },
         }
@@ -172,6 +175,16 @@ fn run(io: std.Io, process_args: std.process.Args) !u8 {
     }
     try decompressBgzf(io, allocator, &reader.interface, writer, max_output_bytes, verify);
     return 0;
+}
+
+fn createWorkspace(comptime T: type) !*T {
+    const bytes = std.heap.page_allocator.rawAlloc(@sizeOf(T), .of(T), @returnAddress()) orelse return error.OutOfMemory;
+    return @ptrCast(@alignCast(bytes));
+}
+
+fn destroyWorkspace(workspace: anytype) void {
+    const T = @TypeOf(workspace.*);
+    std.heap.page_allocator.rawFree(@as([*]u8, @ptrCast(workspace))[0..@sizeOf(T)], .of(T), @returnAddress());
 }
 
 fn decompressAll(decoder: anytype, input: *std.Io.Reader, out: *std.Io.Writer, options: std.meta.Child(@TypeOf(decoder)).DecompressOptions) !void {
@@ -203,6 +216,13 @@ fn detect(reader: *std.Io.Reader, archive: bool) !?Input {
     };
     if (head[0] == 0x1f and head[1] == 0x8b) return if (try isBgzf(reader)) .bgzf else .{ .codec = .gzip };
     if (head[0] & 0x0f == 8 and head[0] >> 4 <= 7 and (@as(u16, head[0]) << 8 | head[1]) % 31 == 0) return .{ .codec = .zlib };
+    if (reader.peek(4)) |magic| {
+        const word = std.mem.readInt(u32, magic[0..4], .little);
+        if (word == 0xFD2FB528 or word & 0xFFFFFFF0 == 0x184D2A50) return .{ .codec = .zstd };
+    } else |err| switch (err) {
+        error.EndOfStream => {},
+        error.ReadFailed => return err,
+    }
     return null;
 }
 
@@ -318,7 +338,7 @@ fn tarCommand(io: std.Io, allocator: std.mem.Allocator, args: []const [:0]const 
         if (!literal and std.mem.eql(u8, arg, "--format")) {
             if (has_format or i + 1 == args.len) return usage(io);
             i += 1;
-            input = if (std.mem.eql(u8, args[i], "none")) .plain else if (std.mem.eql(u8, args[i], "bgzf")) .bgzf else if (std.mem.eql(u8, args[i], "gzip")) .{ .codec = .gzip } else if (std.mem.eql(u8, args[i], "zlib")) .{ .codec = .zlib } else if (!create and std.mem.eql(u8, args[i], "auto")) null else return usage(io);
+            input = if (std.mem.eql(u8, args[i], "none")) .plain else if (std.mem.eql(u8, args[i], "bgzf")) .bgzf else if (std.mem.eql(u8, args[i], "gzip")) .{ .codec = .gzip } else if (std.mem.eql(u8, args[i], "zlib")) .{ .codec = .zlib } else if (std.mem.eql(u8, args[i], "zstd")) .{ .codec = .zstd } else if (!create and std.mem.eql(u8, args[i], "auto")) null else return usage(io);
             has_format = true;
             continue;
         }
@@ -376,8 +396,8 @@ fn readArchive(io: std.Io, allocator: std.mem.Allocator, reader: *std.Io.Reader,
     switch (input) {
         .codec => |codec| switch (codec) {
             inline else => |known| {
-                const decoder = try allocator.create(zipir.Decompressor(known));
-                defer allocator.destroy(decoder);
+                const decoder = try createWorkspace(zipir.Decompressor(known));
+                defer destroyWorkspace(decoder);
                 try decompressAll(decoder, reader, archive, .{});
             },
         },
@@ -483,8 +503,8 @@ fn writeArchive(allocator: std.mem.Allocator, archive: *std.Io.Reader, output: I
     switch (output) {
         .codec => |codec| switch (codec) {
             inline else => |known| {
-                const encoder = try allocator.create(zipir.Compressor(known));
-                defer allocator.destroy(encoder);
+                const encoder = try createWorkspace(zipir.Compressor(known));
+                defer destroyWorkspace(encoder);
                 try encoder.init(stdout, .{ .preset = preset });
                 try compressAll(archive, &encoder.writer);
                 _ = try encoder.finish();

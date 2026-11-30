@@ -1,6 +1,6 @@
 //! Public contracts of the `zipir` module as a dependent package sees them: streaming round trips for every format
-//! namespace, slice decoding for zlib and raw DEFLATE, BGZF indexing and seeking through a file, a tar archive inside
-//! gzip, and the public checks.
+//! namespace, slice decoding for zlib, raw DEFLATE, and zstd, BGZF indexing and seeking through a file, a tar archive
+//! inside gzip, and the public checks.
 
 const std = @import("std");
 const zipir = @import("zipir");
@@ -26,10 +26,25 @@ fn roundTrip(comptime format: zipir.Format, preset: zipir.Preset) !void {
     try std.testing.expectEqualStrings(TEXT, out.buffered());
 }
 
-test "[integration] - [package]: gzip, zlib, and raw DEFLATE round-trip at every preset" {
-    inline for (.{ .gzip, .zlib, .deflate }) |format| {
+test "[integration] - [package]: gzip, zlib, raw DEFLATE, and zstd round-trip at every preset" {
+    inline for (.{ .gzip, .zlib, .deflate, .zstd }) |format| {
         for ([_]zipir.Preset{ .fast, .even, .dense }) |preset| try roundTrip(format, preset);
     }
+}
+
+test "[integration] - [package]: a zstd frame decodes by slice into the caller's buffer" {
+    const allocator = std.testing.allocator;
+    const compressor = try allocator.create(zipir.zstd.Compressor);
+    defer allocator.destroy(compressor);
+    var compressed: [TEXT.len]u8 = undefined;
+    var sink: std.Io.Writer = .fixed(&compressed);
+    try compressor.init(&sink, .{ .preset = .dense });
+    try compressor.writer.writeAll(TEXT);
+    _ = try compressor.finish();
+    var slicer: zipir.zstd.SliceDecoder = .{};
+    var plain: [TEXT.len]u8 = undefined;
+    try std.testing.expectEqual(TEXT.len, try slicer.decode(sink.buffered(), &plain));
+    try std.testing.expectEqualStrings(TEXT, &plain);
 }
 
 test "[integration] - [package]: zlib and raw DEFLATE streams decode by slice into the caller's buffer" {

@@ -19,7 +19,8 @@ pub const zlib = @import("format/zlib.zig");
 pub const deflate = @import("format/deflate.zig");
 pub const bgzf = @import("format/bgzf.zig");
 pub const tar = @import("archive/tar.zig");
-pub const Format = enum { gzip, zlib, deflate };
+pub const zstd = @import("format/zstd.zig");
+pub const Format = enum { gzip, zlib, deflate, zstd };
 
 pub const Crc32 = struct {
     check: crc32.Crc32 = .{},
@@ -60,6 +61,7 @@ pub fn Decompressor(comptime format: Format) type {
         .gzip => gzip.Decompressor,
         .zlib => zlib.Decompressor,
         .deflate => deflate.Decompressor,
+        .zstd => zstd.Decompressor,
     };
 }
 
@@ -68,6 +70,7 @@ pub fn Compressor(comptime format: Format) type {
         .gzip => gzip.Compressor,
         .zlib => zlib.Compressor,
         .deflate => deflate.Compressor,
+        .zstd => zstd.Compressor,
     };
 }
 
@@ -83,4 +86,5 @@ test {
     _ = deflate;
     _ = bgzf;
     _ = tar;
+    _ = zstd;
 }

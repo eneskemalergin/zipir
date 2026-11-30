@@ -5,7 +5,7 @@ const zipir = @import("zipir");
 const support = @import("support.zig");
 
 const Format = zipir.Format;
-const FORMATS = [_]Format{ .gzip, .zlib, .deflate };
+const FORMATS = [_]Format{ .gzip, .zlib, .deflate, .zstd };
 
 fn makePlain(allocator: std.mem.Allocator) ![]u8 {
     return makePlainSized(allocator, 700_001);
@@ -85,27 +85,36 @@ fn readAll(reader: *std.Io.Reader, pattern: Pattern, expected: []const u8) !void
     try std.testing.expectEqual(expected.len, got);
 }
 
-test "[integration] - [reader]: every read pattern returns the decoded stream in every format" {
+fn expectReadPatterns(allocator: std.mem.Allocator, comptime format: Format, plain: []const u8) !void {
+    const stream = try compress(allocator, format, plain);
+    defer allocator.free(stream);
+    const decoder = try allocator.create(zipir.Decompressor(format));
+    defer allocator.destroy(decoder);
+    const patterns = [_]Pattern{ .borrow, .{ .copy = 7 }, .{ .copy = 4093 }, .{ .copy = 65536 }, .lines, .{ .skip = plain.len * 10 / 21 }, .{ .limited = 1 }, .{ .limited = 1000 } };
+    for (patterns) |pattern| {
+        for ([_][2]usize{ .{ 16, 1 }, .{ 17, 5 }, .{ 4096, 4096 }, .{ 65536, 65536 } }) |shape| {
+            if (shape[1] < 4096 and pattern != .borrow and pattern != .lines) continue;
+            var input: [65536]u8 = undefined;
+            var source = support.Source.init(stream, input[0..shape[0]], shape[1]);
+            decoder.init(&source.reader, .{});
+            try readAll(&decoder.reader, pattern, plain);
+            try std.testing.expect(decoder.err == null);
+        }
+    }
+}
+
+test "[integration] - [reader]: every read pattern returns the decoded stream in gzip, zlib, and raw DEFLATE" {
     const allocator = std.testing.allocator;
     const plain = try makePlainSized(allocator, support.pick(usize, 140_001, 700_001, 2_100_001));
     defer allocator.free(plain);
-    inline for (FORMATS) |format| {
-        const stream = try compress(allocator, format, plain);
-        defer allocator.free(stream);
-        const decoder = try allocator.create(zipir.Decompressor(format));
-        defer allocator.destroy(decoder);
-        const patterns = [_]Pattern{ .borrow, .{ .copy = 7 }, .{ .copy = 4093 }, .{ .copy = 65536 }, .lines, .{ .skip = plain.len * 10 / 21 }, .{ .limited = 1 }, .{ .limited = 1000 } };
-        for (patterns) |pattern| {
-            for ([_][2]usize{ .{ 16, 1 }, .{ 17, 5 }, .{ 4096, 4096 }, .{ 65536, 65536 } }) |shape| {
-                if (shape[1] < 4096 and pattern != .borrow and pattern != .lines) continue;
-                var input: [65536]u8 = undefined;
-                var source = support.Source.init(stream, input[0..shape[0]], shape[1]);
-                decoder.init(&source.reader, .{});
-                try readAll(&decoder.reader, pattern, plain);
-                try std.testing.expect(decoder.err == null);
-            }
-        }
-    }
+    inline for (.{ .gzip, .zlib, .deflate }) |format| try expectReadPatterns(allocator, format, plain);
+}
+
+test "[integration] - [reader]: every read pattern returns the decoded stream in zstd" {
+    const allocator = std.testing.allocator;
+    const plain = try makePlainSized(allocator, support.pick(usize, 140_001, 700_001, 2_100_001));
+    defer allocator.free(plain);
+    try expectReadPatterns(allocator, .zstd, plain);
 }
 
 test "[integration] - [reader]: one-byte copies return a stream" {
@@ -143,6 +152,38 @@ test "[edge] - [reader]: a peek of 128 KiB always fits and a larger one that can
     try std.testing.expectEqualSlices(u8, plain[at..][0..5], r.buffered());
     try std.testing.expectError(error.ReadFailed, r.peek(163840));
     try std.testing.expectEqual(@as(?zipir.gzip.DecompressError, error.PeekTooLarge), decoder.err);
+}
+
+test "[edge] - [reader]: a zstd peek of 128 KiB fits at every ring position of a frame with a small window" {
+    const allocator = std.testing.allocator;
+    const plain = try makePlainSized(allocator, 600_000);
+    defer allocator.free(plain);
+    var stream: std.ArrayList(u8) = .empty;
+    defer stream.deinit(allocator);
+    try stream.appendSlice(allocator, "\x28\xb5\x2f\xfd\x00\x30");
+    var random = std.Random.DefaultPrng.init(11);
+    var at: usize = 0;
+    while (at < plain.len) {
+        const size = @min(random.random().intRangeAtMost(usize, 1, 65536), plain.len - at);
+        var head: [3]u8 = undefined;
+        std.mem.writeInt(u24, &head, @intCast(size << 3 | @intFromBool(at + size == plain.len)), .little);
+        try stream.appendSlice(allocator, &head);
+        try stream.appendSlice(allocator, plain[at..][0..size]);
+        at += size;
+    }
+    const decoder = try allocator.create(zipir.Decompressor(.zstd));
+    defer allocator.destroy(decoder);
+    var input = std.Io.Reader.fixed(stream.items);
+    decoder.init(&input, .{});
+    const r = &decoder.reader;
+    var got: usize = 0;
+    var step: usize = 0;
+    while (got < plain.len) : (step += 1) {
+        const n = @min(if (step % 3 == 0) 131072 else 1 + (step * 7919) % 4096, plain.len - got);
+        try std.testing.expectEqualSlices(u8, plain[got..][0..n], try r.take(n));
+        got += n;
+    }
+    try std.testing.expect(decoder.err == null);
 }
 
 test "[edge] - [reader]: a line longer than the buffer is StreamTooLong" {
@@ -328,22 +369,32 @@ fn expectSmallBuffersDecodeAlike(comptime D: type, allocator: std.mem.Allocator,
     return reference.err;
 }
 
+fn expectSmallBuffersOnDamage(allocator: std.mem.Allocator, comptime format: ?Format, part: []const u8) !void {
+    const D = if (format) |f| zipir.Decompressor(f) else zipir.bgzf.Decompressor;
+    const stream = if (format) |f| try compress(allocator, f, part) else try compressBgzf(allocator, part);
+    defer allocator.free(stream);
+    try std.testing.expectEqual(@as(?anyerror, null), try expectSmallBuffersDecodeAlike(D, allocator, stream));
+    stream[stream.len / 2] ^= 0x10;
+    try std.testing.expect(try expectSmallBuffersDecodeAlike(D, allocator, stream) != null);
+    stream[stream.len / 2] ^= 0x10;
+    stream[stream.len - (if (format == null) 30 else 2)] ^= 0x01;
+    try std.testing.expect(try expectSmallBuffersDecodeAlike(D, allocator, stream) != null);
+}
+
 test "[property] - [reader]: input readers of every small buffer size decode as a large one does" {
     const allocator = std.testing.allocator;
     const plain = try makePlain(allocator);
     defer allocator.free(plain);
-    const part = plain[260_000..300_000];
     inline for ([_]?Format{ .gzip, .zlib, .deflate, null }) |format| {
-        const D = if (format) |f| zipir.Decompressor(f) else zipir.bgzf.Decompressor;
-        const stream = if (format) |f| try compress(allocator, f, part) else try compressBgzf(allocator, part);
-        defer allocator.free(stream);
-        try std.testing.expectEqual(@as(?anyerror, null), try expectSmallBuffersDecodeAlike(D, allocator, stream));
-        stream[stream.len / 2] ^= 0x10;
-        try std.testing.expect(try expectSmallBuffersDecodeAlike(D, allocator, stream) != null);
-        stream[stream.len / 2] ^= 0x10;
-        stream[stream.len - (if (format == null) 30 else 2)] ^= 0x01;
-        try std.testing.expect(try expectSmallBuffersDecodeAlike(D, allocator, stream) != null);
+        try expectSmallBuffersOnDamage(allocator, format, plain[260_000..300_000]);
     }
+}
+
+test "[property] - [reader]: zstd readers of every small buffer size decode as a large one does" {
+    const allocator = std.testing.allocator;
+    const plain = try makePlain(allocator);
+    defer allocator.free(plain);
+    try expectSmallBuffersOnDamage(allocator, .zstd, plain[260_000..300_000]);
 }
 
 test "[failure] - [reader]: a damaged BGZF block's bytes are never readable" {

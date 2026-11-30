@@ -19,9 +19,14 @@ const FIXTURES = [_][2][]const u8{
     .{ "final_stored", "final-stored-concat.gz" },
     .{ "tar_ustar", "tar-ustar.tar" },
     .{ "tar_pax", "tar-pax.tar" },
+    .{ "zstd_corpus_a", "zstd-corpus-a.zst" },
+    .{ "zstd_corpus_b", "zstd-corpus-b.zst" },
+    .{ "zstd_corpus_c", "zstd-corpus-c.zst" },
+    .{ "zstd_corpus_d", "zstd-corpus-d.zst" },
+    .{ "zstd_corpus_e", "zstd-corpus-e.zst" },
 };
 
-const SUITES = [_][]const u8{ "gzip", "zlib", "deflate", "bgzf", "tar", "reader", "writer", "checksum" };
+const SUITES = [_][]const u8{ "gzip", "zlib", "deflate", "bgzf", "tar", "reader", "writer", "checksum", "zstd" };
 
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});

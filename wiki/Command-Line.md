@@ -1,12 +1,12 @@
 # Command line
 
 ```text
-zipir compress [--format gzip|zlib|deflate|bgzf] [--binary] [--fast|--even|--dense] [--] [FILE|-]
-zipir decompress [--format auto|gzip|zlib|deflate] [--max-output-bytes N] [--] [FILE|-]
-zipir test [--format auto|gzip|zlib|deflate] [--max-output-bytes N] [--] [FILE|-]
+zipir compress [--format gzip|zlib|deflate|zstd|bgzf] [--binary] [--fast|--even|--dense] [--] [FILE|-]
+zipir decompress [--format auto|gzip|zlib|deflate|zstd] [--max-output-bytes N] [--] [FILE|-]
+zipir test [--format auto|gzip|zlib|deflate|zstd] [--max-output-bytes N] [--] [FILE|-]
 zipir bgzf index [--] FILE
-zipir tar list|test [--format auto|gzip|zlib|bgzf|none] [--] [FILE|-]
-zipir tar create [--format gzip|zlib|bgzf|none] [--fast|--even|--dense] [--] PATH...
+zipir tar list|test [--format auto|gzip|zlib|zstd|bgzf|none] [--] [FILE|-]
+zipir tar create [--format gzip|zlib|zstd|bgzf|none] [--fast|--even|--dense] [--] PATH...
 zipir --version
 zipir --help
 ```
@@ -27,7 +27,7 @@ The same input and preset give the same bytes on every CPU and build of one vers
 
 `decompress` writes the decoded bytes; `test` checks the whole stream and discards them.
 
-- `--format auto` (the default) detects gzip by its magic bytes, BGZF by its first member's `BC` subfield, and zlib by a valid two-byte header. Raw DEFLATE has no signature and needs `--format deflate`. `--format gzip` reads BGZF as ordinary gzip.
+- `--format auto` (the default) detects gzip by its magic bytes, BGZF by its first member's `BC` subfield, zlib by a valid two-byte header, and zstd by its frame or skippable-frame magic. zstd frames with windows up to 8 MiB are decoded; a larger window is `WindowTooLarge`. Raw DEFLATE has no signature and needs `--format deflate`. `--format gzip` reads BGZF as ordinary gzip.
 - Concatenated gzip members decode as one stream.
 - `--max-output-bytes N` fails once the decoded output would pass `N` bytes.
 - BGZF input without its 28-byte EOF marker is a warning for `decompress` and an error for `test`.

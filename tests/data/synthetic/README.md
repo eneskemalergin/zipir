@@ -11,4 +11,10 @@ These are deterministic synthetic inputs, not downloaded user data. Expected pla
 - `distance-codes-31` and `distance-codes-32` declare 31 and 32 distance codes in a dynamic header, one of them unused but given a length; GNU gzip and Python zlib reject both, and the same header with 30 codes decodes to `A`.
 - `empty-single` is a legal empty member with a single one-bit end-of-block code and empty distance alphabet. The incomplete and oversubscribed tree fixtures are rejected by independent Python zlib.
 
+## zstd fixtures
+
+- `zstd-mixed.plain` is 160,000 bytes of mixed synthetic text; `zstd-mixed.1.zst` and `zstd-mixed.19.zst` are libzstd 1.5.7's frames of it at levels 1 and 19, and `zstd-mixed.3.zst` at level 3 without a content checksum.
+- `zstd-corpus-a` to `zstd-corpus-e` are small generated frames with content checksums and unusual windows (14 KiB to 1.5 MiB), each with its plaintext in the matching `.plain` file.
+- `zstd-wrap.3.zst` is a frame with a 2 MiB window of the 2,560,128-byte plaintext the test builds, so the reader's blocks end at every point of its ring and matches reach into the older segment.
+
 The checked-in files are the fixture source used by the self-contained test suite. Generator scripts are not required and are not present in the current checkout. GNU gzip and Python zlib validated the applicable vectors before they were frozen.

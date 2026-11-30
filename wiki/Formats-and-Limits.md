@@ -30,6 +30,14 @@ Decompression treats every input as untrusted: it checks each field before using
 - `.gzi` indexes follow htslib: one entry per block that holds data, except the first. `IndexReader` rejects entries that do not increase strictly or point past the file (`BadIndex`).
 - Seeking to an offset that is not a block start, or past a block's end, is `BadVirtualOffset`.
 
+## zstd
+
+- Frames follow RFC 8878; decoded bytes equal `zstd -d` from libzstd 1.5.7. Concatenated frames decode as one stream and skippable frames are skipped; anything else after a frame is `TrailingData` under `.reject`.
+- The reader's window cap is 8 MiB, in the library and the command: a frame declaring a larger window is `WindowTooLarge` at its header. The slice decoder takes any window, since its history is your buffer.
+- A frame with a nonzero dictionary ID is `DictionaryUnsupported`; dictionaries are not supported.
+- The content checksum, when present, and the content size, when declared, are always checked (`ChecksumMismatch`, `ContentSizeMismatch`). Block sizes and decoded block sizes over `min(window, 128 KiB)` are `BadBlock`; a match reaching before the frame start or past the window is `BadOffset`.
+- Where libzstd 1.5.7's streaming decoder accepts a frame its own one-shot decoder rejects (a zero-size block, or a content size that disagrees after an empty last block), zipir rejects it in both modes.
+
 ## tar
 
 - Reads ustar, pax (`path`, `linkpath`, `size`), GNU long names and link targets, GNU base-256 numbers, and pre-POSIX archives, whose directories are regular-file entries ending in `/`.
@@ -42,8 +50,8 @@ Decompression treats every input as untrusted: it checks each field before using
 
 gzip, zlib, and raw DEFLATE hand out decoded bytes before the check that ends their stream or member, and a failed check is reported by a later read. Bytes read before an error are therefore unverified: trust them only once the reader reports the end of the stream. zlib's `inflate` and Go's `compress/gzip` work the same way. No bounded decoder can hold back a whole member until its check, so output that precedes a damaged member cannot be withheld; the command's exit status is what reports it.
 
-BGZF is the exception: `bgzf.Decompressor` makes a block readable only after its CRC-32 and ISIZE pass, so a damaged block's bytes are never read. Read BGZF input with it when unverified bytes must never reach the caller.
+BGZF is the exception: `bgzf.Decompressor` makes a block readable only after its CRC-32 and ISIZE pass, so a damaged block's bytes are never read. zstd sits between: a block is readable once the whole block has decoded, so a damaged block's bytes are never read, but the frame's checksum is checked after its last block, as gzip's is. Read BGZF input with it when unverified bytes must never reach the caller.
 
 ## Memory
 
-Each workspace has a fixed size that does not grow with input, output, header fields, or block count; the exact sizes are in the [API reference](API#workspace-sizes). The `zipir` command is designed to stay below 2 MB of peak memory on every path; the [benchmark report](https://github.com/eneskemalergin/zipir/blob/main/bench/linux-x86-avx2/README.md) shows the measured peaks.
+Each workspace has a fixed size that does not grow with input, output, header fields, or block count; the exact sizes are in the [API reference](API#workspace-sizes). The `zipir` command is designed to stay below 2 MB of peak memory on every DEFLATE-family path; a zstd frame adds its window, as any zstd decoder must hold it; the [benchmark report](https://github.com/eneskemalergin/zipir/blob/main/bench/linux-x86-avx2/README.md) shows the measured peaks.

@@ -1,0 +1,891 @@
+//! zstd (RFC 8878). `SliceDecoder.decode` decodes every frame in `input` (skippable ones skipped) into `output`, which
+//! is also the history, accepts any window, and must not overlap `input` (asserted). `Decompressor` is a
+//! `std.Io.Reader` with an 8 MiB window cap; its workspace holds the cap plus three blocks, of which a frame touches
+//! only its own window plus at most two blocks; a larger window is `WindowTooLarge`. A `peek` or `fill`
+//! of up to 128 KiB always fits. `Compressor` is a `std.Io.Writer`; `finish` writes the last block and the checksum and
+//! returns the plain byte count; `writer.flush()` ends the current block. Apart from where `flush` falls, a frame
+//! depends only on its bytes and preset, never on the write sizes: a contiguous request of up to 32 KiB always fits,
+//! handed out of a side buffer when the open block has no room. `init` sets a type up in place and assumes it stays
+//! at that address while `reader` or `writer` is used; on `ReadFailed`, `err` holds the reason. A nonzero dictionary
+//! ID is `DictionaryUnsupported`; a content checksum is always verified. `output` past the returned length, and all
+//! of it after an error, is unspecified. The presets' windows are libzstd 1.5.7's for levels 1, 3 and 9, and `fast`
+//! and `even` use its match-table sizes for levels 1 and 3.
+
+const std = @import("std");
+const copy = @import("../kernel/copy.zig");
+const engine = @import("../engine/zstd/decode.zig");
+const stream_reader = @import("../stream/reader.zig");
+const stream_writer = @import("../stream/writer.zig");
+const zenc = @import("../engine/zstd/encode.zig");
+const match = @import("../engine/zstd/match.zig");
+const Preset = @import("../engine/encode.zig").Preset;
+
+pub const SliceError = engine.Error;
+
+pub const DecompressOptions = stream_reader.Options;
+
+pub const DecompressError = SliceError || stream_reader.Error || error{ReadFailed};
+
+const MAX_WINDOW_LOG = 23;
+
+pub const SliceDecoder = struct {
+    tables: engine.Tables = .{},
+
+    pub fn decode(self: *SliceDecoder, input: []const u8, output: []u8) SliceError!usize {
+        const in_start = @intFromPtr(input.ptr);
+        const out_start = @intFromPtr(output.ptr);
+        std.debug.assert(input.len == 0 or output.len == 0 or in_start + input.len <= out_start or out_start + output.len <= in_start);
+        return engine.decodeSlice(&self.tables, input, output);
+    }
+};
+
+const format = @This();
+const BLOCK_MAX = engine.BLOCK_MAX;
+const HEADER_MAX = 18;
+const MIN_INPUT = 4;
+
+pub const Decompressor = struct {
+    const Self = @This();
+    const WINDOW_MAX: u64 = @as(u64, 1) << MAX_WINDOW_LOG;
+    const PORCH = BLOCK_MAX;
+    const RING = @max(WINDOW_MAX, BLOCK_MAX) + BLOCK_MAX;
+    const END = PORCH + RING + engine.SLACK;
+    pub const DecompressOptions = format.DecompressOptions;
+    pub const DecompressError = format.DecompressError;
+
+    reader: std.Io.Reader,
+    err: ?format.DecompressError,
+    input: *std.Io.Reader,
+    source: *std.Io.Reader,
+    options: format.DecompressOptions,
+    phase: Phase,
+    deferred: ?format.DecompressError,
+    frames: u64,
+    frame: engine.Frame,
+    frame_out: u64,
+    total_out: u64,
+    slid_at: u64,
+    hash: std.hash.XxHash64,
+    state: engine.Entropy,
+    pos: usize,
+    ring_end: usize,
+    prefix: usize,
+    ext_start: usize,
+    ext_end: usize,
+    tables: engine.Tables,
+    staged: bool,
+    staging: Staging,
+    block: [BLOCK_MAX]u8,
+    buffer: [END]u8 align(64),
+
+    const Phase = enum { frame, block, done, failed };
+
+    const Staging = struct {
+        reader: std.Io.Reader,
+        buffer: [MIN_INPUT]u8,
+
+        const staging_vtable: std.Io.Reader.VTable = .{ .stream = forward };
+
+        fn init(self: *Staging) *std.Io.Reader {
+            self.reader = .{ .vtable = &staging_vtable, .buffer = &self.buffer, .seek = 0, .end = 0 };
+            return &self.reader;
+        }
+
+        fn forward(r: *std.Io.Reader, w: *std.Io.Writer, limit: std.Io.Limit) std.Io.Reader.StreamError!usize {
+            const staging: *Staging = @alignCast(@fieldParentPtr("reader", r));
+            const owner: *Self = @alignCast(@fieldParentPtr("staging", staging));
+            return owner.input.stream(w, limit);
+        }
+    };
+
+    const vtable: std.Io.Reader.VTable = .{
+        .stream = stream,
+        .discard = discard,
+        .readVec = readVec,
+        .rebase = rebase,
+    };
+
+    pub fn init(self: *Self, input: *std.Io.Reader, options: format.DecompressOptions) void {
+        self.reader = .{ .vtable = &vtable, .buffer = &self.buffer, .seek = PORCH, .end = PORCH };
+        self.err = null;
+        self.input = input;
+        const small = input.buffer.len < MIN_INPUT;
+        self.deferred = if (small and options.trailing_data == .leave) error.InputBufferTooSmall else null;
+        self.source = if (small) self.staging.init() else input;
+        self.options = options;
+        self.phase = .frame;
+        self.frames = 0;
+        self.total_out = 0;
+        self.slid_at = std.math.maxInt(u64);
+        self.pos = PORCH;
+        self.ring_end = END;
+        self.prefix = PORCH;
+        self.ext_start = PORCH;
+        self.ext_end = PORCH;
+    }
+
+    fn parent(r: *std.Io.Reader) *Self {
+        return @alignCast(@fieldParentPtr("reader", r));
+    }
+
+    fn fail(self: *Self, e: format.DecompressError) error{ReadFailed} {
+        self.phase = .failed;
+        self.err = e;
+        return error.ReadFailed;
+    }
+
+    fn fault(self: *Self, e: format.DecompressError, start: u64) std.Io.Reader.Error!void {
+        if (self.total_out > start) {
+            self.phase = .failed;
+            self.deferred = e;
+            return;
+        }
+        return self.fail(e);
+    }
+
+    fn inputError(e: anyerror) format.DecompressError {
+        return if (e == error.EndOfStream) error.Truncated else error.ReadFailed;
+    }
+
+    fn wrap(self: *Self, gap: usize) format.DecompressError!void {
+        const r = &self.reader;
+        const unread = r.end - r.seek;
+        if (unread + gap > PORCH) return error.PeekTooLarge;
+        const start = PORCH - gap;
+        @memmove(self.buffer[start - unread .. start], self.buffer[r.seek..r.end]);
+        r.seek = start - unread;
+        r.end = start;
+        self.ext_start = self.prefix;
+        self.ext_end = self.pos;
+        self.prefix = start;
+        self.pos = start;
+    }
+
+    fn slide(self: *Self) format.DecompressError!void {
+        const r = &self.reader;
+        const span = self.ring_end - PORCH - self.frame.block_max;
+        const history_len = @min(self.pos - self.prefix, span);
+        const keep = @max(history_len, r.end - r.seek);
+        if (keep > span) return error.PeekTooLarge;
+        const from = self.pos - keep;
+        @memmove(self.buffer[PORCH..][0..keep], self.buffer[from..self.pos]);
+        r.seek = r.seek + PORCH - from;
+        r.end = r.end + PORCH - from;
+        self.pos = PORCH + keep;
+        self.prefix = self.pos - history_len;
+        self.ext_start = self.prefix;
+        self.ext_end = self.prefix;
+    }
+
+    fn fill(self: *Self) std.Io.Reader.Error!void {
+        if (self.deferred) |e| {
+            self.deferred = null;
+            return self.fail(e);
+        }
+        switch (self.phase) {
+            .done => return error.EndOfStream,
+            .failed => return error.ReadFailed,
+            .frame, .block => {},
+        }
+        const start = self.total_out;
+        while (self.total_out == start and self.phase != .done) {
+            const step = switch (self.phase) {
+                .frame => self.nextFrame(),
+                .block => self.nextBlock(),
+                .done, .failed => unreachable,
+            };
+            step catch |e| return self.fault(e, start);
+        }
+        if (self.total_out == start) return error.EndOfStream;
+    }
+
+    fn nextFrame(self: *Self) format.DecompressError!void {
+        const src = self.source;
+        const magic_bytes = src.peek(4) catch |e| {
+            if (e == error.ReadFailed) return error.ReadFailed;
+            if (src.bufferedLen() == 0 and self.frames > 0) {
+                self.phase = .done;
+                return;
+            }
+            return if (self.frames == 0) error.Truncated else self.trailing();
+        };
+        const magic = std.mem.readInt(u32, magic_bytes[0..4], .little);
+        if (magic == engine.MAGIC) {
+            var bytes: [HEADER_MAX]u8 = undefined;
+            src.readSliceAll(bytes[0..5]) catch |e| return inputError(e);
+            const len = headerLen(bytes[4]);
+            src.readSliceAll(bytes[5..len]) catch |e| return inputError(e);
+            const head = try engine.frameHeader(bytes[0..len]);
+            if (head.window > WINDOW_MAX) return error.WindowTooLarge;
+            self.ring_end = PORCH + @max(@as(usize, @intCast(head.window)), BLOCK_MAX) + head.block_max;
+            if (self.pos + head.block_max > self.ring_end) try self.wrap(0);
+            self.reader.buffer = self.buffer[0..@max(self.ring_end, self.reader.end)];
+            self.frame = head;
+            self.frame_out = 0;
+            self.state = .{};
+            self.hash = std.hash.XxHash64.init(0);
+            self.prefix = self.pos;
+            self.ext_start = self.pos;
+            self.ext_end = self.pos;
+            self.frames += 1;
+            self.phase = .block;
+            return;
+        }
+        if (magic & engine.SKIPPABLE_MASK == engine.SKIPPABLE) {
+            const head = src.take(8) catch |e| return inputError(e);
+            const size = std.mem.readInt(u32, head[4..8], .little);
+            src.discardAll(size) catch |e| return inputError(e);
+            self.frames += 1;
+            return;
+        }
+        if (self.frames == 0) return error.BadHeader;
+        return self.trailing();
+    }
+
+    fn trailing(self: *Self) format.DecompressError!void {
+        if (self.options.trailing_data == .reject) return error.TrailingData;
+        self.phase = .done;
+    }
+
+    fn headerLen(fhd: u8) usize {
+        const single = fhd & 0x20 != 0;
+        const fcs_code = fhd >> 6;
+        const fcs: usize = if (fcs_code == 0) @intFromBool(single) else @as(usize, 1) << @intCast(fcs_code);
+        return 5 + @as(usize, @intFromBool(!single)) + ([4]usize{ 0, 1, 2, 4 })[fhd & 3] + fcs;
+    }
+
+    fn history(self: *Self) engine.History {
+        const window: usize = @intCast(self.frame.window);
+        const near = self.pos - self.prefix;
+        if (near >= window) return .{ .lowest = self.pos - window };
+        const far = @min(self.ext_end - self.ext_start, window - near);
+        return .{ .lowest = self.prefix, .ext = self.buffer[self.ext_end - far .. self.ext_end], .ext_wide = true };
+    }
+
+    fn obtain(self: *Self, n: usize) format.DecompressError![]const u8 {
+        const src = self.source;
+        if (n <= src.buffer.len) {
+            self.staged = false;
+            return src.peek(n) catch |e| inputError(e);
+        }
+        src.readSliceAll(self.block[0..n]) catch |e| return inputError(e);
+        self.staged = true;
+        return self.block[0..n];
+    }
+
+    fn release(self: *Self, n: usize) void {
+        if (!self.staged) self.source.toss(n);
+    }
+
+    fn nextBlock(self: *Self) format.DecompressError!void {
+        const src = self.source;
+        if (self.pos + self.frame.block_max > self.ring_end) {
+            const gap = self.ring_end - self.pos;
+            const rare = self.slid_at == std.math.maxInt(u64) or self.total_out - self.slid_at >= 8 * self.frame.window;
+            if (!rare and gap + self.reader.end - self.reader.seek <= PORCH) {
+                try self.wrap(gap);
+            } else {
+                try self.slide();
+                self.slid_at = self.total_out;
+            }
+        }
+        const head_bytes = src.take(3) catch |e| return inputError(e);
+        const block = engine.blockHeader(head_bytes[0..3]);
+        if (block.kind == 3) return error.BadBlock;
+        if (block.size > self.frame.block_max) return error.BadBlock;
+        const before = self.pos;
+        switch (block.kind) {
+            0 => {
+                const bytes = try self.obtain(block.size);
+                @memcpy(self.buffer[before..][0..block.size], bytes);
+                self.release(block.size);
+                self.pos += block.size;
+            },
+            1 => {
+                const bytes = try self.obtain(1);
+                copy.dist1Broadcast32(self.buffer[before..][0..block.size], bytes[0]);
+                self.release(1);
+                self.pos += block.size;
+            },
+            2 => {
+                const out = self.buffer[0 .. self.ring_end + engine.SLACK];
+                const head_len = @min(block.size, 5);
+                if (head_len > src.buffer.len) {
+                    const whole = try self.obtain(block.size);
+                    self.pos = try engine.decodeBlock(&self.tables, &self.state, whole, out, before, self.history(), self.frame.block_max);
+                } else {
+                    var head: [5]u8 = undefined;
+                    @memcpy(head[0..head_len], src.peek(head_len) catch |e| return inputError(e));
+                    const section = try engine.literalsLength(head[0..head_len], block.size);
+                    const lits = try self.obtain(section);
+                    const placed = try engine.decodeLiterals(&self.tables, &self.state, head[0..head_len], lits, out, before, self.frame.block_max);
+                    self.release(section);
+                    const rest = block.size - section;
+                    const seqs = try self.obtain(rest);
+                    self.pos = try engine.decodeSequences(&self.tables, &self.state, seqs, out, before, self.history(), placed);
+                    self.release(rest);
+                }
+            },
+            3 => unreachable,
+        }
+        const made = self.pos - before;
+        if (self.frame.checksum) self.hash.update(self.buffer[before..self.pos]);
+        self.frame_out += made;
+        const room = self.options.max_output_bytes - self.total_out;
+        if (made > room) {
+            self.total_out = self.options.max_output_bytes;
+            self.reader.end = before + @as(usize, @intCast(room));
+            return error.OutputLimitExceeded;
+        }
+        self.total_out += made;
+        self.reader.end = self.pos;
+        if (!block.last) return;
+        if (self.frame.content) |c| if (c != self.frame_out) return error.ContentSizeMismatch;
+        if (self.frame.checksum) {
+            const sum = src.take(4) catch |e| return inputError(e);
+            if (@as(u32, @truncate(self.hash.final())) != std.mem.readInt(u32, sum[0..4], .little)) return error.ChecksumMismatch;
+        }
+        self.phase = .frame;
+    }
+
+    fn readVec(r: *std.Io.Reader, data: [][]u8) std.Io.Reader.Error!usize {
+        _ = data;
+        try parent(r).fill();
+        return 0;
+    }
+
+    fn stream(r: *std.Io.Reader, w: *std.Io.Writer, limit: std.Io.Limit) std.Io.Reader.StreamError!usize {
+        _ = w;
+        _ = limit;
+        try parent(r).fill();
+        return 0;
+    }
+
+    fn discard(r: *std.Io.Reader, limit: std.Io.Limit) std.Io.Reader.Error!usize {
+        try parent(r).fill();
+        const n = limit.minInt(r.end - r.seek);
+        r.seek += n;
+        return n;
+    }
+
+    fn rebase(r: *std.Io.Reader, capacity: usize) std.Io.Reader.RebaseError!void {
+        const self = parent(r);
+        if (self.phase == .failed) return error.ReadFailed;
+        if (capacity > PORCH) return self.fail(error.PeekTooLarge);
+        const moved = if (self.pos == self.ring_end) self.wrap(0) else self.slide();
+        moved catch |e| return self.fail(e);
+    }
+};
+
+pub const CompressOptions = stream_writer.Options;
+
+pub const CompressError = std.Io.Writer.Error;
+
+const COMPRESS_WINDOW_LOG_MAX = 22;
+const COMPRESS_RING = (1 << COMPRESS_WINDOW_LOG_MAX) + BLOCK_MAX;
+const SEQ_MAX = BLOCK_MAX / 4;
+const CARRY_MAX = 32768;
+
+fn windowLog(preset: Preset) u5 {
+    return switch (preset) {
+        .fast => 19,
+        .even => 21,
+        .dense => 22,
+    };
+}
+
+fn sameBytes(bytes: []const u8) bool {
+    const word: u64 = @as(u64, bytes[0]) * 0x0101010101010101;
+    var i: usize = 0;
+    while (i + 8 <= bytes.len) : (i += 8) {
+        if (std.mem.readInt(u64, bytes[i..][0..8], .little) != word) return false;
+    }
+    for (bytes[i..]) |b| if (b != bytes[0]) return false;
+    return true;
+}
+
+const DENSE_TRIAL_MAX = 4096;
+
+const SMALL_LIMIT = [6]u32{ 1024, 2048, 4096, 8192, 16384, BLOCK_MAX };
+
+const SMALL_MIN = [3][6]u32{
+    .{ 6, 5, 0, 0, 0, 0 },
+    .{ 5, 5, 5, 5, 6, 0 },
+    .{ 5, 5, 5, 5, 5, 0 },
+};
+
+const SMALL_SHAPES = .{
+    .{ Preset.fast, 8, 6 },   .{ Preset.fast, 10, 6 },  .{ Preset.fast, 12, 6 },  .{ Preset.fast, 12, 5 },
+    .{ Preset.fast, 8, 5 },   .{ Preset.fast, 10, 5 },  .{ Preset.even, 8, 5 },   .{ Preset.even, 10, 5 },
+    .{ Preset.even, 12, 5 },  .{ Preset.even, 14, 5 },  .{ Preset.even, 16, 6 },  .{ Preset.dense, 8, 5 },
+    .{ Preset.dense, 10, 5 }, .{ Preset.dense, 12, 5 }, .{ Preset.dense, 14, 5 }, .{ Preset.dense, 16, 5 },
+};
+
+fn presetIndex(p: Preset) usize {
+    return switch (p) {
+        .fast => 0,
+        .even => 1,
+        .dense => 2,
+    };
+}
+
+fn smallMin(preset: Preset, n: u32) u32 {
+    for (SMALL_LIMIT, 0..) |limit, i| {
+        if (n <= limit) return SMALL_MIN[presetIndex(preset)][i];
+    }
+    return 0;
+}
+
+const VALUE_RUNS = 6;
+
+fn eightByteValues(bytes: []const u8) bool {
+    if (bytes.len < 64) return false;
+    const first: @Vector(56, u8) = bytes[0..56].*;
+    const equal8: u56 = @bitCast(@as(@Vector(56, u8), bytes[8..64].*) == first);
+    const equal4: u56 = @bitCast(@as(@Vector(56, u8), bytes[4..60].*) == first);
+    const runs8 = equal8 & (equal8 >> 1) & (equal8 >> 2) & (equal8 >> 3);
+    const runs4 = equal4 & (equal4 >> 1) & (equal4 >> 2) & (equal4 >> 3);
+    return @popCount(runs8 & ~runs4) >= VALUE_RUNS;
+}
+
+fn smallLog(n: u32) u32 {
+    const bits: u32 = 32 - @clz(@max(n, 2) - 1);
+    const want = bits + 1;
+    return std.math.clamp(want + (want & 1), 8, 16);
+}
+
+const Parse = struct {
+    anchor: u32,
+    n: u32,
+    long: zenc.Long,
+    long_at: u32,
+    seqs: [DENSE_TRIAL_MAX]zenc.Sequence,
+
+    fn save(self: *Parse, anchor: u32, store: *const match.Store) void {
+        std.debug.assert(store.n <= self.seqs.len);
+        self.anchor = anchor;
+        self.n = @intCast(store.n);
+        self.long = store.long;
+        self.long_at = @intCast(store.long_at);
+        @memcpy(self.seqs[0..store.n], store.seqs[0..store.n]);
+    }
+
+    fn matches(self: *const Parse, anchor: u32, store: *const match.Store) bool {
+        return self.anchor == anchor and self.n == store.n and self.long == store.long and self.long_at == store.long_at and
+            std.mem.eql(u8, std.mem.sliceAsBytes(self.seqs[0..store.n]), std.mem.sliceAsBytes(store.seqs[0..store.n]));
+    }
+};
+
+const Kept = struct {
+    entropy: [2]zenc.Entropy,
+    rep: [3]u32,
+    size: u32,
+    slot: u1,
+    block: [BLOCK_MAX]u8,
+    parses: [2]Parse,
+};
+
+pub const Compressor = struct {
+    pub const CompressOptions = format.CompressOptions;
+    pub const CompressError = format.CompressError;
+
+    writer: std.Io.Writer,
+    output: *std.Io.Writer,
+    preset: Preset,
+    open: bool,
+    header_written: bool,
+    entropy: zenc.Entropy,
+    rep: [3]u32,
+    hash: std.hash.XxHash64,
+    total: u64,
+    written: u64,
+    window: u32,
+    ring_len: u32,
+    prefix_lo: u32,
+    prefix_base: u32,
+    ext_lo: u32,
+    ext_base: u32,
+    block_start: u32,
+    carried: u32,
+    carrying: bool,
+    fast: match.Fast(14, 6),
+    double: match.Double(17, 16, 6),
+    lazy: match.Lazy(16, 6),
+    seqs: [SEQ_MAX]zenc.Sequence,
+    codes: [SEQ_MAX]zenc.Code,
+    lits: [BLOCK_MAX + 32]u8,
+    block: [BLOCK_MAX + 1024]u8,
+    carry: [CARRY_MAX]u8,
+    ring: [COMPRESS_RING + 32]u8,
+
+    const vtable: std.Io.Writer.VTable = .{ .drain = drain, .flush = flush, .rebase = rebase };
+
+    pub fn init(self: *Compressor, output: *std.Io.Writer, options: format.CompressOptions) format.CompressError!void {
+        self.output = output;
+        self.preset = options.preset;
+        self.open = true;
+        self.header_written = false;
+        copy.zero(std.mem.asBytes(&self.entropy));
+        self.rep = .{ 1, 4, 8 };
+        self.hash = std.hash.XxHash64.init(0);
+        self.total = 0;
+        self.written = 0;
+        self.window = @as(u32, 1) << windowLog(options.preset);
+        self.ring_len = self.window + BLOCK_MAX;
+        self.prefix_lo = 0;
+        self.prefix_base = 0;
+        self.ext_lo = 0;
+        self.ext_base = 0;
+        self.block_start = 0;
+        self.carried = 0;
+        self.carrying = false;
+        self.writer = .{ .vtable = &vtable, .buffer = self.ring[0..BLOCK_MAX], .end = 0 };
+    }
+
+    pub fn finish(self: *Compressor) format.CompressError!u64 {
+        if (!self.open) return error.WriteFailed;
+        errdefer self.close();
+        try self.absorb();
+        try self.compressPending(true);
+        if (self.header_written) {
+            var sum: [4]u8 = undefined;
+            std.mem.writeInt(u32, &sum, @truncate(self.hash.final()), .little);
+            try self.output.writeAll(&sum);
+        }
+        self.close();
+        return self.total;
+    }
+
+    fn close(self: *Compressor) void {
+        self.open = false;
+        self.writer = .failing;
+    }
+
+    fn parent(w: *std.Io.Writer) *Compressor {
+        return @alignCast(@fieldParentPtr("writer", w));
+    }
+
+    fn writeHeader(self: *Compressor, single: ?u64) format.CompressError!void {
+        var head: [14]u8 = undefined;
+        std.mem.writeInt(u32, head[0..4], engine.MAGIC, .little);
+        var len: usize = 5;
+        if (single) |size| {
+            if (size < 256) {
+                head[4] = 0x20 | 0x04;
+                head[5] = @intCast(size);
+                len = 6;
+            } else if (size < 65536 + 256) {
+                head[4] = 0x60 | 0x04;
+                std.mem.writeInt(u16, head[5..7], @intCast(size - 256), .little);
+                len = 7;
+            } else {
+                head[4] = 0xA0 | 0x04;
+                std.mem.writeInt(u32, head[5..9], @intCast(size), .little);
+                len = 9;
+            }
+        } else {
+            head[4] = 0x04;
+            head[5] = @as(u8, windowLog(self.preset) - 10) << 3;
+            len = 6;
+        }
+        try self.output.writeAll(head[0..len]);
+        self.header_written = true;
+    }
+
+    fn history(self: *Compressor) match.History {
+        return .{ .ring = &self.ring, .prefix_lo = self.prefix_lo, .prefix_base = self.prefix_base, .ext_lo = self.ext_lo, .ext_base = self.ext_base, .window = self.window, .base = @as([*]u8, &self.ring) - self.prefix_base };
+    }
+
+    fn compressSmall(self: *Compressor, h: *const match.History, n: u32, store: *match.Store) u32 {
+        const log = smallLog(n);
+        const values = self.preset == .fast and n <= SMALL_LIMIT[0] and eightByteValues(h.prefix(0)[0..n]);
+        const m: u32 = if (values) 5 else smallMin(self.preset, n);
+        inline for (SMALL_SHAPES) |s| {
+            if (self.preset == s[0] and log == s[1] and m == s[2]) return self.smallFinder(s[0], s[1], s[2], h, n, store);
+        }
+        unreachable;
+    }
+
+    fn smallFinder(self: *Compressor, comptime preset: Preset, comptime log: u32, comptime mm: u32, h: *const match.History, n: u32, store: *match.Store) u32 {
+        switch (preset) {
+            .fast => {
+                const F = match.Fast(log, mm);
+                comptime std.debug.assert(@sizeOf(F) <= @sizeOf(@TypeOf(self.double)));
+                const t: *F = @ptrCast(@alignCast(&self.double));
+                t.clear();
+                return t.compress(false, h, 0, n, store);
+            },
+            .even => {
+                const D = match.Double(log, log, mm);
+                comptime std.debug.assert(@sizeOf(D) <= @sizeOf(@TypeOf(self.double)));
+                const t: *D = @ptrCast(@alignCast(&self.double));
+                t.clear();
+                return t.compress(false, h, 0, n, store);
+            },
+            .dense => {
+                const L = match.Lazy(log - 4, mm);
+                comptime std.debug.assert(@sizeOf(L) <= @sizeOf(@TypeOf(self.double)));
+                const t: *L = @ptrCast(@alignCast(&self.double));
+                t.clear();
+                return t.compress(false, h, 0, n, store);
+            },
+        }
+    }
+
+    fn doubleFinder(self: *Compressor, comptime long_log: u32, comptime short_log: u32, comptime mm: u32, h: *const match.History, n: u32, store: *match.Store) u32 {
+        const D = match.Double(long_log, short_log, mm);
+        comptime std.debug.assert(@sizeOf(D) <= @sizeOf(@TypeOf(self.double)));
+        const t: *D = @ptrCast(@alignCast(&self.double));
+        t.clear();
+        return t.compress(false, h, 0, n, store);
+    }
+
+    fn evenParse(self: *Compressor, h: *const match.History, n: u32, store: *match.Store) u32 {
+        const log = smallLog(n);
+        inline for (.{ 8, 10, 12, 14 }) |l| {
+            if (log == l) return self.doubleFinder(l, l, 5, h, n, store);
+        }
+        unreachable;
+    }
+
+    fn rivalParse(self: *Compressor, h: *const match.History, n: u32, store: *match.Store) u32 {
+        const log = smallLog(n);
+        inline for (.{ 8, 10, 12, 14 }) |l| {
+            if (log == l) return self.doubleFinder(l, l, 4, h, n, store);
+        }
+        unreachable;
+    }
+
+    fn parseBlock(self: *Compressor, h: *const match.History, n: u32, anchor: u32, store: *match.Store, next: *zenc.Entropy) ?usize {
+        const tail = h.prefix(anchor)[0 .. n - anchor];
+        @memcpy(self.lits[store.lit_len..][0..tail.len], tail);
+        store.lit_len += tail.len;
+        const block: zenc.Sequences = .{ .items = self.seqs[0..store.n], .codes = &self.codes, .long = store.long, .long_at = store.long_at };
+        const size = zenc.encodeBlock(&self.entropy, next, self.lits[0..store.lit_len], block, &self.block) orelse return null;
+        return if (size < n) size else null;
+    }
+
+    fn consider(self: *Compressor, kept: *Kept, have: *bool, h: *const match.History, n: u32, anchor: u32, store: *match.Store) void {
+        const slot: u1 = if (have.*) 1 - kept.slot else 0;
+        const size = self.parseBlock(h, n, anchor, store, &kept.entropy[slot]) orelse return;
+        if (have.* and size >= kept.size) return;
+        @memcpy(kept.block[0..size], self.block[0..size]);
+        kept.slot = slot;
+        kept.rep = store.rep;
+        kept.size = @intCast(size);
+        have.* = true;
+    }
+
+    fn denseSingle(self: *Compressor, h: *const match.History, n: u32) ?*Kept {
+        const kept: *Kept = @ptrCast(@alignCast(&self.lazy));
+        comptime std.debug.assert(@sizeOf(Kept) <= @sizeOf(@TypeOf(self.lazy)));
+        comptime std.debug.assert(@alignOf(Kept) <= @alignOf(@TypeOf(self.lazy)));
+        var have = false;
+        var store: match.Store = .{ .seqs = &self.seqs, .lits = &self.lits, .rep = self.rep };
+        const small = self.compressSmall(h, n, &store);
+        kept.parses[0].save(small, &store);
+        self.consider(kept, &have, h, n, small, &store);
+        store = .{ .seqs = &self.seqs, .lits = &self.lits, .rep = self.rep };
+        const rival = self.rivalParse(h, n, &store);
+        kept.parses[1].save(rival, &store);
+        if (!kept.parses[0].matches(rival, &store)) self.consider(kept, &have, h, n, rival, &store);
+        store = .{ .seqs = &self.seqs, .lits = &self.lits, .rep = self.rep };
+        const even = self.evenParse(h, n, &store);
+        if (!kept.parses[0].matches(even, &store) and !kept.parses[1].matches(even, &store)) self.consider(kept, &have, h, n, even, &store);
+        return if (have) kept else null;
+    }
+
+    fn compressPending(self: *Compressor, last: bool) format.CompressError!void {
+        const w = &self.writer;
+        var n: u32 = @intCast(w.end);
+        if (n == 0 and !last) return;
+        var split = false;
+        if (self.preset == .dense and !last and n >= BLOCK_MAX / 2 and self.header_written and self.written + 3 <= self.total) {
+            n = @intCast(zenc.splitBlock(w.buffer[0..n], 3));
+            split = n < w.end;
+        }
+        const first = !self.header_written;
+        const single = first and last;
+        const small = single and smallMin(self.preset, n) != 0;
+        if (first) {
+            try self.writeHeader(if (last) n else null);
+            if (!small) switch (self.preset) {
+                .fast => self.fast.clear(),
+                .even => self.double.clear(),
+                .dense => self.lazy.clear(),
+            };
+        }
+        const input = w.buffer[0..n];
+        self.hash.update(input);
+        self.total += n;
+        const start = self.block_start;
+        var head: [3]u8 = undefined;
+        var body: []const u8 = input;
+        var kind: u2 = 0;
+        if (n > 0 and sameBytes(input)) {
+            kind = 1;
+            body = input[0..1];
+        } else if (n > 0) {
+            const h = self.history();
+            if (single and self.preset == .dense and n <= DENSE_TRIAL_MAX) {
+                if (self.denseSingle(&h, n)) |k| {
+                    kind = 2;
+                    body = k.block[0..k.size];
+                    self.entropy = k.entropy[k.slot];
+                    self.rep = k.rep;
+                }
+            } else {
+                var store: match.Store = .{ .seqs = &self.seqs, .lits = &self.lits, .rep = self.rep };
+                const two = self.ext_lo < self.prefix_lo;
+                const anchor = if (small) self.compressSmall(&h, n, &store) else switch (self.preset) {
+                    .fast => if (two) self.fast.compress(true, &h, start, start + n, &store) else self.fast.compress(false, &h, start, start + n, &store),
+                    .even => if (two) self.double.compress(true, &h, start, start + n, &store) else self.double.compress(false, &h, start, start + n, &store),
+                    .dense => if (two) self.lazy.compress(true, &h, start, start + n, &store) else self.lazy.compress(false, &h, start, start + n, &store),
+                };
+                const tail = h.prefix(anchor)[0 .. start + n - anchor];
+                @memcpy(self.lits[store.lit_len..][0..tail.len], tail);
+                store.lit_len += tail.len;
+                var trial: zenc.Entropy = undefined;
+                const block: zenc.Sequences = .{ .items = self.seqs[0..store.n], .codes = &self.codes, .long = store.long, .long_at = store.long_at };
+                if (zenc.encodeBlock(&self.entropy, &trial, self.lits[0..store.lit_len], block, &self.block)) |size| {
+                    if (size < n) {
+                        if (!last) self.entropy = trial;
+                        self.rep = store.rep;
+                        kind = 2;
+                        body = self.block[0..size];
+                    }
+                }
+            }
+        }
+        const size: u32 = if (kind == 1) n else @intCast(body.len);
+        std.mem.writeInt(u24, &head, @intCast(@as(u32, @intFromBool(last)) | (@as(u32, kind) << 1) | (size << 3)), .little);
+        try self.output.writeAll(&head);
+        try self.output.writeAll(body);
+        self.written += 3 + body.len;
+        const kept = w.end - n;
+        const kept_at = w.buffer.ptr + n;
+        self.block_start = start + n;
+        self.nextRoom();
+        if (kept > 0) {
+            @memmove(self.writer.buffer[0..kept], kept_at[0..kept]);
+            self.writer.end = kept;
+            if (split) try self.compressPending(false);
+        }
+    }
+
+    fn nextRoom(self: *Compressor) void {
+        var at = self.block_start - self.prefix_base;
+        if (at + BLOCK_MAX > self.ring_len) {
+            self.ext_lo = self.prefix_lo;
+            self.ext_base = self.prefix_base;
+            self.prefix_lo = self.block_start;
+            self.prefix_base = self.block_start;
+            at = 0;
+        }
+        if (self.ext_lo < self.prefix_lo) self.ext_lo = @max(self.ext_lo, self.ext_base + at + BLOCK_MAX);
+        self.writer.buffer = self.ring[at..][0..BLOCK_MAX];
+        self.writer.end = 0;
+    }
+
+    fn drain(w: *std.Io.Writer, data: []const []const u8, splat: usize) format.CompressError!usize {
+        const self = parent(w);
+        if (!self.open) return error.WriteFailed;
+        errdefer self.close();
+        try self.absorb();
+        var consumed: usize = 0;
+        for (data[0 .. data.len - 1]) |bytes| consumed += try self.take(bytes);
+        const pattern = data[data.len - 1];
+        for (0..splat) |_| consumed += try self.take(pattern);
+        return consumed;
+    }
+
+    fn take(self: *Compressor, bytes: []const u8) format.CompressError!usize {
+        const w = &self.writer;
+        var rest = bytes;
+        while (rest.len > 0) {
+            if (w.end == w.buffer.len) try self.compressPending(false);
+            const n = @min(rest.len, w.buffer.len - w.end);
+            @memcpy(w.buffer[w.end..][0..n], rest[0..n]);
+            w.end += n;
+            rest = rest[n..];
+        }
+        return bytes.len;
+    }
+
+    fn rebase(w: *std.Io.Writer, preserve: usize, capacity: usize) format.CompressError!void {
+        const self = parent(w);
+        if (!self.open) return error.WriteFailed;
+        if (w.buffer.len - w.end >= capacity) return;
+        if (preserve > 0 or capacity > BLOCK_MAX) return error.WriteFailed;
+        errdefer self.close();
+        try self.absorb();
+        if (w.end == w.buffer.len) try self.compressPending(false);
+        if (w.buffer.len - w.end >= capacity) return;
+        if (capacity > CARRY_MAX) return error.WriteFailed;
+        self.carried = @intCast(w.end);
+        self.carrying = true;
+        w.buffer = self.carry[0..capacity];
+        w.end = 0;
+    }
+
+    fn absorb(self: *Compressor) format.CompressError!void {
+        if (!self.carrying) return;
+        const w = &self.writer;
+        const n = w.end;
+        self.carrying = false;
+        w.buffer = self.ring[self.block_start - self.prefix_base ..][0..BLOCK_MAX];
+        w.end = self.carried;
+        _ = try self.take(self.carry[0..n]);
+    }
+
+    fn flush(w: *std.Io.Writer) format.CompressError!void {
+        const self = parent(w);
+        if (!self.open) return error.WriteFailed;
+        errdefer self.close();
+        try self.absorb();
+        try self.compressPending(false);
+        try self.output.flush();
+    }
+};
+
+comptime {
+    std.debug.assert(@sizeOf(SliceDecoder) == 26624);
+    std.debug.assert(@sizeOf(Decompressor) == 8808832);
+    std.debug.assert(@sizeOf(Compressor) == 11082384);
+}
+
+test {
+    _ = @import("../engine/zstd/entropy.zig");
+}
+
+test "[regression] - [zstd reader]: a match past the window after a ring wrap is BadOffset" {
+    const allocator = std.testing.allocator;
+    var stream: std.Io.Writer.Allocating = .init(allocator);
+    defer stream.deinit();
+    const w = &stream.writer;
+    try w.writeAll(&.{ 0x28, 0xb5, 0x2f, 0xfd, 0x00, 0x00 });
+    var block: [1024]u8 = undefined;
+    var rng = std.Random.DefaultPrng.init(5023);
+    for (0..140) |_| {
+        rng.random().bytes(&block);
+        try w.writeAll(&.{ @truncate(1024 << 3), @truncate(1024 >> 5), 0 });
+        try w.writeAll(&block);
+    }
+    const state: zenc.Entropy = .{};
+    var next: zenc.Entropy = undefined;
+    const seqs = [_]zenc.Sequence{.{ .off_base = 2048 + 3, .lit_len = 0, .ml_base = 8 - zenc.MIN_MATCH }};
+    var codes: [1]zenc.Code = undefined;
+    var body: [64]u8 = undefined;
+    const len = zenc.encodeBlock(&state, &next, "", .{ .items = &seqs, .codes = &codes }, &body).?;
+    try w.writeAll(&.{ @truncate(1 | (2 << 1) | (len << 3)), @truncate(len >> 5), 0 });
+    try w.writeAll(body[0..len]);
+    const decoder = try allocator.create(Decompressor);
+    defer allocator.destroy(decoder);
+    var input = std.Io.Reader.fixed(stream.written());
+    decoder.init(&input, .{});
+    var out: std.Io.Writer.Allocating = .init(allocator);
+    defer out.deinit();
+    try std.testing.expectError(error.ReadFailed, decoder.reader.streamRemaining(&out.writer));
+    try std.testing.expectEqual(@as(?DecompressError, error.BadOffset), decoder.err);
+    try std.testing.expectEqual(@as(usize, 140 * 1024), out.written().len);
+}

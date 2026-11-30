@@ -1,0 +1,752 @@
+//! zstd match finding over a two-segment history, following libzstd 1.5.7 (BSD; notice in `NOTICE`). Input
+//! positions are `u32` indices from the frame start. `History` maps an index to the ring: indices from `prefix_lo`
+//! up sit at `ring[index - prefix_base]`, and indices in `[ext_lo, prefix_lo)` at `ring[index - ext_base]`; a match
+//! into the older segment is counted across its end into the prefix. Finders append to a `Store` and leave the
+//! block's trailing literals to the caller; hash tables hold indices and are never cleared, since an index below the
+//! history's low bound is treated as empty. `Store.lits` and the ring each need 32 bytes of slack: literals are copied
+//! 16 bytes at a time.
+
+const std = @import("std");
+const encode = @import("encode.zig");
+const copy = @import("../../kernel/copy.zig");
+
+pub const History = struct {
+    ring: []u8,
+    prefix_lo: u32,
+    prefix_base: u32,
+    ext_lo: u32,
+    ext_base: u32,
+    window: u32,
+    base: [*]u8,
+
+    pub inline fn at(self: *const History, index: u32) [*]const u8 {
+        return self.ring.ptr + (index - (if (index >= self.prefix_lo) self.prefix_base else self.ext_base));
+    }
+
+    pub inline fn prefix(self: *const History, index: u32) [*]u8 {
+        return self.base + index;
+    }
+
+    pub inline fn low(self: *const History, current: u32) u32 {
+        const reach = current -| self.window;
+        const floor = if (self.ext_lo < self.prefix_lo) self.ext_lo else self.prefix_lo;
+        return @max(reach, floor);
+    }
+};
+
+pub const Store = struct {
+    seqs: []encode.Sequence,
+    lits: []u8,
+    n: usize = 0,
+    lit_len: usize = 0,
+    rep: [3]u32,
+    long: encode.Long = .none,
+    long_at: usize = 0,
+
+    pub inline fn add(self: *Store, literals: []const u8, offset: u32, match_len: u32) void {
+        const dst = self.lits.ptr + self.lit_len;
+        var i: usize = 0;
+        while (i < literals.len) : (i += 16) {
+            const v: @Vector(16, u8) = (literals.ptr + i)[0..16].*;
+            (dst + i)[0..16].* = v;
+        }
+        self.lit_len += literals.len;
+        const ll: u32 = @intCast(literals.len);
+        var off_base: u32 = undefined;
+        if (ll != 0) {
+            if (offset == self.rep[0]) {
+                off_base = 1;
+            } else if (offset == self.rep[1]) {
+                off_base = 2;
+                self.rep = rotate(self.rep, offset, false);
+            } else if (offset == self.rep[2]) {
+                off_base = 3;
+                self.rep = rotate(self.rep, offset, true);
+            } else {
+                off_base = offset + 3;
+                self.rep = rotate(self.rep, offset, true);
+            }
+        } else {
+            if (offset == self.rep[1]) {
+                off_base = 1;
+                self.rep = rotate(self.rep, offset, false);
+            } else if (offset == self.rep[2]) {
+                off_base = 2;
+                self.rep = rotate(self.rep, offset, true);
+            } else if (offset == self.rep[0] -% 1 and offset != 0) {
+                off_base = 3;
+                self.rep = rotate(self.rep, offset, true);
+            } else {
+                off_base = offset + 3;
+                self.rep = rotate(self.rep, offset, true);
+            }
+        }
+        const ml_base = match_len - encode.MIN_MATCH;
+        if (ll > 0xFFFF or ml_base > 0xFFFF) {
+            @branchHint(.unlikely);
+            self.long = if (ll > 0xFFFF) .lit else .match;
+            self.long_at = self.n;
+        }
+        self.seqs[self.n] = .{ .off_base = off_base, .lit_len = @truncate(ll), .ml_base = @truncate(ml_base) };
+        self.n += 1;
+    }
+};
+
+fn rotate(rep: [3]u32, offset: u32, keep_third: bool) [3]u32 {
+    const r0 = rep[0];
+    const r1 = rep[1];
+    const r2 = rep[2];
+    return if (keep_third) .{ offset, r0, r1 } else .{ offset, r0, r2 };
+}
+
+pub inline fn read32(p: [*]const u8) u32 {
+    return std.mem.readInt(u32, p[0..4], .little);
+}
+
+pub inline fn read64(p: [*]const u8) u64 {
+    return std.mem.readInt(u64, p[0..8], .little);
+}
+
+pub inline fn count(a: [*]const u8, b: [*]const u8, limit: usize) usize {
+    var n: usize = 0;
+    if (limit >= 8) {
+        const x = read64(a) ^ read64(b);
+        if (x != 0) return @ctz(x) >> 3;
+        n = 8;
+        while (n + 32 <= limit) {
+            const va: @Vector(32, u8) = (a + n)[0..32].*;
+            const vb: @Vector(32, u8) = (b + n)[0..32].*;
+            const same: u32 = @bitCast(va == vb);
+            if (same != 0xFFFF_FFFF) return n + @ctz(~same);
+            n += 32;
+        }
+    }
+    while (n + 8 <= limit) {
+        const x = read64(a + n) ^ read64(b + n);
+        if (x != 0) return n + (@ctz(x) >> 3);
+        n += 8;
+    }
+    while (n < limit and a[n] == b[n]) n += 1;
+    return n;
+}
+
+pub inline fn hash(p: [*]const u8, comptime bytes: u32, comptime log: u32) usize {
+    const primes = [_]u64{ 0, 0, 0, 0, 2654435761, 889523592379, 227718039650203, 58295818150454627, 0xCF1BBCDCB7A56463 };
+    if (bytes == 4) return @intCast((@as(u32, read32(p)) *% @as(u32, @truncate(primes[4]))) >> (32 - log));
+    return @intCast(((read64(p) << (64 - 8 * bytes)) *% primes[bytes]) >> (64 - log));
+}
+
+pub fn Fast(comptime log: u32, comptime min_match: u32) type {
+    return struct {
+        const Self = @This();
+        pub const SIZE = @as(usize, 1) << log;
+        const STEP_INCR = 128;
+
+        table: [SIZE]u32,
+
+        pub fn clear(self: *Self) void {
+            copy.zero(std.mem.asBytes(&self.table));
+        }
+
+        inline fn at(base: [*]const u8, index: u32) [*]const u8 {
+            return base + index;
+        }
+
+        inline fn found(comptime two: bool, h: *const History, base: [*]const u8, ip: u32, cand: u32, lo: u32, plo: u32) bool {
+            if (ip -% cand -% 1 < ip - plo) return read32(at(base, cand)) == read32(at(base, ip));
+            if (!two) return false;
+            if (lo + 4 > h.prefix_lo or cand -% lo > h.prefix_lo - lo - 4) return false;
+            return read32(h.ring.ptr + (cand - h.ext_base)) == read32(at(base, ip));
+        }
+
+        inline fn length(comptime two: bool, h: *const History, ip: u32, cand: u32, end: u32) u32 {
+            if (!two or cand >= h.prefix_lo) return @intCast(4 + count(h.prefix(ip + 4), h.prefix(cand + 4), end - ip - 4));
+            const room = @min(h.prefix_lo - cand, end - ip);
+            var len = count(h.prefix(ip), h.at(cand), room);
+            if (len == h.prefix_lo - cand) len += count(h.prefix(ip + @as(u32, @intCast(len))), h.prefix(h.prefix_lo), end - ip - len);
+            return @intCast(len);
+        }
+
+        pub fn compress(self: *Self, comptime two: bool, history: *const History, start: u32, end: u32, store: *Store) u32 {
+            const local = history.*;
+            const h = &local;
+            var anchor = start;
+            if (end - start < 16) return anchor;
+            const limit = end - 8;
+            const lo = h.low(end);
+            const plo = @max(lo, h.prefix_lo);
+            const base: [*]const u8 = h.ring.ptr - h.prefix_base;
+            var ip0 = start;
+            var rep1 = store.rep[0];
+            var rep2 = store.rep[1];
+            const max_rep = ip0 -| lo;
+            const usable1 = rep1 <= max_rep;
+            const usable2 = rep2 <= max_rep;
+            if (!usable1) rep1 = 0;
+            if (!usable2) rep2 = 0;
+            outer: while (true) {
+                var step: u32 = 2;
+                var next_step = ip0 + STEP_INCR;
+                var ip2 = ip0 + step;
+                if (ip2 + 1 >= limit) break;
+                var hash0 = hash(at(base, ip0), min_match, log);
+                var hash1 = hash(at(base, ip0 + 1), min_match, log);
+                var cand = self.table[hash0];
+                var match_ip: u32 = undefined;
+                var match_from: u32 = undefined;
+                var rep_hit = false;
+                const rep_mask: u32 = @intFromBool(rep1 == 0);
+                search: while (true) {
+                    self.table[hash0] = ip0;
+                    const rep_hit_now = if (two)
+                        repFound(true, h, ip2, rep1, lo)
+                    else
+                        read32(at(base, ip2)) == read32(at(base, ip2 -% rep1)) ^ rep_mask;
+                    if (rep_hit_now) {
+                        match_ip = ip2;
+                        match_from = ip2 - rep1;
+                        if (match_ip > anchor and match_from > plo and at(base, match_ip - 1)[0] == at(base, match_from - 1)[0]) {
+                            match_ip -= 1;
+                            match_from -= 1;
+                        }
+                        self.table[hash1] = ip0 + 1;
+                        rep_hit = true;
+                        break :search;
+                    }
+                    if (found(two, h, base, ip0, cand, lo, plo)) {
+                        self.table[hash1] = ip0 + 1;
+                        match_ip = ip0;
+                        match_from = cand;
+                        break :search;
+                    }
+                    cand = self.table[hash1];
+                    hash0 = hash1;
+                    hash1 = hash(at(base, ip2), min_match, log);
+                    ip0 += 1;
+                    self.table[hash0] = ip0;
+                    if (found(two, h, base, ip0, cand, lo, plo)) {
+                        if (step <= 4) self.table[hash1] = ip2;
+                        match_ip = ip0;
+                        match_from = cand;
+                        break :search;
+                    }
+                    cand = self.table[hash1];
+                    hash0 = hash1;
+                    hash1 = hash(at(base, ip2 + 1), min_match, log);
+                    ip0 = ip2;
+                    ip2 += step;
+                    if (ip2 >= next_step) {
+                        step += 1;
+                        next_step += STEP_INCR;
+                    }
+                    if (ip2 + 1 >= limit) break :outer;
+                }
+                var len: u32 = undefined;
+                if (rep_hit) {
+                    len = repLength(two, h, match_ip, match_ip - match_from, end);
+                } else {
+                    len = length(two, h, match_ip, match_from, end);
+                    if (match_from >= h.prefix_lo) {
+                        while (match_ip > anchor and match_from > plo and at(base, match_ip - 1)[0] == at(base, match_from - 1)[0]) {
+                            match_ip -= 1;
+                            match_from -= 1;
+                            len += 1;
+                        }
+                    }
+                }
+                const offset = match_ip - match_from;
+                store.add(at(base, anchor)[0 .. match_ip - anchor], offset, len);
+                if (offset != rep1) {
+                    rep2 = rep1;
+                    rep1 = offset;
+                }
+                ip0 = match_ip + len;
+                anchor = ip0;
+                if (ip0 <= limit) {
+                    self.table[hash(at(base, match_ip + 2), min_match, log)] = match_ip + 2;
+                    self.table[hash(at(base, ip0 - 2), min_match, log)] = ip0 - 2;
+                }
+                while (ip0 <= limit and repFound(two, h, ip0, rep2, lo)) {
+                    const rlen = repLength(two, h, ip0, rep2, end);
+                    const swap = rep2;
+                    rep2 = rep1;
+                    rep1 = swap;
+                    self.table[hash(at(base, ip0), min_match, log)] = ip0;
+                    store.add(at(base, anchor)[0..0], rep1, rlen);
+                    ip0 += rlen;
+                    anchor = ip0;
+                }
+                continue :outer;
+            }
+            return anchor;
+        }
+    };
+}
+
+inline fn candidate(comptime two: bool, comptime bytes: u32, h: *const History, ip: u32, cand: u32, lo: u32) bool {
+    if (!two) {
+        if (ip -% cand -% 1 >= ip - @max(lo, h.prefix_lo)) return false;
+        if (bytes == 8) return read64(h.prefix(cand)) == read64(h.prefix(ip));
+        return read32(h.prefix(cand)) == read32(h.prefix(ip));
+    }
+    if (cand >= ip or cand < lo) return false;
+    if (cand >= h.prefix_lo) {
+        if (bytes == 8) return read64(h.prefix(cand)) == read64(h.prefix(ip));
+        return read32(h.prefix(cand)) == read32(h.prefix(ip));
+    }
+    if (!two or cand + bytes > h.prefix_lo) return false;
+    if (bytes == 8) return read64(h.at(cand)) == read64(h.prefix(ip));
+    return read32(h.at(cand)) == read32(h.prefix(ip));
+}
+
+inline fn matchLength(comptime two: bool, h: *const History, ip: u32, cand: u32, end: u32) u32 {
+    if (!two or cand >= h.prefix_lo) return @intCast(count(h.prefix(ip), h.prefix(cand), end - ip));
+    const room = @min(h.prefix_lo - cand, end - ip);
+    var len = count(h.prefix(ip), h.at(cand), room);
+    if (len == h.prefix_lo - cand) len += count(h.prefix(ip + @as(u32, @intCast(len))), h.prefix(h.prefix_lo), end - ip - len);
+    return @intCast(len);
+}
+
+inline fn repFound(comptime two: bool, h: *const History, ip: u32, rep: u32, lo: u32) bool {
+    if (rep == 0 or rep > ip - lo) return false;
+    const src = ip - rep;
+    if (!two or src >= h.prefix_lo) return read32(h.prefix(src)) == read32(h.prefix(ip));
+    if (src + 4 > h.prefix_lo) return false;
+    return read32(h.at(src)) == read32(h.prefix(ip));
+}
+
+inline fn repLength(comptime two: bool, h: *const History, ip: u32, rep: u32, end: u32) u32 {
+    const src = ip - rep;
+    if (!two or src >= h.prefix_lo) return @intCast(4 + count(h.prefix(ip + 4), h.prefix(src + 4), end - ip - 4));
+    return matchLength(true, h, ip, src, end);
+}
+
+pub fn Double(comptime long_log: u32, comptime short_log: u32, comptime min_match: u32) type {
+    return struct {
+        const Self = @This();
+        const STEP_INCR = 256;
+        const LAZY_DEPTH = 1;
+
+        long: [@as(usize, 1) << long_log]u32,
+        short: [@as(usize, 1) << short_log]u32,
+
+        pub fn clear(self: *Self) void {
+            copy.zero(std.mem.asBytes(&self.long));
+            copy.zero(std.mem.asBytes(&self.short));
+        }
+
+        pub fn compress(self: *Self, comptime two: bool, history: *const History, start: u32, end: u32, store: *Store) u32 {
+            const local = history.*;
+            const h = &local;
+            var anchor = start;
+            if (end - start < 16) return anchor;
+            const limit = end - 8;
+            const lo = h.low(end);
+            const plo = @max(lo, h.prefix_lo);
+            var ip = start;
+            var rep1 = store.rep[0];
+            var rep2 = store.rep[1];
+            if (rep1 > ip -| lo) rep1 = 0;
+            if (rep2 > ip -| lo) rep2 = 0;
+            outer: while (true) {
+                var step: u32 = 1;
+                var next_step = ip + STEP_INCR;
+                var ip1 = ip + step;
+                if (ip1 > limit) break;
+                var hl0 = hash(h.prefix(ip), 8, long_log);
+                var idxl0 = self.long[hl0];
+                var cur: u32 = ip;
+                var offset: u32 = undefined;
+                var len: u32 = undefined;
+                var is_rep = false;
+                var hl1: usize = undefined;
+                found: {
+                    while (true) {
+                        const hs0 = hash(h.prefix(ip), min_match, short_log);
+                        const idxs0 = self.short[hs0];
+                        cur = ip;
+                        self.long[hl0] = cur;
+                        self.short[hs0] = cur;
+                        const rep_hit = if (two)
+                            repFound(true, h, ip + 1, rep1, lo)
+                        else
+                            (read32(h.prefix(ip + 1 -% rep1)) == read32(h.prefix(ip + 1))) & (rep1 > 0);
+                        if (rep_hit) {
+                            len = repLength(two, h, ip + 1, rep1, end);
+                            ip += 1;
+                            offset = rep1;
+                            is_rep = true;
+                            break :found;
+                        }
+                        hl1 = hash(h.prefix(ip1), 8, long_log);
+                        if (candidate(two, 8, h, ip, idxl0, lo)) {
+                            len = matchLength(two, h, ip, idxl0, end);
+                            var from = idxl0;
+                            const floor = if (from >= h.prefix_lo) plo else lo;
+                            while (ip > anchor and from > floor and h.prefix(ip - 1)[0] == h.at(from - 1)[0]) {
+                                ip -= 1;
+                                from -= 1;
+                                len += 1;
+                            }
+                            offset = ip - from;
+                            break;
+                        }
+                        const idxl1 = self.long[hl1];
+                        if (candidate(two, 4, h, ip, idxs0, lo)) {
+                            len = matchLength(two, h, ip, idxs0, end);
+                            var from = idxs0;
+                            if (candidate(two, 8, h, ip1, idxl1, lo)) {
+                                const len1 = matchLength(two, h, ip1, idxl1, end);
+                                if (len1 > len) {
+                                    ip = ip1;
+                                    len = len1;
+                                    from = idxl1;
+                                }
+                            }
+                            const floor = if (from >= h.prefix_lo) plo else lo;
+                            while (ip > anchor and from > floor and h.prefix(ip - 1)[0] == h.at(from - 1)[0]) {
+                                ip -= 1;
+                                from -= 1;
+                                len += 1;
+                            }
+                            offset = ip - from;
+                            break;
+                        }
+                        if (ip1 >= next_step) {
+                            step += 1;
+                            next_step += STEP_INCR;
+                        }
+                        ip = ip1;
+                        ip1 += step;
+                        hl0 = hl1;
+                        idxl0 = idxl1;
+                        if (ip1 > limit) break :outer;
+                    }
+                    if (step < 4) self.long[hl1] = ip1;
+                }
+                var probes: u32 = 0;
+                while (probes < LAZY_DEPTH and ip + 1 <= limit) : (probes += 1) {
+                    const p = ip + 1;
+                    const hlp = hash(h.prefix(p), 8, long_log);
+                    const hsp = hash(h.prefix(p), min_match, short_log);
+                    const idxlp = self.long[hlp];
+                    const idxsp = self.short[hsp];
+                    self.long[hlp] = p;
+                    self.short[hsp] = p;
+                    var best_len: u32 = 0;
+                    var best_from: u32 = 0;
+                    var best_rep = false;
+                    if (repFound(two, h, p, rep1, lo)) {
+                        best_len = repLength(two, h, p, rep1, end);
+                        best_from = p - rep1;
+                        best_rep = true;
+                    }
+                    if (candidate(two, 8, h, p, idxlp, lo)) {
+                        const n = matchLength(two, h, p, idxlp, end);
+                        if (n > best_len) {
+                            best_len = n;
+                            best_from = idxlp;
+                            best_rep = false;
+                        }
+                    }
+                    if (candidate(two, 4, h, p, idxsp, lo)) {
+                        const n = matchLength(two, h, p, idxsp, end);
+                        if (n > best_len) {
+                            best_len = n;
+                            best_from = idxsp;
+                            best_rep = false;
+                        }
+                    }
+                    if (best_len == 0) break;
+                    const gain2: i32 = @as(i32, @intCast(best_len * 4)) - @as(i32, @intCast(highbit(if (best_rep) 1 else p - best_from + 3)));
+                    const gain1: i32 = @as(i32, @intCast(len * 4)) - @as(i32, @intCast(highbit(if (is_rep) 1 else offset + 3))) + 4;
+                    if (gain2 <= gain1) break;
+                    ip = p;
+                    cur = p;
+                    len = best_len;
+                    is_rep = best_rep;
+                    if (is_rep) {
+                        offset = rep1;
+                    } else {
+                        var from = best_from;
+                        const floor = if (from >= h.prefix_lo) plo else lo;
+                        while (ip > anchor and from > floor and h.prefix(ip - 1)[0] == h.at(from - 1)[0]) {
+                            ip -= 1;
+                            from -= 1;
+                            len += 1;
+                        }
+                        offset = ip - from;
+                    }
+                }
+                if (!is_rep) {
+                    rep2 = rep1;
+                    rep1 = offset;
+                }
+                store.add(h.prefix(anchor)[0 .. ip - anchor], offset, len);
+                ip += len;
+                anchor = ip;
+                if (ip <= limit) {
+                    const insert = cur + 2;
+                    if (insert < ip) {
+                        self.long[hash(h.prefix(insert), 8, long_log)] = insert;
+                        self.short[hash(h.prefix(insert), min_match, short_log)] = insert;
+                    }
+                    self.long[hash(h.prefix(ip - 2), 8, long_log)] = ip - 2;
+                    self.short[hash(h.prefix(ip - 1), min_match, short_log)] = ip - 1;
+                    while (ip <= limit and repFound(two, h, ip, rep2, lo)) {
+                        const rlen = repLength(two, h, ip, rep2, end);
+                        const swap = rep2;
+                        rep2 = rep1;
+                        rep1 = swap;
+                        self.short[hash(h.prefix(ip), min_match, short_log)] = ip;
+                        self.long[hash(h.prefix(ip), 8, long_log)] = ip;
+                        store.add(h.prefix(anchor)[0..0], rep1, rlen);
+                        ip += rlen;
+                        anchor = ip;
+                    }
+                }
+                continue :outer;
+            }
+            return anchor;
+        }
+    };
+}
+
+pub fn Lazy(comptime row_log: u32, comptime min_match: u32) type {
+    return struct {
+        const Self = @This();
+        const ROWS = @as(usize, 1) << row_log;
+        const SKIP = 384;
+        const KEEP_START = 96;
+        const KEEP_END = 32;
+
+        positions: [ROWS][16]u32,
+        tags: [ROWS][16]u8,
+        next: u32,
+        skipping: bool,
+        cache: [8]u32,
+        cache_from: u32,
+
+        pub fn clear(self: *Self) void {
+            copy.zero(std.mem.asBytes(&self.tags));
+            copy.zero(std.mem.asBytes(&self.positions));
+            self.next = 0;
+            self.skipping = false;
+            self.cache_from = std.math.maxInt(u32) - 8;
+        }
+
+        inline fn rowHash(h: *const History, index: u32) u32 {
+            return @intCast(hash(h.prefix(index), min_match, row_log + 8));
+        }
+
+        inline fn prefetchRow(self: *Self, v: u32) void {
+            const row = v >> 8;
+            @prefetch(&self.positions[row], .{ .rw = .write, .locality = 3 });
+            @prefetch(&self.tags[row], .{ .rw = .write, .locality = 3 });
+        }
+
+        inline fn take(self: *Self, h: *const History, index: u32) u32 {
+            if (index == self.cache_from) {
+                const v = self.cache[index & 7];
+                const ahead = rowHash(h, index + 8);
+                self.cache[index & 7] = ahead;
+                self.cache_from = index + 1;
+                self.prefetchRow(ahead);
+                return v;
+            }
+            if (index -% self.cache_from < 8) return self.cache[index & 7];
+            return rowHash(h, index);
+        }
+
+        inline fn put(self: *Self, v: u32, index: u32) void {
+            const row = v >> 8;
+            var head = (self.tags[row][0] -% 1) & 15;
+            if (head == 0) head = 15;
+            self.tags[row][0] = head;
+            self.tags[row][head] = @truncate(v);
+            self.positions[row][head] = index;
+        }
+
+        fn fill(self: *Self, h: *const History, from: u32) void {
+            for (0..8) |k| {
+                const v = rowHash(h, from + @as(u32, @intCast(k)));
+                self.cache[(from + k) & 7] = v;
+                self.prefetchRow(v);
+            }
+            self.cache_from = from;
+        }
+
+        inline fn update(self: *Self, h: *const History, target: u32) void {
+            var i = @max(self.next, h.prefix_lo);
+            if (target > i + SKIP) {
+                const bound = i + KEEP_START;
+                while (i < bound) : (i += 1) self.put(self.take(h, i), i);
+                i = target - KEEP_END;
+            }
+            if (i < target and i -% self.cache_from >= 8) self.fill(h, i);
+            while (i < target) : (i += 1) {
+                if (target - i <= 16 or (i & 1) == 0) self.put(self.take(h, i), i) else _ = self.take(h, i);
+            }
+            self.next = target;
+        }
+
+        inline fn search(self: *Self, comptime two: bool, h: *const History, ip: u32, end: u32, lo: u32, best_len: *u32, best_off: *u32) void {
+            if (self.skipping) self.next = ip else self.update(h, ip);
+            const v = self.take(h, ip);
+            const row = v >> 8;
+            const tag: u8 = @truncate(v);
+            const lane: @Vector(16, u8) = self.tags[row];
+            const hits: u16 = @as(u16, @bitCast(lane == @as(@Vector(16, u8), @splat(tag)))) & 0xFFFE;
+            const head = self.tags[row][0];
+            var bits = std.math.rotr(u16, hits, head);
+            var len = best_len.*;
+            while (bits != 0) {
+                const k: u4 = @intCast(@ctz(bits));
+                bits &= bits - 1;
+                const cand = self.positions[row][(head +% k) & 15];
+                if (cand < lo) break;
+                if (cand >= ip) continue;
+                var got: u32 = 0;
+                if (cand >= h.prefix_lo) {
+                    if (len < 4 or read32(h.prefix(cand + len - 3)) == read32(h.prefix(ip + len - 3))) {
+                        got = @intCast(count(h.prefix(ip), h.prefix(cand), end - ip));
+                    }
+                } else if (two) {
+                    got = matchLength(true, h, ip, cand, end);
+                }
+                if (got > len) {
+                    len = got;
+                    best_off.* = ip - cand;
+                    if (ip + got == end) break;
+                }
+            }
+            best_len.* = len;
+            self.put(v, ip);
+            self.next = ip + 1;
+        }
+
+        pub fn compress(self: *Self, comptime two: bool, history: *const History, start: u32, end: u32, store: *Store) u32 {
+            const local = history.*;
+            const h = &local;
+            var anchor = start;
+            if (end - start < 16) return anchor;
+            const limit = end - 8;
+            const lo = h.low(end);
+            const plo = @max(lo, h.prefix_lo);
+            var ip = start;
+            var rep1 = store.rep[0];
+            var rep2 = store.rep[1];
+            if (rep1 > ip -| lo) rep1 = 0;
+            if (rep2 > ip -| lo) rep2 = 0;
+            if (self.next < h.prefix_lo or self.next > start) self.next = start;
+            self.skipping = false;
+            self.cache_from = std.math.maxInt(u32) - 8;
+            while (ip < limit) {
+                var len: u32 = 0;
+                var off: u32 = 0;
+                var is_rep = false;
+                var at = ip + 1;
+                if (repFound(two, h, ip + 1, rep1, lo)) {
+                    len = repLength(two, h, ip + 1, rep1, end);
+                    off = rep1;
+                    is_rep = true;
+                }
+                {
+                    var l2: u32 = 3;
+                    var o2: u32 = 0;
+                    self.search(two, h, ip, end, lo, &l2, &o2);
+                    if (l2 > len and o2 != 0) {
+                        len = l2;
+                        off = o2;
+                        at = ip;
+                        is_rep = false;
+                    }
+                }
+                if (len < 4) {
+                    const step = ((ip - anchor) >> 8) + 1;
+                    ip += step;
+                    self.skipping = step > 8;
+                    continue;
+                }
+                self.skipping = false;
+                var depth: u32 = 0;
+                while (ip < limit and depth < 2) {
+                    ip += 1;
+                    depth += 1;
+                    const tail_bonus: i32 = if (depth == 1) 4 else 7;
+                    if (repFound(two, h, ip, rep1, lo)) {
+                        const ml_rep = repLength(two, h, ip, rep1, end);
+                        const gain2: i32 = @intCast(ml_rep * if (depth == 1) @as(u32, 3) else 4);
+                        const gain1: i32 = @as(i32, @intCast(len * if (depth == 1) @as(u32, 3) else 4)) - @as(i32, @intCast(highbit(if (is_rep) 1 else off + 3))) + 1;
+                        if (gain2 > gain1) {
+                            len = ml_rep;
+                            off = rep1;
+                            at = ip;
+                            is_rep = true;
+                        }
+                    }
+                    var l2: u32 = 3;
+                    var o2: u32 = 0;
+                    self.search(two, h, ip, end, lo, &l2, &o2);
+                    if (l2 >= 4 and o2 != 0) {
+                        const gain2: i32 = @as(i32, @intCast(l2 * 4)) - @as(i32, @intCast(highbit(o2 + 3)));
+                        const gain1: i32 = @as(i32, @intCast(len * 4)) - @as(i32, @intCast(highbit(if (is_rep) 1 else off + 3))) + tail_bonus;
+                        if (gain2 > gain1) {
+                            len = l2;
+                            off = o2;
+                            at = ip;
+                            is_rep = false;
+                            depth = 0;
+                            continue;
+                        }
+                    }
+                    if (depth == 2) break;
+                }
+                var from = at - off;
+                if (!is_rep and from >= h.prefix_lo) {
+                    while (at > anchor and from > plo and h.prefix(at - 1)[0] == h.prefix(from - 1)[0]) {
+                        at -= 1;
+                        from -= 1;
+                        len += 1;
+                    }
+                }
+                store.add(h.prefix(anchor)[0 .. at - anchor], off, len);
+                if (off != rep1) {
+                    rep2 = rep1;
+                    rep1 = off;
+                }
+                ip = at + len;
+                anchor = ip;
+                while (ip <= limit and repFound(two, h, ip, rep2, lo)) {
+                    const rlen = repLength(two, h, ip, rep2, end);
+                    const swap = rep2;
+                    rep2 = rep1;
+                    rep1 = swap;
+                    store.add(h.prefix(anchor)[0..0], rep1, rlen);
+                    ip += rlen;
+                    anchor = ip;
+                }
+            }
+            return anchor;
+        }
+    };
+}
+
+inline fn highbit(x: u32) u32 {
+    return 31 - @clz(x);
+}
+
+test "[unit] - [zstd match]: count agrees with a byte-by-byte count at every limit and mismatch" {
+    var a: [128]u8 = undefined;
+    var b: [128]u8 = undefined;
+    for (0..96) |limit| {
+        for (0..limit + 1) |at| {
+            @memset(&a, 7);
+            @memset(&b, 7);
+            if (at < limit) b[at] = 9;
+            var want: usize = 0;
+            while (want < limit and a[want] == b[want]) want += 1;
+            try std.testing.expectEqual(want, count(&a, &b, limit));
+        }
+    }
+}

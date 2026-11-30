@@ -5,7 +5,7 @@ const zipir = @import("zipir");
 const support = @import("support.zig");
 
 const Format = zipir.Format;
-const FORMATS = [_]Format{ .gzip, .zlib, .deflate };
+const FORMATS = [_]Format{ .gzip, .zlib, .deflate, .zstd };
 const PRESETS = [_]zipir.Preset{ .fast, .even, .dense };
 
 fn makePlain(allocator: std.mem.Allocator, len: usize) ![]u8 {
@@ -56,27 +56,36 @@ fn decode(allocator: std.mem.Allocator, comptime format: Format, stream: []const
     return out.toOwnedSlice();
 }
 
+fn expectOutputIndependentOfWrites(allocator: std.mem.Allocator, comptime format: Format, plain: []const u8) !void {
+    const encoder = try allocator.create(zipir.Compressor(format));
+    defer allocator.destroy(encoder);
+    for (PRESETS) |preset| {
+        const whole = try write(allocator, encoder, plain, preset, .{ .sizes = plain.len });
+        defer allocator.free(whole);
+        const decoded = try decode(allocator, format, whole);
+        defer allocator.free(decoded);
+        try std.testing.expectEqualSlices(u8, plain, decoded);
+        const patterns = [_]Pattern{ .{ .sizes = 13 }, .{ .sizes = 32767 }, .{ .sizes = 32768 }, .{ .sizes = 32769 }, .{ .sizes = 65536 }, .random, .{ .slices = 32768 }, .{ .slices = 1000 }, .ints };
+        for (patterns) |pattern| {
+            const got = try write(allocator, encoder, plain, preset, pattern);
+            defer allocator.free(got);
+            try std.testing.expectEqualSlices(u8, whole, got);
+        }
+    }
+}
+
 test "[property] - [writer]: output depends only on the bytes, whatever the write sizes" {
     const allocator = std.testing.allocator;
     const plain = try makePlain(allocator, support.pick(usize, 66_000, 230_000, 1_000_000));
     defer allocator.free(plain);
-    inline for (FORMATS) |format| {
-        const encoder = try allocator.create(zipir.Compressor(format));
-        defer allocator.destroy(encoder);
-        for (PRESETS) |preset| {
-            const whole = try write(allocator, encoder, plain, preset, .{ .sizes = plain.len });
-            defer allocator.free(whole);
-            const decoded = try decode(allocator, format, whole);
-            defer allocator.free(decoded);
-            try std.testing.expectEqualSlices(u8, plain, decoded);
-            const patterns = [_]Pattern{ .{ .sizes = 13 }, .{ .sizes = 32767 }, .{ .sizes = 32768 }, .{ .sizes = 32769 }, .{ .sizes = 65536 }, .random, .{ .slices = 32768 }, .{ .slices = 1000 }, .ints };
-            for (patterns) |pattern| {
-                const got = try write(allocator, encoder, plain, preset, pattern);
-                defer allocator.free(got);
-                try std.testing.expectEqualSlices(u8, whole, got);
-            }
-        }
-    }
+    inline for (.{ .gzip, .zlib, .deflate }) |format| try expectOutputIndependentOfWrites(allocator, format, plain);
+}
+
+test "[property] - [writer]: zstd output depends only on the bytes, whatever the write sizes" {
+    const allocator = std.testing.allocator;
+    const plain = try makePlain(allocator, support.pick(usize, 133_000, 230_000, 1_000_000));
+    defer allocator.free(plain);
+    try expectOutputIndependentOfWrites(allocator, .zstd, plain);
 }
 
 test "[property] - [writer]: one-byte writes and window-sized inputs give the same output" {
@@ -99,18 +108,29 @@ test "[property] - [writer]: one-byte writes and window-sized inputs give the sa
 
 test "[edge] - [writer]: a contiguous request of 32 KiB fits at every fill" {
     const allocator = std.testing.allocator;
-    const plain = try makePlain(allocator, 100_000);
+    const plain = try makePlain(allocator, 131_072 + 32_768);
     defer allocator.free(plain);
-    const encoder = try allocator.create(zipir.Compressor(.deflate));
-    defer allocator.destroy(encoder);
-    var discard: std.Io.Writer.Discarding = .init(&.{});
-    for ([_]usize{ 0, 1, 32767, 32768, 32769, 50000, 65535 }) |fill| {
-        try encoder.init(&discard.writer, .{});
-        try encoder.writer.writeAll(plain[0..fill]);
-        const slice = try encoder.writer.writableSlice(32768);
-        try std.testing.expectEqual(@as(usize, 32768), slice.len);
-        @memcpy(slice, plain[fill..][0..32768]);
-        _ = try encoder.finish();
+    const cases = .{
+        .{ .deflate, [_]usize{ 0, 1, 32767, 32768, 32769, 50000, 65535 } },
+        .{ .zstd, [_]usize{ 0, 98_304, 98_305, 131_071, 131_072 } },
+    };
+    inline for (cases) |case| {
+        const encoder = try allocator.create(zipir.Compressor(case[0]));
+        defer allocator.destroy(encoder);
+        for (case[1], 0..) |fill, i| {
+            var out: std.Io.Writer.Allocating = .init(allocator);
+            defer out.deinit();
+            try encoder.init(&out.writer, .{});
+            try encoder.writer.writeAll(plain[0..fill]);
+            const slice = try encoder.writer.writableSlice(32768);
+            try std.testing.expectEqual(@as(usize, 32768), slice.len);
+            @memcpy(slice, plain[fill..][0..32768]);
+            if (i % 2 == 1) try encoder.writer.flush();
+            _ = try encoder.finish();
+            const decoded = try decode(allocator, case[0], out.written());
+            defer allocator.free(decoded);
+            try std.testing.expectEqualSlices(u8, plain[0 .. fill + 32768], decoded);
+        }
     }
 }
 

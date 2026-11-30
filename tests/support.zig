@@ -195,6 +195,15 @@ pub fn expectSliceMatchesReader(
     var input = std.Io.Reader.fixed(stream);
     var sink = std.Io.Writer.fixed(scratch);
     const read = decompressAll(reader_decoder, &input, &sink, .{ .max_output_bytes = output.len });
+    if (Namespace == zipir.zstd) {
+        if (read) |_| {} else |err| if (err == error.WindowTooLarge) {
+            if (sliced) |got| {
+                try std.testing.expect(sink.end <= got);
+                try std.testing.expectEqualSlices(u8, scratch[0..sink.end], output[0..sink.end]);
+            } else |_| {}
+            return;
+        }
+    }
     if (read) |n| {
         const got = try sliced;
         try std.testing.expectEqual(@as(usize, @intCast(n)), got);
@@ -242,7 +251,7 @@ pub fn expectSliceDecoderProperty(comptime Namespace: type, allocator: std.mem.A
             const stream = stream_buffer.written();
             try std.testing.expectEqual(size, try slicer.decode(stream, output[0..size]));
             try std.testing.expectEqualSlices(u8, plain[0..size], output[0..size]);
-            const room = [_]usize{ size -| 1, size, size + 300 };
+            const room = [_]usize{ size / 3, size -| 1, size, size + 300 };
             for (room) |len| try expectSliceMatchesReader(Namespace, slicer, reader_decoder, stream, output[0..len], scratch[0..len]);
             const small = stream.len <= 400;
             const damaged = try allocator.dupe(u8, stream);

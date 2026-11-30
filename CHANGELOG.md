@@ -4,6 +4,21 @@ Changes by version, newest first. Before 1.0, a minor version may change the API
 
 ## [Unreleased]
 
+zipir reads and writes zstd (RFC 8878), in the library and the command, without libzstd. gzip, zlib, raw DEFLATE, BGZF, and tar keep 0.4.0's bytes, errors, API, and workspace sizes.
+
+### Added
+
+- `zipir.zstd`, zstd decoding and encoding:
+  - `zstd.Decompressor`, a `std.Io.Reader` with the zlib reader's options (`max_output_bytes`, `trailing_data`). It reads frames whose window is at most 8 MiB, which covers every level of the `zstd` command up to 19 without `--long`; a larger window is `WindowTooLarge`. Its workspace is 8,808,832 bytes, of which a frame uses only its own window and two blocks. Concatenated and skippable frames are read, the content checksum and the content size are always checked, and a frame that names a dictionary is `DictionaryUnsupported`.
+  - `zstd.SliceDecoder`, which decodes every frame of a slice into your buffer, with any window, from a 26,624-byte workspace.
+  - `zstd.Compressor`, a `std.Io.Writer` with the `fast`, `even`, and `dense` presets, using windows of 512 KiB, 2 MiB, and 4 MiB; its workspace is 11,082,384 bytes. When a stream ends within its first 128 KiB, the frame records its size, so a reader can size its output from the header. Its frames are not byte-identical to libzstd's, and a later version may change them.
+- The command: `--format zstd` for `compress`, `decompress`, `test`, `tar list`, `tar test`, and `tar create`; `--format auto` also detects zstd.
+- `NOTICE` adds libzstd's BSD license, for the zstd code that follows libzstd 1.5.7.
+
+### Changed
+
+- `zipir.Format` has a fourth value, `.zstd`: a `switch` over it needs a `.zstd` prong.
+
 ## [0.4.0] - 2026-11-29
 
 0.4.0 makes `even` compression take about 20% to 33% less CPU time and `dense` about 25% to 60% less, and gzip decoding of FASTQ 15% to 19% less. It is a minor release because compressed output changes: BGZF files at every preset, and gzip, zlib, and raw DEFLATE streams at `even` and `dense`, differ from 0.3.2's, so tests that compare compressed bytes need new expected files. `fast` writes the same gzip, zlib, and raw DEFLATE bytes as 0.3.2. Decoded bytes, errors, and the API do not change. Sizes below compare exact output with 0.3.2's on the files of the benchmark report (Silesia, not compressed in earlier reports, excepted); times are CPU time on the same files, and on generated streams for the two lines about small streams.

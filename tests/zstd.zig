@@ -1,0 +1,591 @@
+//! Public zstd contracts: frames written by libzstd 1.5.7 (frozen fixtures, whose expected plaintext is frozen
+//! separately) decode by slice and by reader; zipir's frames round-trip at every preset across ring wraps and flushes
+//! and are read by std's zstd decoder; the slice decoder and the reader agree on every truncation and bit flip, at
+//! every output room; each damaged structure fails with its documented error, before an output limit the same block
+//! passes; and the error sets are exactly the documented ones.
+
+const std = @import("std");
+const support = @import("support.zig");
+const zipir = @import("zipir");
+const zstd = zipir.zstd;
+
+const MIXED = @embedFile("data/synthetic/zstd-mixed.plain");
+const MIXED_FRAMES = [_][]const u8{
+    @embedFile("data/synthetic/zstd-mixed.1.zst"),
+    @embedFile("data/synthetic/zstd-mixed.3.zst"),
+    @embedFile("data/synthetic/zstd-mixed.19.zst"),
+};
+const CORPUS = [_][2][]const u8{
+    .{ @embedFile("data/synthetic/zstd-corpus-a.zst"), @embedFile("data/synthetic/zstd-corpus-a.plain") },
+    .{ @embedFile("data/synthetic/zstd-corpus-b.zst"), @embedFile("data/synthetic/zstd-corpus-b.plain") },
+    .{ @embedFile("data/synthetic/zstd-corpus-c.zst"), @embedFile("data/synthetic/zstd-corpus-c.plain") },
+    .{ @embedFile("data/synthetic/zstd-corpus-d.zst"), @embedFile("data/synthetic/zstd-corpus-d.plain") },
+    .{ @embedFile("data/synthetic/zstd-corpus-e.zst"), @embedFile("data/synthetic/zstd-corpus-e.plain") },
+};
+const WRAP_FRAME = @embedFile("data/synthetic/zstd-wrap.3.zst");
+const MAGIC = [_]u8{ 0x28, 0xb5, 0x2f, 0xfd };
+const SKIPPABLE = [_]u8{ 0x5a, 0x2a, 0x4d, 0x18, 3, 0, 0, 0, 'x', 'y', 'z' };
+
+fn expectSlice(stream: []const u8, plain: []const u8) !void {
+    const allocator = std.testing.allocator;
+    const slicer = try allocator.create(zstd.SliceDecoder);
+    defer allocator.destroy(slicer);
+    slicer.* = .{};
+    const out = try allocator.alloc(u8, plain.len + 64);
+    defer allocator.free(out);
+    try std.testing.expectEqual(plain.len, try slicer.decode(stream, out));
+    try std.testing.expectEqualSlices(u8, plain, out[0..plain.len]);
+}
+
+fn expectReader(stream: []const u8, plain: []const u8, buffer: usize, chunk: usize) !void {
+    const allocator = std.testing.allocator;
+    const decoder = try allocator.create(zstd.Decompressor);
+    defer allocator.destroy(decoder);
+    const input = try allocator.alloc(u8, buffer);
+    defer allocator.free(input);
+    var source = support.Source.init(stream, input, chunk);
+    var out: std.Io.Writer.Allocating = .init(allocator);
+    defer out.deinit();
+    try std.testing.expectEqual(@as(u64, plain.len), try support.decompressAll(decoder, &source.reader, &out.writer, .{}));
+    try std.testing.expectEqualSlices(u8, plain, out.written());
+}
+
+fn sliceError(stream: []const u8, room: usize) anyerror {
+    const allocator = std.testing.allocator;
+    const slicer = allocator.create(zstd.SliceDecoder) catch |err| return err;
+    defer allocator.destroy(slicer);
+    slicer.* = .{};
+    const out = allocator.alloc(u8, room) catch |err| return err;
+    defer allocator.free(out);
+    if (slicer.decode(stream, out)) |_| return error.TestUnexpectedResult else |err| return err;
+}
+
+fn readerError(stream: []const u8, options: zstd.DecompressOptions) anyerror {
+    const allocator = std.testing.allocator;
+    const decoder = allocator.create(zstd.Decompressor) catch |err| return err;
+    defer allocator.destroy(decoder);
+    var input = std.Io.Reader.fixed(stream);
+    var discard: std.Io.Writer.Discarding = .init(&.{});
+    if (support.decompressAll(decoder, &input, &discard.writer, options)) |_| return error.TestUnexpectedResult else |err| return err;
+}
+
+fn frame(comptime body: []const u8) []const u8 {
+    return &MAGIC ++ body;
+}
+
+test "[integration] - [zstd]: libzstd frames decode to their plaintext by slice and by reader" {
+    for (MIXED_FRAMES) |stream| {
+        try expectSlice(stream, MIXED);
+        try expectReader(stream, MIXED, 65536, 65536);
+        try expectReader(stream, MIXED, 17, 5);
+    }
+    for (CORPUS) |case| {
+        try expectSlice(case[0], case[1]);
+        try expectReader(case[0], case[1], 17, 3);
+    }
+}
+
+fn wrapPlain(allocator: std.mem.Allocator) ![]u8 {
+    var out: std.ArrayList(u8) = .empty;
+    errdefer out.deinit(allocator);
+    for (0..16) |k| {
+        const r = (k * 7919) % MIXED.len;
+        var marker: [8]u8 = undefined;
+        try out.appendSlice(allocator, try std.fmt.bufPrint(&marker, "copy {d:0>2}\n", .{k}));
+        try out.appendSlice(allocator, MIXED[r..]);
+        try out.appendSlice(allocator, MIXED[0..r]);
+    }
+    return out.toOwnedSlice(allocator);
+}
+
+test "[edge] - [zstd reader]: blocks ending anywhere in a 2 MiB ring, with matches into the older segment, decode exactly" {
+    const allocator = std.testing.allocator;
+    const plain = try wrapPlain(allocator);
+    defer allocator.free(plain);
+    try std.testing.expectEqual(@as(usize, 2_560_128), plain.len);
+    try expectSlice(WRAP_FRAME, plain);
+    try expectReader(WRAP_FRAME, plain, 65536, 65536);
+    try expectReader(WRAP_FRAME, plain, 17, 5);
+}
+
+test "[edge] - [zstd]: concatenated frames with skippable frames between decode as one stream" {
+    const allocator = std.testing.allocator;
+    const joined = try std.mem.concat(allocator, u8, &.{ &SKIPPABLE, MIXED_FRAMES[0], &SKIPPABLE, CORPUS[1][0], MIXED_FRAMES[2], &SKIPPABLE });
+    defer allocator.free(joined);
+    const plain = try std.mem.concat(allocator, u8, &.{ MIXED, CORPUS[1][1], MIXED });
+    defer allocator.free(plain);
+    try expectSlice(joined, plain);
+    try expectReader(joined, plain, 4096, 777);
+    try expectSlice(&SKIPPABLE, "");
+}
+
+fn makePlain(allocator: std.mem.Allocator, len: usize) ![]u8 {
+    const plain = try allocator.alloc(u8, len);
+    var rng = std.Random.DefaultPrng.init(8878);
+    const r = rng.random();
+    var i: usize = 0;
+    while (i < len) {
+        const n = @min(len - i, 1 + r.uintLessThan(usize, 3000));
+        switch (r.uintLessThan(u8, 5)) {
+            0 => for (plain[i..][0..n], 0..) |*b, k| {
+                b.* = "the quick brown fox jumps over a lazy dog\n"[(k + i / 7) % 42];
+            },
+            1 => @memset(plain[i..][0..n], r.int(u8)),
+            2 => r.bytes(plain[i..][0..n]),
+            else => {
+                const back = 1 + r.uintLessThan(usize, @min(i + 1, 3_000_000));
+                for (plain[i..][0..n], 0..) |*b, k| b.* = if (back <= i + k) plain[i + k - back] else 'z';
+            },
+        }
+        i += n;
+    }
+    return plain;
+}
+
+const Pair = struct {
+    encoder: *zstd.Compressor,
+    decoder: *zstd.Decompressor,
+    slicer: *zstd.SliceDecoder,
+
+    fn init() !Pair {
+        const allocator = std.testing.allocator;
+        const slicer = try allocator.create(zstd.SliceDecoder);
+        slicer.* = .{};
+        return .{ .encoder = try allocator.create(zstd.Compressor), .decoder = try allocator.create(zstd.Decompressor), .slicer = slicer };
+    }
+
+    fn deinit(self: Pair) void {
+        std.testing.allocator.destroy(self.encoder);
+        std.testing.allocator.destroy(self.decoder);
+        std.testing.allocator.destroy(self.slicer);
+    }
+
+    fn roundTrip(self: Pair, plain: []const u8, preset: zipir.Preset, flush_every: ?usize) !void {
+        const allocator = std.testing.allocator;
+        var compressed: std.Io.Writer.Allocating = .init(allocator);
+        defer compressed.deinit();
+        try self.encoder.init(&compressed.writer, .{ .preset = preset });
+        var at: usize = 0;
+        while (at < plain.len) {
+            const n = @min(plain.len - at, flush_every orelse plain.len);
+            try self.encoder.writer.writeAll(plain[at..][0..n]);
+            if (flush_every != null) try self.encoder.writer.flush();
+            at += n;
+        }
+        try std.testing.expectEqual(@as(u64, plain.len), try self.encoder.finish());
+        const out = try allocator.alloc(u8, plain.len + 64);
+        defer allocator.free(out);
+        try std.testing.expectEqual(plain.len, try self.slicer.decode(compressed.written(), out));
+        try std.testing.expectEqualSlices(u8, plain, out[0..plain.len]);
+        var input = std.Io.Reader.fixed(compressed.written());
+        var sink = std.Io.Writer.fixed(out);
+        try std.testing.expectEqual(@as(u64, plain.len), try support.decompressAll(self.decoder, &input, &sink, .{}));
+        try std.testing.expectEqualSlices(u8, plain, sink.buffered());
+    }
+};
+
+test "[property] - [zstd round trip]: every preset round-trips across ring wraps and flushes" {
+    const allocator = std.testing.allocator;
+    const plain = try makePlain(allocator, support.pick(usize, 800_000, 5_000_000, 20_000_000));
+    defer allocator.free(plain);
+    const pair = try Pair.init();
+    defer pair.deinit();
+    for ([_]zipir.Preset{ .fast, .even, .dense }) |preset| {
+        try pair.roundTrip(plain, preset, null);
+        try pair.roundTrip(plain, preset, 100_003);
+    }
+}
+
+test "[property] - [zstd round trip]: a reused compressor writes the same frame as a fresh one at every preset" {
+    const allocator = std.testing.allocator;
+    const plain = try makePlain(allocator, 260_000);
+    defer allocator.free(plain);
+    const reused = try allocator.create(zstd.Compressor);
+    defer allocator.destroy(reused);
+    const fresh = try allocator.create(zstd.Compressor);
+    defer allocator.destroy(fresh);
+    for ([_]zipir.Preset{ .fast, .even, .dense }) |preset| {
+        var first: std.Io.Writer.Allocating = .init(allocator);
+        defer first.deinit();
+        var source = std.Io.Reader.fixed(plain[0..140_000]);
+        _ = try support.compressAll(reused, &source, &first.writer, .{ .preset = preset });
+        var again: std.Io.Writer.Allocating = .init(allocator);
+        defer again.deinit();
+        source = std.Io.Reader.fixed(plain[120_000..]);
+        _ = try support.compressAll(reused, &source, &again.writer, .{ .preset = preset });
+        var alone: std.Io.Writer.Allocating = .init(allocator);
+        defer alone.deinit();
+        source = std.Io.Reader.fixed(plain[120_000..]);
+        _ = try support.compressAll(fresh, &source, &alone.writer, .{ .preset = preset });
+        try std.testing.expectEqualSlices(u8, alone.written(), again.written());
+    }
+}
+
+test "[edge] - [zstd round trip]: frames that end in one block round-trip at every preset and table size" {
+    const allocator = std.testing.allocator;
+    const plain = try makePlain(allocator, 131_072);
+    defer allocator.free(plain);
+    const pair = try Pair.init();
+    defer pair.deinit();
+    for ([_]usize{ 1, 96, 300, 1_000, 4_096, 16_384, 16_385, 65_536, 131_072 }) |len| {
+        for ([_]zipir.Preset{ .fast, .even, .dense }) |preset| try pair.roundTrip(plain[0..len], preset, null);
+    }
+}
+
+fn encodeOne(allocator: std.mem.Allocator, encoder: *zstd.Compressor, preset: zipir.Preset, plain: []const u8) ![]u8 {
+    var out: std.Io.Writer.Allocating = .init(allocator);
+    defer out.deinit();
+    var source = std.Io.Reader.fixed(plain);
+    _ = try support.compressAll(encoder, &source, &out.writer, .{ .preset = preset });
+    return allocator.dupe(u8, out.written());
+}
+
+test "[property] - [zstd round trip]: small arrays of widened 32-bit floats round-trip, and at fast 128 values are no larger than 129" {
+    const allocator = std.testing.allocator;
+    var values: [129 * 8]u8 = undefined;
+    for (0..129) |k| {
+        const v: f32 = 200.0 + 1.37 * @as(f32, @floatFromInt(k)) + 0.011 * @as(f32, @floatFromInt(k * k % 7));
+        std.mem.writeInt(u64, values[8 * k ..][0..8], @bitCast(@as(f64, v)), .little);
+    }
+    const pair = try Pair.init();
+    defer pair.deinit();
+    for ([_]usize{ 7, 8, 9, 37, 113, 128, 129 }) |count| {
+        for ([_]zipir.Preset{ .fast, .even, .dense }) |preset| try pair.roundTrip(values[0 .. 8 * count], preset, null);
+    }
+    const at_limit = try encodeOne(allocator, pair.encoder, .fast, values[0 .. 8 * 128]);
+    defer allocator.free(at_limit);
+    const above = try encodeOne(allocator, pair.encoder, .fast, values[0 .. 8 * 129]);
+    defer allocator.free(above);
+    try std.testing.expect(at_limit.len <= above.len);
+}
+
+test "[property] - [zstd round trip]: the standard library's decoder reads every preset's frames" {
+    const allocator = std.testing.allocator;
+    const plain = try makePlain(allocator, support.pick(usize, 300_000, 5_000_000, 20_000_000));
+    defer allocator.free(plain);
+    const encoder = try allocator.create(zstd.Compressor);
+    defer allocator.destroy(encoder);
+    const room = try allocator.alloc(u8, std.compress.zstd.default_window_len + std.compress.zstd.block_size_max);
+    defer allocator.free(room);
+    const out = try allocator.alloc(u8, plain.len);
+    defer allocator.free(out);
+    for ([_]usize{ 0, 1, 300, 4_096, 131_072, plain.len }) |len| {
+        for ([_]zipir.Preset{ .fast, .even, .dense }) |preset| {
+            const stream = try encodeOne(allocator, encoder, preset, plain[0..len]);
+            defer allocator.free(stream);
+            var input = std.Io.Reader.fixed(stream);
+            var sink = std.Io.Writer.fixed(out);
+            var theirs: std.compress.zstd.Decompress = .init(&input, room, .{});
+            try std.testing.expectEqual(len, try theirs.reader.streamRemaining(&sink));
+            try std.testing.expectEqualSlices(u8, plain[0..len], sink.buffered());
+        }
+    }
+}
+
+test "[property] - [zstd round trip]: a dense frame in one block is never larger than an even frame, and reuse matches fresh" {
+    const allocator = std.testing.allocator;
+    const reused = try allocator.create(zstd.Compressor);
+    defer allocator.destroy(reused);
+    var rng = std.Random.DefaultPrng.init(3);
+    const words = [_][]const u8{ "scan", "spectrum", "intensity", "mz", "retention", "charge", "<peak", "/>", "\n", "value=\"", "\"" };
+    for ([_]usize{ 96, 1_000, 4_096, 16_384, 65_536, 131_072 }) |len| {
+        const text = try allocator.alloc(u8, len);
+        defer allocator.free(text);
+        const floats = try allocator.alloc(u8, len);
+        defer allocator.free(floats);
+        const repeats = try allocator.alloc(u8, len);
+        defer allocator.free(repeats);
+        var at: usize = 0;
+        while (at < len) {
+            const w = words[rng.random().uintLessThan(usize, words.len)];
+            const k = @min(w.len, len - at);
+            @memcpy(text[at..][0..k], w[0..k]);
+            at += k;
+        }
+        for (0..len / 4) |k| {
+            const v: f32 = @as(f32, @floatFromInt(k % 97)) * 1.25 + 1000.0;
+            std.mem.writeInt(u32, floats[4 * k ..][0..4], @bitCast(v), .little);
+        }
+        @memset(floats[4 * (len / 4) ..], 0);
+        for (repeats, 0..) |*b, k| b.* = "ACGTTGCAAC"[k % 10];
+        for ([_][]const u8{ text, floats, repeats }) |plain| {
+            const even = try encodeOne(allocator, reused, .even, plain);
+            defer allocator.free(even);
+            const dense = try encodeOne(allocator, reused, .dense, plain);
+            defer allocator.free(dense);
+            try std.testing.expect(dense.len <= even.len);
+            const fresh = try allocator.create(zstd.Compressor);
+            defer allocator.destroy(fresh);
+            const again = try encodeOne(allocator, fresh, .dense, plain);
+            defer allocator.free(again);
+            try std.testing.expectEqualSlices(u8, again, dense);
+        }
+    }
+}
+
+test "[property] - [zstd round trip]: a reused compressor gives the same bytes as a fresh one around a small frame" {
+    const allocator = std.testing.allocator;
+    const plain = try makePlain(allocator, 260_000);
+    defer allocator.free(plain);
+    const reused = try allocator.create(zstd.Compressor);
+    defer allocator.destroy(reused);
+    for ([_]zipir.Preset{ .fast, .even, .dense }) |preset| {
+        for ([_][]const u8{ plain[40_000..40_096], plain[0..140_000], plain[1_000..17_000], plain[40_000..40_096] }) |piece| {
+            var got: std.Io.Writer.Allocating = .init(allocator);
+            defer got.deinit();
+            var source = std.Io.Reader.fixed(piece);
+            _ = try support.compressAll(reused, &source, &got.writer, .{ .preset = preset });
+            const fresh = try allocator.create(zstd.Compressor);
+            defer allocator.destroy(fresh);
+            var want: std.Io.Writer.Allocating = .init(allocator);
+            defer want.deinit();
+            source = std.Io.Reader.fixed(piece);
+            _ = try support.compressAll(fresh, &source, &want.writer, .{ .preset = preset });
+            try std.testing.expectEqualSlices(u8, want.written(), got.written());
+        }
+    }
+}
+
+test "[edge] - [zstd round trip]: empty, one byte, and block-boundary inputs round-trip" {
+    const allocator = std.testing.allocator;
+    const plain = try makePlain(allocator, 300_000);
+    defer allocator.free(plain);
+    const pair = try Pair.init();
+    defer pair.deinit();
+    for (support.pick([]const usize, &.{ 0, 1, 16, 131_072, 131_073 }, &.{ 0, 1, 15, 16, 131_071, 131_072, 131_073, 262_144, 262_146 }, &.{ 0, 1, 15, 16, 131_071, 131_072, 131_073, 262_144, 262_146 })) |len| {
+        for ([_]zipir.Preset{ .fast, .even, .dense }) |preset| try pair.roundTrip(plain[0..len], preset, null);
+    }
+    try pair.roundTrip(plain[0..300_000], .even, 131_072);
+    try pair.roundTrip(plain[0..support.pick(usize, 5_000, 300_000, 300_000)], .fast, 1);
+}
+
+test "[integration] - [zstd reader]: peeks of up to 128 KiB return the stream across ring wraps" {
+    const allocator = std.testing.allocator;
+    const plain = try makePlain(allocator, support.pick(usize, 1_400_000, 3_000_000, 12_000_000));
+    defer allocator.free(plain);
+    const encoder = try allocator.create(zstd.Compressor);
+    defer allocator.destroy(encoder);
+    const decoder = try allocator.create(zstd.Decompressor);
+    defer allocator.destroy(decoder);
+    for ([_]?usize{ null, 100_003 }) |flush_every| {
+        var compressed: std.Io.Writer.Allocating = .init(allocator);
+        defer compressed.deinit();
+        try encoder.init(&compressed.writer, .{ .preset = .fast });
+        var from: usize = 0;
+        while (from < plain.len) {
+            const n = @min(plain.len - from, flush_every orelse plain.len);
+            try encoder.writer.writeAll(plain[from..][0..n]);
+            if (flush_every != null) try encoder.writer.flush();
+            from += n;
+        }
+        _ = try encoder.finish();
+        var input = std.Io.Reader.fixed(compressed.written());
+        decoder.init(&input, .{});
+        var at: usize = 0;
+        var k: usize = 0;
+        while (at < plain.len) : (k += 1) {
+            const want = @min(plain.len - at, ([_]usize{ 1, 4093, 65_537, 131_072, 100_003 })[k % 5]);
+            const got = try decoder.reader.peek(want);
+            try std.testing.expectEqualSlices(u8, plain[at..][0..want], got);
+            const step = @min(want, 1 + (k * 7919) % 90_001);
+            decoder.reader.toss(step);
+            at += step;
+        }
+        try std.testing.expectError(error.EndOfStream, decoder.reader.peekByte());
+    }
+}
+
+test "[property] - [zstd]: the slice decoder and the reader agree on every truncation and bit flip" {
+    try support.expectSliceDecoderPropertyScaled(zstd);
+}
+
+test "[property] - [zstd]: any bit flipped in a checksummed frame fails or decodes the same bytes" {
+    const allocator = std.testing.allocator;
+    const stream = CORPUS[4][0];
+    const plain = CORPUS[4][1];
+    const damaged = try allocator.dupe(u8, stream);
+    defer allocator.free(damaged);
+    const slicer = try allocator.create(zstd.SliceDecoder);
+    defer allocator.destroy(slicer);
+    slicer.* = .{};
+    const out = try allocator.alloc(u8, plain.len + 64);
+    defer allocator.free(out);
+    const every_bit = support.pick(bool, false, true, true);
+    const stride = support.pick(usize, 3, 1, 1);
+    for (0..damaged.len) |at| {
+        if (at % stride != 0) continue;
+        for (0..8) |bit| {
+            if (!every_bit and bit != at / stride % 8) continue;
+            damaged[at] ^= @as(u8, 1) << @intCast(bit);
+            if (slicer.decode(damaged, out)) |n| {
+                try std.testing.expectEqualSlices(u8, plain, out[0..n]);
+            } else |err| try support.expectDataError(zstd.SliceError, err);
+            damaged[at] ^= @as(u8, 1) << @intCast(bit);
+        }
+    }
+    const decoder = try allocator.create(zstd.Decompressor);
+    defer allocator.destroy(decoder);
+    try support.expectBoundedFlips(decoder, MIXED_FRAMES[2], support.pick(usize, 40, 2000, 20000), 7);
+}
+
+fn expectSameResult(a: anyerror!u64, a_bytes: []const u8, b: anyerror!u64, b_bytes: []const u8) !void {
+    if (a) |n| {
+        try std.testing.expectEqual(n, try b);
+        try std.testing.expectEqualSlices(u8, a_bytes[0..@intCast(n)], b_bytes[0..@intCast(n)]);
+    } else |err| try std.testing.expectError(err, b);
+}
+
+test "[property] - [zstd]: a damaged frame decodes the same whatever the output and workspace held before" {
+    const allocator = std.testing.allocator;
+    const damaged = try allocator.dupe(u8, MIXED_FRAMES[1]);
+    defer allocator.free(damaged);
+    const slicer = try allocator.create(zstd.SliceDecoder);
+    defer allocator.destroy(slicer);
+    slicer.* = .{};
+    var readers: [2]*zstd.Decompressor = undefined;
+    var outputs: [2][]u8 = undefined;
+    for (&readers, &outputs, [2]u8{ 0x00, 0xff }) |*r, *o, fill| {
+        r.* = try allocator.create(zstd.Decompressor);
+        @memset(std.mem.asBytes(r.*), fill);
+        o.* = try allocator.alloc(u8, MIXED.len + 64);
+    }
+    defer for (readers, outputs) |r, o| {
+        allocator.destroy(r);
+        allocator.free(o);
+    };
+    var prng = std.Random.DefaultPrng.init(1093);
+    for (0..support.pick(usize, 10, 2000, 20000)) |_| {
+        const at = prng.random().uintLessThan(usize, damaged.len);
+        const mask = @as(u8, 1) << prng.random().int(u3);
+        damaged[at] ^= mask;
+        var sliced: [2]anyerror!u64 = undefined;
+        var read: [2]anyerror!u64 = undefined;
+        for (0..2) |k| {
+            @memset(outputs[k], if (k == 0) 0x00 else 0xff);
+            sliced[k] = if (slicer.decode(damaged, outputs[k])) |n| n else |err| err;
+        }
+        try expectSameResult(sliced[0], outputs[0], sliced[1], outputs[1]);
+        for (0..2) |k| {
+            @memset(outputs[k], if (k == 0) 0x00 else 0xff);
+            var input = std.Io.Reader.fixed(damaged);
+            var sink = std.Io.Writer.fixed(outputs[k]);
+            read[k] = support.decompressAll(readers[k], &input, &sink, .{ .max_output_bytes = MIXED.len });
+        }
+        try expectSameResult(read[0], outputs[0], read[1], outputs[1]);
+        damaged[at] ^= mask;
+    }
+}
+
+test "[failure] - [zstd]: every cut of a frame is Truncated" {
+    const allocator = std.testing.allocator;
+    const stream = CORPUS[4][0];
+    const slicer = try allocator.create(zstd.SliceDecoder);
+    defer allocator.destroy(slicer);
+    slicer.* = .{};
+    const decoder = try allocator.create(zstd.Decompressor);
+    defer allocator.destroy(decoder);
+    var out: [64 * 1024]u8 = undefined;
+    var discard: std.Io.Writer.Discarding = .init(&.{});
+    for (0..stream.len) |cut| {
+        try std.testing.expectError(error.Truncated, slicer.decode(stream[0..cut], &out));
+        var input = std.Io.Reader.fixed(stream[0..cut]);
+        try std.testing.expectError(error.Truncated, support.decompressAll(decoder, &input, &discard.writer, .{}));
+    }
+}
+
+test "[failure] - [zstd]: each damaged header and block field fails with its error" {
+    const raw_a = "\x09\x00\x00A";
+    const cases = comptime .{
+        .{ "\x28\xb5\x2f\xfe\x20\x01" ++ raw_a, error.BadHeader },
+        .{ frame("\x28\x01" ++ raw_a), error.BadHeader },
+        .{ frame("\x21\x07\x01" ++ raw_a), error.DictionaryUnsupported },
+        .{ frame("\x20\x01\x07\x00\x00"), error.BadBlock },
+        .{ frame("\x20\x02" ++ raw_a), error.ContentSizeMismatch },
+        .{ frame("\x00\x00\x09\x20\x00" ++ "A" ** 1025), error.BadBlock },
+        .{ frame("\x24\x01" ++ raw_a ++ "\x00\x00\x00\x00"), error.ChecksumMismatch },
+        .{ frame("\x20\x01" ++ raw_a) ++ "junk", error.TrailingData },
+        .{ frame("\x20\x10\x4d\x00\x00\x00\x01\x80\xfa\xff\x0f\x00\x00\x01"), error.BadSequences },
+        .{ frame("\x20\x10\x5d\x00\x00\x00\x01\x80\x10\xfe\xff\xff\xff\xff\xff\xff"), error.BadSequences },
+        .{ frame("\x20\x14\x75\x00\x00\x42\x81\x02\x07\xfa\xff\x0f\x00\x00\x00\x01\x00\x00\x00"), error.BadHuffman },
+    };
+    inline for (cases) |case| {
+        try std.testing.expectEqual(@as(anyerror, case[1]), sliceError(case[0], 64));
+        try std.testing.expectEqual(@as(anyerror, case[1]), readerError(case[0], .{}));
+    }
+    try std.testing.expectEqual(error.Truncated, sliceError("", 64));
+    try std.testing.expectEqual(error.Truncated, readerError("", .{}));
+}
+
+test "[edge] - [zstd]: the format's errata and permissive-decoder frames decode or fail as zstd -d does" {
+    const failures = comptime .{
+        .{ frame("\x20\x05\x01\x00\x00"), error.ContentSizeMismatch },
+        .{ frame("\x20\x00\x04\x00\x00\x01\x00\x00"), error.BadBlock },
+        .{ frame("\x20\x00\x15\x00\x00\x00\x00"), error.BadBlock },
+        .{ frame("\x00\x00\x55\x00\x00\x72\x80\x01\x04\x20\x7e\x1f\x02\xaa\x00"), error.BadHuffman },
+        .{ frame("\x00\x00\x45\x00\x00\x08\x00\x02\x00\x2f\x43\x0b\xae"), error.BadOffset },
+    };
+    inline for (failures) |case| {
+        try std.testing.expectEqual(@as(anyerror, case[1]), sliceError(case[0], 64));
+        try std.testing.expectEqual(@as(anyerror, case[1]), readerError(case[0], .{}));
+    }
+    const tiny_fse = "\xf3" ** 5 ++ "\xf1" ** 5 ++ "\xf0" ** 5 ++ "\xec" ** 5 ++ "\xeb" ** 5 ++ "\xc6" ** 4 ++ "\xc5\xc7\xf0\x9d\x43\x00\x00\x00\xe0\xe0";
+    const valid = comptime .{
+        .{ frame("\x00\x00\x1d\x00\x00\x00\x80\x00"), "" },
+        .{ frame("\x00\x00\x15\x00\x00\x00\x00"), "" },
+        .{ frame("\x20\x27\xc5\x00\x00\x80\xf3\xf1\xf0\xec\xeb\xc6\xc5\xc7\xf0\x9d\x43\x00\x00\x00\xe0\xe0\x06\x58\x01\x00\x60\x3e\x52"), tiny_fse },
+    };
+    inline for (valid) |case| {
+        try expectSlice(case[0], case[1]);
+        try expectReader(case[0], case[1], 17, 3);
+    }
+}
+
+test "[failure] - [zstd]: a block's damage is reported before an output limit its literals alone pass" {
+    const cases = comptime .{
+        .{ frame("\x00\x38\x2d\x00\x00\x45\x06\x41\x01\x03"), 64, error.BadSequences },
+        .{ frame("\x00\x00\x45\x00\x00\x08\x00\x02\x00\x2f\x43\x0b\xae"), 0, error.BadOffset },
+        .{ frame("\x00\x00\x55\x00\x00\x72\x80\x01\x04\x20\x7e\x1f\x02\xaa\x00"), 3, error.BadHuffman },
+    };
+    inline for (cases) |case| {
+        try std.testing.expectEqual(@as(anyerror, case[2]), sliceError(case[0], case[1]));
+        try std.testing.expectEqual(@as(anyerror, case[2]), readerError(case[0], .{ .max_output_bytes = case[1] }));
+    }
+}
+
+test "[failure] - [zstd]: a window above the reader's cap is WindowTooLarge and the slice decoder takes it" {
+    const stream = comptime frame("\x00\x70" ++ "\x09\x00\x00A");
+    try std.testing.expectEqual(error.WindowTooLarge, readerError(stream, .{}));
+    try expectSlice(stream, "A");
+}
+
+test "[failure] - [zstd]: output limits stop the slice decoder and the reader" {
+    try std.testing.expectEqual(error.OutputLimitExceeded, sliceError(MIXED_FRAMES[1], MIXED.len - 1));
+    try std.testing.expectEqual(error.OutputLimitExceeded, readerError(MIXED_FRAMES[1], .{ .max_output_bytes = MIXED.len - 1 }));
+    const allocator = std.testing.allocator;
+    const decoder = try allocator.create(zstd.Decompressor);
+    defer allocator.destroy(decoder);
+    var input = std.Io.Reader.fixed(MIXED_FRAMES[0]);
+    var out: std.Io.Writer.Allocating = .init(allocator);
+    defer out.deinit();
+    try std.testing.expectError(error.OutputLimitExceeded, support.decompressAll(decoder, &input, &out.writer, .{ .max_output_bytes = 1000 }));
+    try std.testing.expectEqualSlices(u8, MIXED[0..1000], out.written());
+}
+
+test "[edge] - [zstd]: trailing data stays in the input with .leave" {
+    const stream = comptime frame("\x20\x01\x09\x00\x00A") ++ "XYZ";
+    const allocator = std.testing.allocator;
+    const decoder = try allocator.create(zstd.Decompressor);
+    defer allocator.destroy(decoder);
+    var input = std.Io.Reader.fixed(stream);
+    var out: std.Io.Writer.Allocating = .init(allocator);
+    defer out.deinit();
+    try std.testing.expectEqual(@as(u64, 1), try support.decompressAll(decoder, &input, &out.writer, .{ .trailing_data = .leave }));
+    try std.testing.expectEqualStrings("A", out.written());
+    try std.testing.expectEqualStrings("XYZ", input.buffered());
+}
+
+test "[unit] - [zstd]: the error sets are the documented ones" {
+    const slice = [_][]const u8{ "Truncated", "BadHeader", "WindowTooLarge", "DictionaryUnsupported", "BadBlock", "BadLiterals", "BadHuffman", "BadSequences", "BadOffset", "ContentSizeMismatch", "ChecksumMismatch", "TrailingData", "OutputLimitExceeded" };
+    try support.expectErrorNames(zstd.SliceError, &slice);
+    try support.expectErrorNames(zstd.DecompressError, &(slice ++ [_][]const u8{ "InputBufferTooSmall", "PeekTooLarge", "ReadFailed" }));
+}

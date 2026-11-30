@@ -4,8 +4,8 @@ Everything below is reached through `@import("zipir")`. The [library guide](Libr
 
 ## Package root
 
-- `gzip`, `zlib`, `deflate`, `bgzf`, `tar`: the format namespaces below.
-- `Format`: `enum { gzip, zlib, deflate }`.
+- `gzip`, `zlib`, `deflate`, `zstd`, `bgzf`, `tar`: the format namespaces below.
+- `Format`: `enum { gzip, zlib, deflate, zstd }`.
 - `Decompressor(format)`, `Compressor(format)`: the namespace's `Decompressor` or `Compressor` for a comptime `Format`.
 - `Preset`: `enum { fast = 1, even = 5, dense = 9 }`. The tag values are what the command's `--level 1|5|9` spelling maps onto, not zlib levels: compare presets with another compressor by measured speed and size, not by number.
 - `Crc32`, `Adler32`: gzip's CRC-32 and zlib's Adler-32, the same checks the codecs run, with the fastest kernel the CPU has (PCLMUL CRC-32 and AVX2 Adler-32 on x86-64, chosen at run time). `init()`, `update(self, bytes)` any number of times, then `final(self) u32`. `Crc32.init().final()` is `0` and `Adler32.init().final()` is `1`, the values of empty input.
@@ -52,23 +52,37 @@ Every decoder can fail with `Truncated`, `BadHuffman`, `BadSymbol`, `BadDistance
 - `IndexEntry`: `coffset: u64`, `uoffset: u64`. `IndexBuilder`: `init(entries: []IndexEntry)`, `add(self, coffset, data_size) error{IndexFull}!void`, `slice(self)`. `writeIndex(writer, entries)`. `IndexReader`: `init(reader, file_size) DecompressError!IndexReader`, `next(self) DecompressError!?IndexEntry`.
 - Constants: `MAX_BLOCK = 65536`, `BLOCK_INPUT = 65280`, `EOF_MARKER` (the 28-byte empty block).
 
+## zstd
+
+`zipir.zstd` has the shared shape above, `Decompressor`, `DecompressOptions`, `DecompressError`, `Compressor`, `CompressOptions`, `CompressError`, and a `SliceDecoder`:
+
+- `Decompressor` reads every frame of the input in turn and skips skippable frames. Its window cap is 8 MiB: a frame that declares a larger window is `WindowTooLarge`. The workspace holds the cap plus three blocks, and a frame touches only its own window plus at most two blocks of it, so the cap costs address space, not memory, until a frame needs it. `SliceDecoder` takes any window.
+- `DecompressError` adds `InputBufferTooSmall` (`trailing_data = .leave` with an input reader whose buffer is under 4 bytes) and `PeekTooLarge` (a peek over 128 KiB).
+- `SliceDecoder.decode(self, input, output) SliceError!usize` decodes every frame in `input` into `output`, which is also the history, so it takes frames of any window. Its workspace is tables only (26,624 bytes) and may be reused after any result; `SliceError` is `DecompressError` without `ReadFailed`, `InputBufferTooSmall`, and `PeekTooLarge`.
+- `Compressor` writes one frame. `writer.flush()` ends the current block and flushes the output; `finish` writes the last block and the content checksum. Apart from where `flush` falls, the frame depends only on the bytes and the preset, not on the write sizes, and a contiguous request of up to 32 KiB (`writableSlice`, `writeInt`, `print`) always fits. Input that ends within one block is written as a single-segment frame with its content size. The presets use windows of 512 KiB (`fast`), 2 MiB (`even`), and 4 MiB (`dense`).
+- Errors: `Truncated`, `BadHeader`, `WindowTooLarge`, `DictionaryUnsupported` (a nonzero dictionary ID), `BadBlock`, `BadLiterals`, `BadHuffman`, `BadSequences`, `BadOffset`, `ContentSizeMismatch`, `ChecksumMismatch`, `TrailingData`, `OutputLimitExceeded`. A block's damage is reported before an output limit it also passes.
+
 ## Workspace sizes
 
 Every workspace has a fixed size, checked at compile time, on the supported 64-bit targets. It does not grow with input, output, header fields, or block count. Allocate it once and reuse it.
 
-| Workspace                                      |   Bytes |
-| ---------------------------------------------- | ------: |
-| `gzip.Decompressor`                            | 175,296 |
-| `zlib.Decompressor`                            | 175,160 |
-| `deflate.Decompressor`                         | 175,152 |
-| `bgzf.Decompressor`                            | 175,520 |
-| `zlib.SliceDecoder`, `deflate.SliceDecoder`    |  10,980 |
-| `bgzf.BlockDecoder`                            |  76,516 |
-| `gzip`, `zlib`, and `deflate` `Compressor`     | 428,632 |
-| `bgzf.BlockEncoder`                            | 428,592 |
-| `bgzf.Compressor`                              | 657,552 |
+| Workspace                                   |      Bytes |
+| ------------------------------------------- | ---------: |
+| `gzip.Decompressor`                         |    175,296 |
+| `zlib.Decompressor`                         |    175,160 |
+| `deflate.Decompressor`                      |    175,152 |
+| `bgzf.Decompressor`                         |    175,520 |
+| `zlib.SliceDecoder`, `deflate.SliceDecoder` |     10,980 |
+| `bgzf.BlockDecoder`                         |     76,516 |
+| `gzip`, `zlib`, and `deflate` `Compressor`  |    428,632 |
+| `bgzf.BlockEncoder`                         |    428,592 |
+| `bgzf.Compressor`                           |    657,552 |
+| `zstd.Decompressor`                         |  8,808,832 |
+| `zstd.SliceDecoder`                         |     26,624 |
+| `zstd.Compressor`                           | 11,082,384 |
 
-- `SliceDecoder.decode` also uses about 16.3 KiB of stack for outputs under 16 KiB.
+- The zlib and deflate `SliceDecoder.decode` also use about 16.3 KiB of stack for outputs under 16 KiB.
+- A zstd workspace is touched only as far as a frame or preset needs: a frame's window plus at most two blocks for `zstd.Decompressor`, and one preset's window, block, and tables for `zstd.Compressor`.
 - A release that changes one of these sizes says so in the changelog.
 
 ## tar
