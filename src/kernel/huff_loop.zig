@@ -49,7 +49,7 @@ pub const State = extern struct {
 
 pub const Result = enum(u32) { more, end, bad_symbol, bad_distance };
 
-pub const has_backend = options.huff_loop_x86_bmi2 == .object;
+pub const HAS_BACKEND = options.huff_loop_x86_bmi2 == .object;
 
 pub fn useBackend() bool {
     return cpu.has(.bmi2) and cpu.has(.bmi);

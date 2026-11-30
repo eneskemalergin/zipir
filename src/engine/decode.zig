@@ -53,7 +53,7 @@ const RESERVED: u32 = 0x1000;
 const UNUSED: u32 = EXCEPTIONAL | RESERVED;
 const PAIR = loop.PAIR;
 
-const lit_results: [288]u32 = blk: {
+const LIT_RESULTS: [288]u32 = blk: {
     var r: [288]u32 = undefined;
     for (0..256) |s| r[s] = LITERAL | (@as(u32, s) << 16);
     r[256] = EXCEPTIONAL | END_OF_BLOCK;
@@ -63,7 +63,7 @@ const lit_results: [288]u32 = blk: {
     break :blk r;
 };
 
-const dist_results: [32]u32 = blk: {
+const DIST_RESULTS: [32]u32 = blk: {
     var r: [32]u32 = undefined;
     for (0..30) |k| r[k] = (@as(u32, DIST_BASE[k]) << 16) | DIST_EXTRA[k];
     r[30] = UNUSED;
@@ -83,9 +83,9 @@ const FIXED_TABLES: FixedTables = fixedTables();
 fn fixedTables() FixedTables {
     @setEvalBranchQuota(1000000);
     var tables: FixedTables = undefined;
-    const lit_bits = buildTable(&tables.lit, &FIXED_LIT_LENS, &lit_results, 9, true, false) catch |err| @compileError(@errorName(err));
+    const lit_bits = buildTable(&tables.lit, &FIXED_LIT_LENS, &LIT_RESULTS, 9, true, false) catch |err| @compileError(@errorName(err));
     std.debug.assert(lit_bits == 9);
-    _ = buildTable(&tables.dist, &FIXED_DIST_LENS, &dist_results, DIST_TABLEBITS, false, false) catch |err| @compileError(@errorName(err));
+    _ = buildTable(&tables.dist, &FIXED_DIST_LENS, &DIST_RESULTS, DIST_TABLEBITS, false, false) catch |err| @compileError(@errorName(err));
     return tables;
 }
 
@@ -432,13 +432,13 @@ fn SessionOf(comptime Check: type, comptime mode: loop.Pairs) type {
             if (lens[256] == 0) return error.BadHuffman;
             if (can_pair) self.block_pairs = self.pairs and (!self.pairs_by_lengths or pairMass(lens[0..hlit]) >= PAIR_MASS);
             self.tables.lit_bits = if (can_pair and self.block_pairs)
-                try @call(.never_inline, buildTable, .{ &self.tables.lit, lens[0..hlit], &lit_results, LIT_TABLEBITS, true, true })
+                try @call(.never_inline, buildTable, .{ &self.tables.lit, lens[0..hlit], &LIT_RESULTS, LIT_TABLEBITS, true, true })
             else
-                try buildTable(&self.tables.lit, lens[0..hlit], &lit_results, LIT_TABLEBITS, true, false);
+                try buildTable(&self.tables.lit, lens[0..hlit], &LIT_RESULTS, LIT_TABLEBITS, true, false);
             if (mode == .lengths and self.block_pairs) {
                 addLenPairs(&self.tables.lit, self.tables.lit_bits, lens[0..hlit], &self.lit_lens);
             }
-            _ = try buildTable(&self.tables.dist, lens[hlit..total_lens], &dist_results, DIST_TABLEBITS, false, false);
+            _ = try buildTable(&self.tables.dist, lens[hlit..total_lens], &DIST_RESULTS, DIST_TABLEBITS, false, false);
         }
 
         fn catchup(self: *Self) void {
@@ -553,7 +553,7 @@ fn addLenPairs(table: []u32, bits: u32, lens: []const u4, lit_lens: *[128]u8) vo
                 nlits += 1;
             }
         } else if (symbol >= 257 and symbol <= 284 and len < bits) {
-            lengths[nlens] = .{ .rev = rev, .len = len, .value = lit_results[symbol] };
+            lengths[nlens] = .{ .rev = rev, .len = len, .value = LIT_RESULTS[symbol] };
             nlens += 1;
         }
     }
@@ -845,7 +845,7 @@ fn decodeFastLenPairs(ctx: anytype, h: Huff) DecodeError!bool {
 }
 
 fn decodeFastImpl(ctx: anytype, h: Huff, comptime full_history: bool, comptime pairs: loop.Pairs) DecodeError!bool {
-    if (loop.has_backend and loop.useBackend()) return viaBackend(ctx, h, full_history, pairs);
+    if (loop.HAS_BACKEND and loop.useBackend()) return viaBackend(ctx, h, full_history, pairs);
     return loop.run(ctx, h.lit, h.dist, h.lit_mask, full_history, pairs);
 }
 
@@ -1121,14 +1121,14 @@ test "[property] - [deflate tables]: rejected trees leave the table as it was" {
     const sentinel: u32 = 0x5a5a_a5a5;
     for ([_][]const u4{ &.{ 1, 1, 1 }, &.{ 2, 2, 2 }, &.{ 1, 2, 2, 2 }, &.{2} }) |lens| {
         var table: [LIT_ENOUGH]u32 = @splat(sentinel);
-        try std.testing.expectError(error.BadHuffman, buildTable(&table, lens, &lit_results, LIT_TABLEBITS, true, false));
+        try std.testing.expectError(error.BadHuffman, buildTable(&table, lens, &LIT_RESULTS, LIT_TABLEBITS, true, false));
         for (table) |entry| try std.testing.expectEqual(sentinel, entry);
     }
 }
 
 test "[property] - [deflate tables]: every code resolves to its canonical symbol within the table bound" {
     inline for (.{ .{ 288, LIT_TABLEBITS, LIT_ENOUGH, true }, .{ 32, DIST_TABLEBITS, DIST_ENOUGH, false } }) |c| {
-        const results: []const u32 = if (c[0] == 288) &lit_results else &dist_results;
+        const results: []const u32 = if (c[0] == 288) &LIT_RESULTS else &DIST_RESULTS;
         var lens: [c[0]]u4 = @splat(0);
         var table: [c[2]]u32 = undefined;
         for (0..2) |single| {
@@ -1205,9 +1205,9 @@ test "[property] - [deflate tables]: a root entry holds two literals exactly whe
             lens[count] = lens[selected];
         }
         random.random().shuffle(u4, lens[0..symbols]);
-        const bits = try buildTable(&plain, &lens, &lit_results, LIT_TABLEBITS, true, false);
-        try std.testing.expectEqual(bits, try buildTable(&paired, &lens, &lit_results, LIT_TABLEBITS, true, true));
-        try expectCanonical(&plain, bits, &lens, &lit_results);
+        const bits = try buildTable(&plain, &lens, &LIT_RESULTS, LIT_TABLEBITS, true, false);
+        try std.testing.expectEqual(bits, try buildTable(&paired, &lens, &LIT_RESULTS, LIT_TABLEBITS, true, true));
+        try expectCanonical(&plain, bits, &lens, &LIT_RESULTS);
         try expectPairs(&plain, &paired, bits);
     }
 }
@@ -1233,7 +1233,7 @@ test "[property] - [deflate tables]: the deepest complete codes stay within the 
         };
         try std.testing.expectEqual(c.alphabet, n);
         var table: [if (c.lit) LIT_ENOUGH else DIST_ENOUGH]u32 = undefined;
-        const results: []const u32 = if (c.lit) &lit_results else &dist_results;
+        const results: []const u32 = if (c.lit) &LIT_RESULTS else &DIST_RESULTS;
         const bits = try buildTable(&table, &lens, results, if (c.lit) LIT_TABLEBITS else DIST_TABLEBITS, c.lit, false);
         try std.testing.expect(tableUse(&table, bits) <= table.len);
         try expectCanonical(&table, bits, &lens, results);
@@ -1420,7 +1420,7 @@ test "[property] - [deflate decoder]: damaged streams decode or fail the same wi
 }
 
 test "[property] - [deflate decoder]: the BMI2 loop decodes as the loop built for the target does" {
-    if (!loop.has_backend or !loop.useBackend()) return error.SkipZigTest;
+    if (!loop.HAS_BACKEND or !loop.useBackend()) return error.SkipZigTest;
     const allocator = std.testing.allocator;
     const decoders = try allocator.create([2]Decoder);
     defer allocator.destroy(decoders);
@@ -1616,15 +1616,15 @@ test "[edge] - [deflate decoder]: lookahead retains unread bits after a maximum-
     @memset(&tables.lit, UNUSED);
     @memset(&tables.dist, UNUSED);
     tables.lit[0] = (2048 << 16) | EXCEPTIONAL | SUBTABLE | (4 << 8) | LIT_TABLEBITS;
-    tables.lit[2048] = lit_results[284] + (4 << 8) + 4;
+    tables.lit[2048] = LIT_RESULTS[284] + (4 << 8) + 4;
     tables.dist[0] = (256 << 16) | EXCEPTIONAL | SUBTABLE | (7 << 8) | DIST_TABLEBITS;
-    tables.dist[256] = dist_results[29] + (7 << 8) + 7;
+    tables.dist[256] = DIST_RESULTS[29] + (7 << 8) + 7;
     var k: usize = 1;
-    while (k < 2048) : (k += 2) tables.lit[k] = lit_results[256] + (1 << 8) + 1;
+    while (k < 2048) : (k += 2) tables.lit[k] = LIT_RESULTS[256] + (1 << 8) + 1;
     for (decoder.buffer[0..WINDOW], 0..) |*byte, i| byte.* = @truncate(i * 73 + i / 256);
     const h: Huff = .{ .lit = &tables.lit, .dist = &tables.dist, .lit_mask = 2047 };
     for ([_]u32{ 10, 11 }) |literal_width| {
-        const literal = lit_results['A'] + (literal_width << 8) + literal_width;
+        const literal = LIT_RESULTS['A'] + (literal_width << 8) + literal_width;
         tables.lit[512] = if (literal_width == 10) literal else UNUSED;
         tables.lit[1536] = literal;
         const literal_code: u64 = if (literal_width == 10) 512 else 1536;

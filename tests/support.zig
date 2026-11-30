@@ -213,15 +213,15 @@ pub fn expectSliceMatchesReader(
     }
 }
 
-pub const slice_sizes = [_]usize{ 0, 1, 2, 17, 288, 289, 290, 1000, 5000, 16_383, 16_384, 40_000, 200_000 };
-const slice_sizes_unit = [_]usize{ 0, 1, 2, 17, 288, 289, 290, 16_383, 16_384, 40_000, 140_000 };
-const slice_sizes_long = slice_sizes ++ [_]usize{ 65_535, 65_536, 131_072, 131_073, 500_000 };
+const SLICE_SIZES = [_]usize{ 0, 1, 2, 17, 288, 289, 290, 1000, 5000, 16_383, 16_384, 40_000, 200_000 };
+const SLICE_SIZES_UNIT = [_]usize{ 0, 1, 2, 17, 288, 289, 290, 16_383, 16_384, 40_000, 140_000 };
+const SLICE_SIZES_LONG = SLICE_SIZES ++ [_]usize{ 65_535, 65_536, 131_072, 131_073, 500_000 };
 
 pub fn expectSliceDecoderPropertyScaled(comptime Namespace: type) !void {
     try expectSliceDecoderProperty(
         Namespace,
         std.testing.allocator,
-        pick([]const usize, &slice_sizes_unit, &slice_sizes, &slice_sizes_long),
+        pick([]const usize, &SLICE_SIZES_UNIT, &SLICE_SIZES, &SLICE_SIZES_LONG),
         pick(usize, 1, 64, 1024),
     );
 }
