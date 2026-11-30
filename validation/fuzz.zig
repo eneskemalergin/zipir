@@ -5,7 +5,9 @@
 //! the reader agree (zlib, raw DEFLATE, zstd, and any bytes placed as one zstd block); a BGZF block decodes as its
 //! gzip member does (pair tables against none); zipir and std's flate give the same bytes where both decode; every
 //! compressor round-trips. `-Dplanted` builds only a target with a planted crash, which `fuzz.sh --self-check`
-//! requires a campaign to find. The structure-aware tar target is `fuzz_tar.zig`.
+//! requires a campaign to find. The structure-aware tar target is `fuzz_tar.zig`. Every seed is written as
+//! `std.testing.Smith` reads it, a slice as its length and bytes and each choice as eight bytes (`encodeSeed`,
+//! `encodeChoices`), so a target receives the input and the choices its corpus line shows.
 
 const std = @import("std");
 const zipir = @import("zipir");
@@ -40,6 +42,34 @@ const ZSTD_FRAMES = &[_][]const u8{
 
 fn input(smith: *Smith, buffer: []u8) []u8 {
     return buffer[0..smith.slice(buffer)];
+}
+
+fn encodeSeed(comptime bytes: []const u8, comptime choices: []const u64) []const u8 {
+    const encoded = comptime encoded: {
+        var out: [4 + bytes.len + 8 * choices.len]u8 = undefined;
+        std.mem.writeInt(u32, out[0..4], @intCast(bytes.len), .little);
+        @memcpy(out[4..][0..bytes.len], bytes);
+        for (choices, 0..) |choice, i| std.mem.writeInt(u64, out[4 + bytes.len + 8 * i ..][0..8], choice, .little);
+        break :encoded out;
+    };
+    return &encoded;
+}
+
+fn encodeChoices(comptime choices: []const u64) []const u8 {
+    const encoded = comptime encoded: {
+        var out: [8 * choices.len]u8 = undefined;
+        for (choices, 0..) |choice, i| std.mem.writeInt(u64, out[8 * i ..][0..8], choice, .little);
+        break :encoded out;
+    };
+    return &encoded;
+}
+
+fn encodeSeeds(comptime streams: []const []const u8, comptime choices: []const u64) [streams.len][]const u8 {
+    comptime {
+        var seeds: [streams.len][]const u8 = undefined;
+        for (streams, &seeds) |stream, *seed| seed.* = encodeSeed(stream[0..@min(stream.len, 8192)], choices);
+        return seeds;
+    }
 }
 
 fn readerShape(smith: *Smith) [2]usize {
@@ -90,7 +120,9 @@ fn decoders(_: void, smith: *Smith) anyerror!void {
 }
 
 test "[fuzz] - [decompressors]: any bytes end within the limit or in a documented error" {
-    try std.testing.fuzz({}, decoders, .{ .corpus = STREAMS ++ ZSTD_FRAMES ++ &[_][]const u8{ fixtures.zlib_a, fixtures.raw_a, &bgzf.EOF_MARKER } });
+    const seeds = comptime encodeSeeds(STREAMS, &.{ 0, 3, 64 }) ++ encodeSeeds(ZSTD_FRAMES, &.{ 4, 3, 64 }) ++
+        encodeSeeds(&.{fixtures.zlib_a}, &.{ 1, 0, 1 }) ++ encodeSeeds(&.{fixtures.raw_a}, &.{ 2, 0, 1 }) ++ encodeSeeds(&.{&bgzf.EOF_MARKER}, &.{ 3, 1, 5 });
+    try std.testing.fuzz({}, decoders, .{ .corpus = &seeds });
 }
 
 fn slices(_: void, smith: *Smith) anyerror!void {
@@ -111,18 +143,8 @@ fn slices(_: void, smith: *Smith) anyerror!void {
 }
 
 test "[fuzz] - [slice decoders]: any bytes decode as the reader decodes them" {
-    try std.testing.fuzz({}, slices, .{ .corpus = &[_][]const u8{ fixtures.zlib_a, fixtures.raw_a } ++ ZSTD_FRAMES });
-}
-
-fn encodeSeed(comptime bytes: []const u8, comptime choices: []const u64) []const u8 {
-    const encoded = comptime encoded: {
-        var out: [4 + bytes.len + 8 * choices.len]u8 = undefined;
-        std.mem.writeInt(u32, out[0..4], @intCast(bytes.len), .little);
-        @memcpy(out[4..][0..bytes.len], bytes);
-        for (choices, 0..) |choice, i| std.mem.writeInt(u64, out[4 + bytes.len + 8 * i ..][0..8], choice, .little);
-        break :encoded out;
-    };
-    return &encoded;
+    const seeds = comptime encodeSeeds(&.{ fixtures.zlib_a, fixtures.raw_a }, &.{64}) ++ encodeSeeds(ZSTD_FRAMES, &.{20_000}) ++ encodeSeeds(ZSTD_FRAMES, &.{100});
+    try std.testing.fuzz({}, slices, .{ .corpus = &seeds });
 }
 
 fn zstdBlocks(_: void, smith: *Smith) anyerror!void {
@@ -208,7 +230,11 @@ fn blocks(_: void, smith: *Smith) anyerror!void {
 }
 
 test "[fuzz] - [bgzf blocks]: a block decodes as its gzip member, in both block calls, damaged or not" {
-    try std.testing.fuzz({}, blocks, .{ .corpus = &.{ "ACGT\n", "A" ** 300, "" } });
+    try std.testing.fuzz({}, blocks, .{ .corpus = &.{
+        encodeSeed("ACGT\n", &.{ 15, 0, 0 }),
+        encodeSeed("A" ** 300, &.{ 3, 1, 1, 20, 2 }),
+        encodeSeed("", &.{ 0, 2, 0 }),
+    } });
 }
 
 fn tables(_: void, smith: *Smith) anyerror!void {
@@ -247,7 +273,11 @@ fn tables(_: void, smith: *Smith) anyerror!void {
 }
 
 test "[fuzz] - [deflate tables]: zipir and std's flate decode to the same bytes where both succeed" {
-    try std.testing.fuzz({}, tables, .{ .corpus = &.{ "ACGT\nACGA\n", "abc" ** 40, "" } });
+    try std.testing.fuzz({}, tables, .{ .corpus = &.{
+        encodeSeed("ACGT\nACGA\n", &.{ 1, 1, 0, 0, 0 }),
+        encodeSeed("abc" ** 40, &.{ 0, 2, 1, 9, 5 }),
+        encodeSeed("", &.{ 1, 0 }),
+    } });
 }
 
 fn bgzfFiles(_: void, smith: *Smith) anyerror!void {
@@ -318,7 +348,12 @@ fn bgzfFiles(_: void, smith: *Smith) anyerror!void {
 }
 
 test "[fuzz] - [bgzf files]: blocks of any decoded size decode whole, or an oversized one is BlockTooLarge" {
-    try std.testing.fuzz({}, bgzfFiles, .{ .corpus = &.{ "", "\x03\x00\x00" } });
+    try std.testing.fuzz({}, bgzfFiles, .{ .corpus = &.{
+        encodeChoices(&.{ 3, 1, 2, 1, 3, 1, 4, 7, 4, 0, 1, 5 }),
+        encodeChoices(&.{ 2, 0, 70_000, 1, 1, 9, 2, 0, 3, 64 }),
+        encodeChoices(&.{ 1, 1, 8, 11, 2, 0, 0, 1 }),
+        encodeChoices(&.{ 2, 1, 2, 1, 0, 5, 2, 1, 40, 3, 2, 17 }),
+    } });
 }
 
 const Visitor = struct {
@@ -359,7 +394,11 @@ fn scanBlocks(bytes: []const u8) !void {
 }
 
 test "[fuzz] - [tar, gzi, bgzf scan]: any bytes end in entries or a documented error" {
-    try std.testing.fuzz({}, archives, .{ .corpus = &.{ fixtures.tar_ustar, fixtures.tar_pax, &bgzf.EOF_MARKER } });
+    try std.testing.fuzz({}, archives, .{ .corpus = &.{
+        encodeSeed(fixtures.tar_ustar[0..@min(fixtures.tar_ustar.len, 16_384)], &.{ 512, 0 }),
+        encodeSeed(fixtures.tar_pax[0..@min(fixtures.tar_pax.len, 16_384)], &.{ 100, 0 }),
+        encodeSeed(&bgzf.EOF_MARKER, &.{ 1, 28 }),
+    } });
 }
 
 fn roundTrips(_: void, smith: *Smith) anyerror!void {
@@ -413,7 +452,13 @@ fn roundTrips(_: void, smith: *Smith) anyerror!void {
 }
 
 test "[fuzz] - [compressors]: any plaintext, preset, and write size round-trips in every format" {
-    try std.testing.fuzz({}, roundTrips, .{ .corpus = &.{ "ACGT\n" ** 20, "", "\x00\xff" ** 100 } });
+    try std.testing.fuzz({}, roundTrips, .{ .corpus = &.{
+        encodeSeed("ACGT\n" ** 20, &.{ 1, 1, 0, 0, 7, 0 }),
+        encodeSeed("\x00\xff" ** 100, &.{ 0, 1, 64, 1 }),
+        encodeSeed("", &.{ 2, 1, 2 }),
+        encodeSeed("ACGT\n" ** 20, &.{ 1, 0, 2, 70_000, 3 }),
+        encodeSeed("ACGT\n" ** 20, &.{ 0, 1, 33, 4, 1 }),
+    } });
 }
 
 fn planted(bytes: []const u8) void {
