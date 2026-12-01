@@ -21,6 +21,8 @@ Writes one gzip member at the `even` preset unless options say otherwise.
 - `--fast`, `--even`, and `--dense` choose the preset. `--level 1`, `--level 5`, and `--level 9` are accepted as their older spellings.
 - `--binary` cuts BGZF blocks at full size; with any other format it is a usage error. Without it, BGZF blocks end at text lines, as `bgzip`'s do, unless the input contains a NUL byte.
 
+The presets mean the same in every format. `fast` puts speed first and compresses the least of the three. `even` is fast enough for everyday use and writes about what the middle levels of the format's other tools write. `dense` writes the smallest output zipir can, and speed comes second. [Benchmarking](Benchmarking) has the report that places each preset beside other tools' levels.
+
 The same input and preset give the same bytes on every CPU and build of one version; a later version may write different bytes that decode to the same input.
 
 ## decompress and test
