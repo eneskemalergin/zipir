@@ -3,7 +3,7 @@
 # tier      prime (daily work), extended (wider check), all (publication runs). Selections nest.
 # levels    compression levels on the tool's own scale: a range A-B or a space list (negative values
 #           allowed in a list); - is decode-only.
-# fast balanced dense
+# fast even dense
 #           the three lane levels (--levels lanes, the default); - for decode-only tools: the first
 #           level of the tool's scale, its middle, and its sweet spot, the last level that still buys
 #           1% of size per doubling of time on the corpus shapes. zipir's presets run as 1/5/9.
@@ -21,7 +21,7 @@
 #           gzip checks qualify.sh blocks on (yes); any other value records the result only.
 #           - for the other formats.
 # Every row is single-threaded. Versions live in tools/common.sh.
-tool	format	tier	levels	fast	balanced	dense	decode	crc	isize	concat
+tool	format	tier	levels	fast	even	dense	decode	crc	isize	concat
 zipir-gzip	gzip	prime	1 5 9	1	5	9	streaming	yes	yes	yes
 zipir-zlib	zlib	prime	1 5 9	1	5	9	streaming	-	-	-
 zlib-ng	gzip	prime	0-7	1	5	7	streaming	yes	yes	yes

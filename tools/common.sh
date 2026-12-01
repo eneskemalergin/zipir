@@ -151,7 +151,7 @@ host_state() {
 # ---- peer table ----
 
 PEER_TOOLS=()
-declare -A P_FORMAT=() P_TIER=() P_LEVELS=() P_FAST=() P_BALANCED=() P_DENSE=() P_DECODE=() P_CRC=() P_ISIZE=() P_CONCAT=()
+declare -A P_FORMAT=() P_TIER=() P_LEVELS=() P_FAST=() P_EVEN=() P_DENSE=() P_DECODE=() P_CRC=() P_ISIZE=() P_CONCAT=()
 
 expand_levels() {
     local part level list=()
@@ -168,8 +168,8 @@ expand_levels() {
 }
 
 load_peers() {
-    local tool format tier levels fast balanced dense decode crc isize concat extra lane
-    while IFS=$'\t' read -r tool format tier levels fast balanced dense decode crc isize concat extra; do
+    local tool format tier levels fast even dense decode crc isize concat extra lane
+    while IFS=$'\t' read -r tool format tier levels fast even dense decode crc isize concat extra; do
         [[ -z "${tool:-}" || "$tool" == \#* || "$tool" == tool ]] && continue
         [[ -n "${concat:-}" && -z "${extra:-}" ]] || die "peers.tsv: $tool needs 11 columns"
         [[ -z "${P_FORMAT[$tool]:-}" ]] || die "peers.tsv: duplicate row for $tool"
@@ -177,16 +177,16 @@ load_peers() {
         [[ "$tier" =~ ^(prime|extended|all)$ ]] || die "peers.tsv: $tool tier must be prime, extended, or all"
         [[ "$decode" =~ ^(streaming|full-buffer)$ ]] || die "peers.tsv: $tool decode must be streaming or full-buffer"
         if [[ "$levels" == - ]]; then
-            [[ "$fast$balanced$dense" == --- ]] || die "peers.tsv: decode-only $tool needs - lanes"
+            [[ "$fast$even$dense" == --- ]] || die "peers.tsv: decode-only $tool needs - lanes"
         else
             levels="$(expand_levels "$levels")" || die "peers.tsv: bad levels for $tool"
-            for lane in "$fast" "$balanced" "$dense"; do
+            for lane in "$fast" "$even" "$dense"; do
                 [[ " $levels " == *" $lane "* ]] || die "peers.tsv: $tool lane level $lane is not in its levels"
             done
         fi
         PEER_TOOLS+=("$tool")
         P_FORMAT[$tool]="$format" P_TIER[$tool]="$tier" P_LEVELS[$tool]="$levels" P_DECODE[$tool]="$decode"
-        P_FAST[$tool]="$fast" P_BALANCED[$tool]="$balanced" P_DENSE[$tool]="$dense"
+        P_FAST[$tool]="$fast" P_EVEN[$tool]="$even" P_DENSE[$tool]="$dense"
         if [[ "$format" == gzip ]]; then
             [[ "$crc $isize $concat" =~ ^(yes|no|hint)\ (yes|no|hint)\ (yes|no|hint)$ ]] ||
                 die "peers.tsv: $tool crc, isize, and concat must be yes, no, or hint"
@@ -225,14 +225,14 @@ selected_tools() {
     done
 }
 
-# Compression levels of TOOL for LEVEL_SET, lanes in fast, balanced, dense order; empty if decode-only.
+# Compression levels of TOOL for LEVEL_SET, lanes in fast, even, dense order; empty if decode-only.
 tool_levels() {
     local tool="$1"
     [[ "${P_LEVELS[$tool]}" != - ]] || return 0
     if [[ "$LEVEL_SET" == all ]]; then
         printf '%s\n' "${P_LEVELS[$tool]}"
     else
-        printf '%s\n' "${P_FAST[$tool]} ${P_BALANCED[$tool]} ${P_DENSE[$tool]}" | tr ' ' '\n' | awk '!seen[$0]++' | paste -sd' '
+        printf '%s\n' "${P_FAST[$tool]} ${P_EVEN[$tool]} ${P_DENSE[$tool]}" | tr ' ' '\n' | awk '!seen[$0]++' | paste -sd' '
     fi
 }
 
@@ -242,8 +242,8 @@ lane_of() {
         printf -- '-\n'
     elif [[ "$level" == "${P_FAST[$tool]}" ]]; then
         printf 'fast\n'
-    elif [[ "$level" == "${P_BALANCED[$tool]}" ]]; then
-        printf 'balanced\n'
+    elif [[ "$level" == "${P_EVEN[$tool]}" ]]; then
+        printf 'even\n'
     elif [[ "$level" == "${P_DENSE[$tool]}" ]]; then
         printf 'dense\n'
     else

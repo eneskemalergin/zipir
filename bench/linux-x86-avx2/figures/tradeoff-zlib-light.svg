@@ -1,8 +1,8 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1056 512" width="1056" height="512" role="img" font-family="system-ui, -apple-system, &quot;Segoe UI&quot;, Helvetica, Arial, sans-serif">
-<title>zlib compression: speed against ratio</title><desc>Each tool at its fast, balanced, and dense levels; up and to the right is better.</desc>
+<title>zlib compression: speed against ratio</title><desc>Each tool at its fast, even, and dense levels; up and to the right is better.</desc>
 <rect width="1056" height="512" rx="12" fill="#fcfcfb"/>
 <text x="28.0" y="38.0" font-size="20" fill="#0b0b0b" text-anchor="start" font-weight="650" >zlib compression: speed against compression ratio</text>
-<text x="28.0" y="62.0" font-size="13" fill="#52514e" text-anchor="start" font-weight="400" >Each line is one tool at its fast, balanced, and dense levels (numbers are levels on the tool's own scale). Up and to the right is better.</text>
+<text x="28.0" y="62.0" font-size="13" fill="#52514e" text-anchor="start" font-weight="400" >Each line is one tool at its fast, even, and dense levels (numbers are levels on the tool's own scale). Up and to the right is better.</text>
 <circle cx="34.0" cy="84.0" r="5.5" fill="#e08e0b" stroke="#fcfcfb" stroke-width="2"></circle>
 <text x="46.0" y="88.0" font-size="12" fill="#52514e" text-anchor="start" font-weight="400" >zipir</text>
 <rect x="92.6" y="79.0" width="9.9" height="9.9" rx="1.5" fill="#2a78d6" stroke="#fcfcfb" stroke-width="2"></rect>

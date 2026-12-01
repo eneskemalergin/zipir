@@ -14,7 +14,7 @@ This report shows where zipir stands against the fastest single-threaded tools o
   </picture>
 </p>
 
-Each row compares zipir with every peer on the same path and names the fastest one; its marker sits left of 1.0 when the peer is faster. For compression, the fastest peer is often fast because it writes larger output, so a hollow marker shows the fastest peer whose output is no larger than zipir's (within 1%). "Level 1" compares each tool's fast level, "5" balanced, and "9" dense, on each tool's own scale ([Levels](#levels)).
+Each row compares zipir with every peer on the same path and names the fastest one; its marker sits left of 1.0 when the peer is faster. For compression, the fastest peer is often fast because it writes larger output, so a hollow marker shows the fastest peer whose output is no larger than zipir's (within 1%). "Level 1" compares each tool's fast level, "5" even, and "9" dense, on each tool's own scale ([Levels](#levels)).
 
 | Path | Level | Fastest peer | Peer time / zipir (range) | Its output | Fastest peer no larger than zipir | zipir MB/s |
 | --- | ---: | --- | ---: | ---: | --- | ---: |
@@ -39,13 +39,13 @@ Each row compares zipir with every peer on the same path and names the fastest o
 
 - Decompression: zipir is the fastest tool on gzip, zlib, raw DEFLATE and BGZF.
 - Compression level 1 (fast): no peer reaches zipir's output size on gzip, zlib and raw DEFLATE; no peer with output no larger than zipir's is faster on BGZF; the fastest peer at any size is ISA-L igzip 0, 1.2x faster with 20% larger output.
-- Compression level 5 (balanced): no peer reaches zipir's output size on gzip, zlib and raw DEFLATE; no peer with output no larger than zipir's is faster on BGZF; the fastest peer at any size is ISA-L igzip 1, 2.9x faster with 15% larger output.
+- Compression level 5 (even): no peer reaches zipir's output size on gzip, zlib and raw DEFLATE; no peer with output no larger than zipir's is faster on BGZF; the fastest peer at any size is ISA-L igzip 1, 2.9x faster with 15% larger output.
 - Compression level 9 (dense): no peer reaches zipir's output size on gzip, zlib and raw DEFLATE; no peer with output no larger than zipir's is faster on BGZF; the fastest peer at any size is ISA-L igzip 2, 4.7x faster with 15% larger output.
 - Memory: zipir peaks at 0.54 to 0.76 MiB on every path; the C tools peak at 1.6 to 5.1 MiB; zflate, which holds the whole input, peaks at 2.4 to 89.1 MiB (whole process, see [Memory](#memory)).
 
 ## Compression: speed against ratio
 
-A single level says little about a compressor: a faster tool can simply be writing more bytes. These figures place every tool's fast, balanced, and dense levels on speed and compression ratio together. zlib and raw DEFLATE use the same engine as gzip in every tool here, so their curves follow gzip's; their figures and tables are in the folded sections below. zlib and raw DEFLATE have no ISA-L or Zig std compressor in this run.
+A single level says little about a compressor: a faster tool can simply be writing more bytes. These figures place every tool's fast, even, and dense levels on speed and compression ratio together. zlib and raw DEFLATE use the same engine as gzip in every tool here, so their curves follow gzip's; their figures and tables are in the folded sections below. zlib and raw DEFLATE have no ISA-L or Zig std compressor in this run.
 
 <p align="center">
   <picture>
@@ -268,7 +268,7 @@ CPU cycles and instructions per plaintext byte for zipir on the medium files, fr
 
 ### Levels
 
-| Tool | fast | balanced | dense | Scale |
+| Tool | fast | even | dense | Scale |
 | --- | --- | --- | --- | --- |
 | zipir | 1 | 5 | 9 | 1, 5, 9 (the only levels) |
 | zlib-ng | 1 | 5 | 9 | 0 to 9 |

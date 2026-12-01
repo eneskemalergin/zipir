@@ -24,8 +24,8 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 
 FORMATS = ('gzip', 'zlib', 'deflate', 'bgzf')
 FORMAT_NAME = {'gzip': 'gzip', 'zlib': 'zlib', 'deflate': 'raw DEFLATE', 'bgzf': 'BGZF'}
-LANES = ('fast', 'balanced', 'dense')
-LANE_LEVEL = {'fast': 1, 'balanced': 5, 'dense': 9}
+LANES = ('fast', 'even', 'dense')
+LANE_LEVEL = {'fast': 1, 'even': 5, 'dense': 9}
 CLASSES = ('small', 'medium')  # sanity files mostly measure process start-up
 CATEGORY_NAME = {'sequencing': 'Sequencing', 'ms': 'Mass spectrometry', 'generalized': 'General'}
 SIZE_TIE = 0.01  # "no larger than zipir's output": within +1%
@@ -115,6 +115,8 @@ def load(run):
             r[k] = float(r[k]) if r[k] else None
         for k in ('ratio', 'size_vs_zipir'):
             r[k] = float(r[k]) if r[k] else None
+        if r['lane'] == 'balanced':  # older run files call this lane balanced
+            r['lane'] = 'even'
         r['family'] = FAMILY[r['tool']]
         r['spread_pct'] = 100 * (r['wall_q3_ns'] / r['wall_q1_ns'] - 1)
         c = counters.get((r['format'], r['op'], r['category'], r['class'], r['tool'], r['level']))
@@ -352,7 +354,7 @@ def figure_summary(summary, meta, theme, path):
     svg.legend(left, ly, [f for f in FAMILY_ORDER if f in shown], [zipir_key, hollow_key])
     rss = max(s['zipir_rss_mib'] for s in summary)
     svg.text(left, ly + 24, f'zipir peaks at {rss:.1f} MiB of memory on every path. "No larger": output within 1% of zipir\'s. '
-             'Levels are each tool\'s fast, balanced, and dense settings on its own scale; the full report has every value.', 12, 'muted')
+             'Levels are each tool\'s fast, even, and dense settings on its own scale; the full report has every value.', 12, 'muted')
     svg.save(path)
 
 
@@ -383,9 +385,9 @@ def figure_tradeoff(rows, fmt, theme, path):
     w = left + len(inputs) * pw + (len(inputs) - 1) * gap + 30
     h = top + ph + 96
     svg = Svg(w, h, theme, f'{FORMAT_NAME[fmt]} compression: speed against ratio',
-              'Each tool at its fast, balanced, and dense levels; up and to the right is better.')
+              'Each tool at its fast, even, and dense levels; up and to the right is better.')
     svg.text(28, 38, f'{FORMAT_NAME[fmt]} compression: speed against compression ratio', 20, weight=650)
-    svg.text(28, 62, 'Each line is one tool at its fast, balanced, and dense levels (numbers are levels on the tool\'s own '
+    svg.text(28, 62, 'Each line is one tool at its fast, even, and dense levels (numbers are levels on the tool\'s own '
              'scale). Up and to the right is better.', 13, 'ink2')
     svg.legend(28, 88, families)
     for i, (cat, cls) in enumerate(inputs):
@@ -848,7 +850,7 @@ def write_readme(target, rows, summary, meta, out):
     L.append('Each row compares zipir with every peer on the same path and names the fastest one; its marker sits left '
              'of 1.0 when the peer is faster. For compression, the fastest peer is often fast because it writes larger '
              'output, so a hollow marker shows the fastest peer whose output is no larger than zipir\'s (within 1%). '
-             '"Level 1" compares each tool\'s fast level, "5" balanced, and "9" dense, on each tool\'s own scale '
+             '"Level 1" compares each tool\'s fast level, "5" even, and "9" dense, on each tool\'s own scale '
              '([Levels](#levels)).')
     L.append('')
     tab = []
@@ -877,7 +879,7 @@ def write_readme(target, rows, summary, meta, out):
     L.append('## Compression: speed against ratio')
     L.append('')
     L.append('A single level says little about a compressor: a faster tool can simply be writing more bytes. These '
-             'figures place every tool\'s fast, balanced, and dense levels on speed and compression ratio together. '
+             'figures place every tool\'s fast, even, and dense levels on speed and compression ratio together. '
              'zlib and raw DEFLATE use the same engine as gzip in every tool here, so their curves follow gzip\'s; their '
              'figures and tables are in the folded sections below. zlib and raw DEFLATE have no ISA-L or Zig std '
              'compressor in this run.')
@@ -955,7 +957,7 @@ def write_readme(target, rows, summary, meta, out):
     L.append('')
     L.append('### Levels')
     L.append('')
-    L.append(md_table(['Tool', 'fast', 'balanced', 'dense', 'Scale'], [
+    L.append(md_table(['Tool', 'fast', 'even', 'dense', 'Scale'], [
         ['zipir', '1', '5', '9', '1, 5, 9 (the only levels)'],
         ['zlib-ng', '1', '5', '9', '0 to 9'],
         ['ISA-L igzip', '0', '1', '2', '0 to 3; level 3 was not on its own speed-size frontier'],

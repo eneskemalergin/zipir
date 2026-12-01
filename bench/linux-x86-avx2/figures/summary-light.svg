@@ -121,5 +121,5 @@
 <text x="508.7" y="694.0" font-size="12" fill="#52514e" text-anchor="start" font-weight="400" >zipir = 1.0</text>
 <path d="M600.6,683.5 L607.1,690.0 L600.6,696.5 L594.1,690.0 Z" fill="#fcfcfb" stroke="#898781" stroke-width="2.2" stroke-linejoin="round"></path>
 <text x="612.6" y="694.0" font-size="12" fill="#52514e" text-anchor="start" font-weight="400" >hollow: fastest peer with output no larger</text>
-<text x="28.0" y="718.0" font-size="12" fill="#898781" text-anchor="start" font-weight="400" >zipir peaks at 0.8 MiB of memory on every path. "No larger": output within 1% of zipir's. Levels are each tool's fast, balanced, and dense settings on its own scale; the full report has every value.</text>
+<text x="28.0" y="718.0" font-size="12" fill="#898781" text-anchor="start" font-weight="400" >zipir peaks at 0.8 MiB of memory on every path. "No larger": output within 1% of zipir's. Levels are each tool's fast, even, and dense settings on its own scale; the full report has every value.</text>
 </svg>

@@ -21,7 +21,7 @@ usage() {
         'Without TOOL, times the selected peer set; named tools run whatever their tier. The zipir' \
         'tool of each format is always in the batch: it is the anchor every row is compared with.' \
         '--peers prime|extended|all   peer tiers from tools/peers.tsv (default prime)' \
-        '--levels lanes|all           fast/balanced/dense lanes or every level (default lanes)' \
+        '--levels lanes|all           fast/even/dense lanes or every level (default lanes)' \
         '--category sequencing|ms|generalized, --class CLASS[,CLASS...] or all (sanity small medium large)' \
         '--full                       every class (default classes are sanity and small)' \
         '--op compress|decompress     time only that operation (default both)' \

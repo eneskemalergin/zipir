@@ -37,7 +37,7 @@ The default everywhere is the _prime_ peers at their three _lane_ levels on the 
 
 Versions are pinned in `common.sh`. Levels are on each tool's own scale.
 
-| Peer                 | Version       | Format  | Tier     | Levels  | Lanes (fast, balanced, dense) | Decode      | Origin                                        |
+| Peer                 | Version       | Format  | Tier     | Levels  | Lanes (fast, even, dense)     | Decode      | Origin                                        |
 | -------------------- | ------------- | ------- | -------- | ------- | ----------------------------- | ----------- | --------------------------------------------- |
 | `zipir-gzip`         | this checkout | gzip    | prime    | 1, 5, 9 | 1, 5, 9                       | streaming   | this repository, Zig adapter                  |
 | `zlib-ng`            | 2.3.3         | gzip    | prime    | 0-7     | 1, 5, 7                       | streaming   | static `minigzip`, native instructions        |
@@ -94,12 +94,12 @@ The zstd peers are the libzstd 1.5.7 command line (`zstd-cli`) and its C API (`l
 
 `--levels` picks compression levels:
 
-- `lanes` (default): each compressor's fast, balanced, and dense level from `peers.tsv`.
+- `lanes` (default): each compressor's fast, even, and dense level from `peers.tsv`.
 - `all`: every level in `peers.tsv`.
 
 Decode rows always run. A tool named on the command line runs whatever its tier. `--list` prints the planned matrix and the corpus size without running anything.
 
-Lanes come from peer-only measurements, never from a zipir result. zipir's presets `fast`, `even`, and `dense` run in the lanes `fast`, `balanced`, and `dense` (as levels 1, 5, and 9). A peer's three lanes are the first level of its own scale, its middle, and its sweet spot: the last level that still buys 1% of size per doubling of time, measured by compressing every corpus shape once at every level. That gives zlib-ng 1, 5, 7; libdeflate and zflate 1, 6, 10; `bgzip -l` 1, 5, 8 with libdeflate and 1, 5, 7 with zlib-ng; the zstd tools 1, 6, 11; klauspost 1, 6, 10. igzip keeps 0, 1, and 2, its measured frontier (its level 3 helps some shapes and hurts others), and zrip's lanes are provisional.
+Lanes come from peer-only measurements, never from a zipir result. The lanes are named after zipir's presets, `fast`, `even`, and `dense`, which run in them as levels 1, 5, and 9. A peer's three lanes are the first level of its own scale, its middle, and its sweet spot: the last level that still buys 1% of size per doubling of time, measured by compressing every corpus shape once at every level. That gives zlib-ng 1, 5, 7; libdeflate and zflate 1, 6, 10; `bgzip -l` 1, 5, 8 with libdeflate and 1, 5, 7 with zlib-ng; the zstd tools 1, 6, 11; klauspost 1, 6, 10. igzip keeps 0, 1, and 2, its measured frontier (its level 3 helps some shapes and hurts others), and zrip's lanes are provisional.
 
 Levels above a sweet spot are not run, and reports say so. On the corpus shapes they buy under 1% of size for about twice the time: zlib-ng 8 and 9 (9 writes more than 8), libdeflate and zflate 11 and 12, `bgzip -l 9` (and 8 with zlib-ng), and zstd 12. zstd's levels 13 to 19 are left out for a second reason: they parse optimally with larger windows, a kind of encoder zipir does not have, so their numbers do not translate to its presets. klauspost's level 9 is left out because it writes the same bytes as its 6. The tools not yet measured this way (GNU gzip, pigz, the host zlib, flate2, Zig's standard library) keep the zlib scale's 1, 5, and 9.
 

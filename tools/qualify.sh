@@ -13,7 +13,7 @@ usage() {
         '' \
         'Without TOOL, qualifies every tool in the selected peer set; a named tool runs whatever its tier.' \
         '--peers prime|extended|all   peer tiers from tools/peers.tsv (default prime)' \
-        '--levels lanes|all           fast/balanced/dense lanes or every level (default lanes)' \
+        '--levels lanes|all           fast/even/dense lanes or every level (default lanes)' \
         '--category sequencing|ms|generalized, --class CLASS[,CLASS...] or all (sanity small medium large)' \
         '--full                       every class (default classes are sanity and small)' \
         '--list                       print the planned matrix and corpus size; run nothing' \
