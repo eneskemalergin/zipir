@@ -388,6 +388,7 @@ comptime {
     std.debug.assert(COMPRESS_WINDOW_LOG_MAX <= match.POSITION_BITS);
 }
 const SEQ_MAX = BLOCK_MAX / 4;
+const PART_BYTES = [3]u32{ 0, 512, 256 };
 const CARRY_MAX = 32768;
 
 fn windowLog(preset: Preset) u5 {
@@ -521,6 +522,7 @@ pub const Compressor = struct {
     carried: u32,
     carrying: bool,
     tables: [TABLES_SIZE]u8 align(TABLES_ALIGN),
+    split: zenc.Split,
     seqs: [SEQ_MAX]zenc.Sequence,
     codes: [SEQ_MAX]zenc.Code,
     lits: [BLOCK_MAX + 32]u8,
@@ -676,7 +678,7 @@ pub const Compressor = struct {
         @memcpy(self.lits[store.lit_len..][0..tail.len], tail);
         store.lit_len += tail.len;
         const block: zenc.Sequences = .{ .items = self.seqs[0..store.n], .codes = &self.codes, .long = store.long, .long_at = store.long_at };
-        const size = zenc.encodeBlock(&self.entropy, next, self.lits[0..store.lit_len], block, &self.block) orelse return null;
+        const size = zenc.encodeBlock(&self.entropy, next, self.lits[0..store.lit_len], block, null, &self.block) orelse return null;
         return if (size < n) size else null;
     }
 
@@ -710,13 +712,8 @@ pub const Compressor = struct {
 
     fn compressPending(self: *Compressor, last: bool) format.CompressError!void {
         const w = &self.writer;
-        var n: u32 = @intCast(w.end);
+        const n: u32 = @intCast(w.end);
         if (n == 0 and !last) return;
-        var split = false;
-        if (self.preset == .dense and !last and n >= BLOCK_MAX / 2 and self.header_written and self.written + 3 <= self.total) {
-            n = @intCast(zenc.splitBlock(w.buffer[0..n], 3));
-            split = n < w.end;
-        }
         const first = !self.header_written;
         const single = first and last;
         const small = single and smallMin(self.preset, n) != 0;
@@ -735,6 +732,7 @@ pub const Compressor = struct {
         var head: [3]u8 = undefined;
         var body: []const u8 = input;
         var kind: u2 = 0;
+        var written = false;
         if (n > 0 and sameBytes(input)) {
             kind = 1;
             body = input[0..1];
@@ -760,7 +758,11 @@ pub const Compressor = struct {
                 store.lit_len += tail.len;
                 var trial: zenc.Entropy = undefined;
                 const block: zenc.Sequences = .{ .items = self.seqs[0..store.n], .codes = &self.codes, .long = store.long, .long_at = store.long_at };
-                if (zenc.encodeBlock(&self.entropy, &trial, self.lits[0..store.lit_len], block, &self.block)) |size| {
+                const parts = if (self.preset == .fast or single) 0 else zenc.planSplit(&self.split, self.lits[0..store.lit_len], block, n, PART_BYTES[presetIndex(self.preset)]);
+                if (parts > 1) {
+                    try self.writeParts(input, &store, parts, last);
+                    written = true;
+                } else if (zenc.encodeBlock(&self.entropy, &trial, self.lits[0..store.lit_len], block, if (parts == 1) &self.split.sums[self.split.parts[0].row] else null, &self.block)) |size| {
                     if (size < n) {
                         if (!last) self.entropy = trial;
                         self.rep = store.rep;
@@ -770,20 +772,65 @@ pub const Compressor = struct {
                 }
             }
         }
-        const size: u32 = if (kind == 1) n else @intCast(body.len);
-        std.mem.writeInt(u24, &head, @intCast(@as(u32, @intFromBool(last)) | (@as(u32, kind) << 1) | (size << 3)), .little);
-        try self.output.writeAll(&head);
-        try self.output.writeAll(body);
-        self.written += 3 + body.len;
-        const kept = w.end - n;
-        const kept_at = w.buffer.ptr + n;
+        if (!written) {
+            const size: u32 = if (kind == 1) n else @intCast(body.len);
+            std.mem.writeInt(u24, &head, @intCast(@as(u32, @intFromBool(last)) | (@as(u32, kind) << 1) | (size << 3)), .little);
+            try self.output.writeAll(&head);
+            try self.output.writeAll(body);
+            self.written += 3 + body.len;
+        }
         self.block_start = start + n;
         self.nextRoom();
-        if (kept > 0) {
-            @memmove(self.writer.buffer[0..kept], kept_at[0..kept]);
-            self.writer.end = kept;
-            if (split) try self.compressPending(false);
+    }
+
+    fn writeParts(self: *Compressor, input: []const u8, store: *const match.Store, count: usize, last: bool) format.CompressError!void {
+        const split = &self.split;
+        var before: zenc.Part = .{ .seqs = 0, .lits = 0, .bytes = 0, .row = 0 };
+        var seen = self.rep;
+        var made = self.rep;
+        var apart = false;
+        for (split.parts[0..count], 0..) |part, k| {
+            const seqs = self.seqs[before.seqs..part.seqs];
+            var long: zenc.Long = .none;
+            var long_at: usize = 0;
+            if (store.long != .none and store.long_at >= before.seqs and store.long_at < part.seqs) {
+                long = store.long;
+                long_at = store.long_at - before.seqs;
+            }
+            const seen_before = seen;
+            if (apart) zenc.restateOffsets(&seen, &made, seqs, long, long_at);
+            var counted: zenc.Counts = undefined;
+            if (!apart) split.counts(before.row, part.row, &counted);
+            const block: zenc.Sequences = .{ .items = seqs, .codes = self.codes[before.seqs..part.seqs], .long = long, .long_at = long_at };
+            var trial: zenc.Entropy = undefined;
+            var kind: u2 = 0;
+            var body: []const u8 = input[before.bytes..part.bytes];
+            if (zenc.encodeBlock(&self.entropy, &trial, self.lits[before.lits..part.lits], block, if (apart) null else &counted, &self.block)) |size| {
+                if (size < body.len) {
+                    kind = 2;
+                    body = self.block[0..size];
+                    self.entropy = trial;
+                }
+            }
+            if (kind == 0) {
+                if (apart) {
+                    seen = seen_before;
+                } else {
+                    zenc.replayOffsets(&seen, self.seqs[0..before.seqs], store.long, store.long_at);
+                    made = seen;
+                    zenc.replayOffsets(&made, seqs, long, long_at);
+                    apart = true;
+                }
+            }
+            var head: [3]u8 = undefined;
+            const ends = last and k + 1 == count;
+            std.mem.writeInt(u24, &head, @intCast(@as(u32, @intFromBool(ends)) | (@as(u32, kind) << 1) | (@as(u32, @intCast(body.len)) << 3)), .little);
+            try self.output.writeAll(&head);
+            try self.output.writeAll(body);
+            self.written += 3 + body.len;
+            before = part;
         }
+        self.rep = if (apart) seen else store.rep;
     }
 
     fn nextRoom(self: *Compressor) void {
@@ -864,11 +911,13 @@ pub const Compressor = struct {
 comptime {
     std.debug.assert(@sizeOf(SliceDecoder) == 26624);
     std.debug.assert(@sizeOf(Decompressor) == 8808832);
-    std.debug.assert(@sizeOf(Compressor) == 4987584);
+    std.debug.assert(@sizeOf(Compressor) == 5013952);
 }
 
 test {
     _ = @import("../engine/zstd/entropy.zig");
+    _ = zenc;
+    _ = match;
 }
 
 test "[regression] - [zstd reader]: a match past the window after a ring wrap is BadOffset" {
@@ -889,7 +938,7 @@ test "[regression] - [zstd reader]: a match past the window after a ring wrap is
     const seqs = [_]zenc.Sequence{.{ .off_base = 2048 + 3, .lit_len = 0, .ml_base = 8 - zenc.MIN_MATCH }};
     var codes: [1]zenc.Code = undefined;
     var body: [64]u8 = undefined;
-    const len = zenc.encodeBlock(&state, &next, "", .{ .items = &seqs, .codes = &codes }, &body).?;
+    const len = zenc.encodeBlock(&state, &next, "", .{ .items = &seqs, .codes = &codes }, null, &body).?;
     try w.writeAll(&.{ @truncate(1 | (2 << 1) | (len << 3)), @truncate(len >> 5), 0 });
     try w.writeAll(body[0..len]);
     const decoder = try allocator.create(Decompressor);

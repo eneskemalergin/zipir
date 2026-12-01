@@ -59,7 +59,7 @@ Every decoder can fail with `Truncated`, `BadHuffman`, `BadSymbol`, `BadDistance
 - `Decompressor` reads every frame of the input in turn and skips skippable frames. Its window cap is 8 MiB: a frame that declares a larger window is `WindowTooLarge`. The workspace holds the cap plus three blocks, and a frame touches only its own window plus at most two blocks of it, so the cap costs address space, not memory, until a frame needs it. `SliceDecoder` takes any window.
 - `DecompressError` adds `InputBufferTooSmall` (`trailing_data = .leave` with an input reader whose buffer is under 4 bytes) and `PeekTooLarge` (a peek over 128 KiB).
 - `SliceDecoder.decode(self, input, output) SliceError!usize` decodes every frame in `input` into `output`, which is also the history, so it takes frames of any window. Its workspace is tables only (26,624 bytes) and may be reused after any result; `SliceError` is `DecompressError` without `ReadFailed`, `InputBufferTooSmall`, and `PeekTooLarge`.
-- `Compressor` writes one frame. `writer.flush()` ends the current block and flushes the output; `finish` writes the last block and the content checksum. Apart from where `flush` falls, the frame depends only on the bytes and the preset, not on the write sizes, and a contiguous request of up to 32 KiB (`writableSlice`, `writeInt`, `print`) always fits. Input that ends within one block is written as a single-segment frame with its content size. The presets use windows of 512 KiB (`fast`) and 2 MiB (`even` and `dense`).
+- `Compressor` writes one frame. `writer.flush()` ends the current block and flushes the output; `finish` writes the last block and the content checksum. Apart from where `flush` falls, the frame depends only on the bytes and the preset, not on the write sizes, and a contiguous request of up to 32 KiB (`writableSlice`, `writeInt`, `print`) always fits. Input that ends within one block is written as a single-segment frame with its content size. The presets use windows of 512 KiB (`fast`) and 2 MiB (`even` and `dense`). `even` and `dense` write a block as several where its content changes, so a frame can hold more blocks than its size divided by 128 KiB.
 - Errors: `Truncated`, `BadHeader`, `WindowTooLarge`, `DictionaryUnsupported` (a nonzero dictionary ID), `BadBlock`, `BadLiterals`, `BadHuffman`, `BadSequences`, `BadOffset`, `ContentSizeMismatch`, `ChecksumMismatch`, `TrailingData`, `OutputLimitExceeded`. A block's damage is reported before an output limit it also passes.
 
 ## Workspace sizes
@@ -79,7 +79,7 @@ Every workspace has a fixed size, checked at compile time, on the supported 64-b
 | `bgzf.Compressor`                           |    657,552 |
 | `zstd.Decompressor`                         |  8,808,832 |
 | `zstd.SliceDecoder`                         |     26,624 |
-| `zstd.Compressor`                           |  4,987,584 |
+| `zstd.Compressor`                           |  5,013,952 |
 
 - The zlib and deflate `SliceDecoder.decode` also use about 16.3 KiB of stack for outputs under 16 KiB.
 - A zstd workspace is touched only as far as a frame or preset needs: a frame's window plus at most two blocks for `zstd.Decompressor`, and one preset's window, block, and tables for `zstd.Compressor`.

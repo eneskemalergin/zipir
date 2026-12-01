@@ -1,8 +1,13 @@
 //! zstd block encoding (RFC 8878, sections 3.1.1.3 to 4.2), following libzstd 1.5.7 (BSD; notice in `NOTICE`):
 //! Huffman literal codes limited to 11 bits, FSE normalization, table descriptions and tables, and the sequences
-//! bitstream. `Block.encode` writes one compressed block body for literals and sequences gathered by a match finder,
+//! bitstream. `encodeBlock` writes one compressed block body for literals and sequences gathered by a match finder,
 //! choosing each table mode by estimated size, or reports that a raw block is smaller. Every table description
-//! written here is one the decoder accepts; the tests check that through `decode.zig`.
+//! written here is one the decoder accepts; the tests check that through `decode.zig`. `planSplit` counts a block's
+//! literals and sequence codes over up to 16 segments and cuts it into parts wherever coding both sides apart is
+//! estimated smaller than coding them together: the entropy of the four streams in 1/1024 bit, plus each part's
+//! tables and `part_bytes`, the caller's price for one more block, whose tables the decoder has to build. Its counts
+//! serve `encodeBlock`, so a block is counted once. A part written raw leaves the decoder's repeat offsets behind
+//! the parse's; `restateOffsets` rewrites the repeat codes of the parts after it.
 
 const std = @import("std");
 const entropy = @import("entropy.zig");
@@ -792,13 +797,13 @@ pub fn minGain(size: usize) usize {
     return (size >> 6) + 2;
 }
 
-pub fn encodeBlock(state: *const Entropy, next: *Entropy, lits: []const u8, block: Sequences, out: []u8) ?usize {
+pub fn encodeBlock(state: *const Entropy, next: *Entropy, lits: []const u8, block: Sequences, counted: ?*const Counts, out: []u8) ?usize {
     const seqs = block.items;
     next.huf = state.huf;
     next.huf_valid = state.huf_valid;
     next.started = state.started;
     const suspect = seqs.len == 0 or lits.len / seqs.len >= 20;
-    var at = encodeLiterals(next, lits, suspect, out) orelse return null;
+    var at = encodeLiterals(next, lits, suspect, if (counted) |c| c[0..256] else null, out) orelse return null;
     if (out.len - at < 4) return null;
     const n = seqs.len;
     if (n < 128) {
@@ -820,55 +825,70 @@ pub fn encodeBlock(state: *const Entropy, next: *Entropy, lits: []const u8, bloc
         return at;
     }
     const codes = block.codes[0..n];
-    var ll_lanes: [4][entropy.LL_MAX + 1]u32 = undefined;
-    var ml_lanes: [4][entropy.ML_MAX + 1]u32 = undefined;
-    var of_lanes: [4][entropy.OF_MAX + 1]u32 = undefined;
-    copy.zero(std.mem.asBytes(&ll_lanes));
-    copy.zero(std.mem.asBytes(&ml_lanes));
-    copy.zero(std.mem.asBytes(&of_lanes));
-    for (seqs, codes, 0..) |q, *c, i| {
-        const code: Code = .{ .ll = llCode(q.lit_len), .ml = mlCode(q.ml_base), .of = ofCode(q.off_base) };
-        c.* = code;
-        ll_lanes[i & 3][code.ll] += 1;
-        ml_lanes[i & 3][code.ml] += 1;
-        of_lanes[i & 3][code.of] += 1;
-    }
-    switch (block.long) {
-        .none => {},
-        .lit => {
-            const at_long = block.long_at;
-            const old = codes[at_long].ll;
-            const new = llCode(@as(u32, seqs[at_long].lit_len) + 65536);
-            ll_lanes[at_long & 3][old] -= 1;
-            ll_lanes[at_long & 3][new] += 1;
-            codes[at_long].ll = new;
-        },
-        .match => {
-            const at_long = block.long_at;
-            const old = codes[at_long].ml;
-            const new = mlCode(@as(u32, seqs[at_long].ml_base) + 65536);
-            ml_lanes[at_long & 3][old] -= 1;
-            ml_lanes[at_long & 3][new] += 1;
-            codes[at_long].ml = new;
-        },
-    }
     var ll_count: [entropy.LL_MAX + 1]u32 = undefined;
     var ml_count: [entropy.ML_MAX + 1]u32 = undefined;
     var of_count: [entropy.OF_MAX + 1]u32 = undefined;
     var ll_max: u8 = 0;
     var ml_max: u8 = 0;
     var of_max: u8 = 0;
-    for (&ll_count, 0..) |*v, s| {
-        v.* = ll_lanes[0][s] + ll_lanes[1][s] + ll_lanes[2][s] + ll_lanes[3][s];
-        if (v.* != 0) ll_max = @intCast(s);
-    }
-    for (&ml_count, 0..) |*v, s| {
-        v.* = ml_lanes[0][s] + ml_lanes[1][s] + ml_lanes[2][s] + ml_lanes[3][s];
-        if (v.* != 0) ml_max = @intCast(s);
-    }
-    for (&of_count, 0..) |*v, s| {
-        v.* = of_lanes[0][s] + of_lanes[1][s] + of_lanes[2][s] + of_lanes[3][s];
-        if (v.* != 0) of_max = @intCast(s);
+    if (counted) |c| {
+        ll_count = c[LL_AT..][0 .. entropy.LL_MAX + 1].*;
+        ml_count = c[ML_AT..][0 .. entropy.ML_MAX + 1].*;
+        of_count = c[OF_AT..][0 .. entropy.OF_MAX + 1].*;
+        for (ll_count, 0..) |v, symbol| if (v != 0) {
+            ll_max = @intCast(symbol);
+        };
+        for (ml_count, 0..) |v, symbol| if (v != 0) {
+            ml_max = @intCast(symbol);
+        };
+        for (of_count, 0..) |v, symbol| if (v != 0) {
+            of_max = @intCast(symbol);
+        };
+    } else {
+        var ll_lanes: [4][entropy.LL_MAX + 1]u32 = undefined;
+        var ml_lanes: [4][entropy.ML_MAX + 1]u32 = undefined;
+        var of_lanes: [4][entropy.OF_MAX + 1]u32 = undefined;
+        copy.zero(std.mem.asBytes(&ll_lanes));
+        copy.zero(std.mem.asBytes(&ml_lanes));
+        copy.zero(std.mem.asBytes(&of_lanes));
+        for (seqs, codes, 0..) |q, *c, i| {
+            const code: Code = .{ .ll = llCode(q.lit_len), .ml = mlCode(q.ml_base), .of = ofCode(q.off_base) };
+            c.* = code;
+            ll_lanes[i & 3][code.ll] += 1;
+            ml_lanes[i & 3][code.ml] += 1;
+            of_lanes[i & 3][code.of] += 1;
+        }
+        switch (block.long) {
+            .none => {},
+            .lit => {
+                const at_long = block.long_at;
+                const old = codes[at_long].ll;
+                const new = llCode(@as(u32, seqs[at_long].lit_len) + 65536);
+                ll_lanes[at_long & 3][old] -= 1;
+                ll_lanes[at_long & 3][new] += 1;
+                codes[at_long].ll = new;
+            },
+            .match => {
+                const at_long = block.long_at;
+                const old = codes[at_long].ml;
+                const new = mlCode(@as(u32, seqs[at_long].ml_base) + 65536);
+                ml_lanes[at_long & 3][old] -= 1;
+                ml_lanes[at_long & 3][new] += 1;
+                codes[at_long].ml = new;
+            },
+        }
+        for (&ll_count, 0..) |*v, s| {
+            v.* = ll_lanes[0][s] + ll_lanes[1][s] + ll_lanes[2][s] + ll_lanes[3][s];
+            if (v.* != 0) ll_max = @intCast(s);
+        }
+        for (&ml_count, 0..) |*v, s| {
+            v.* = ml_lanes[0][s] + ml_lanes[1][s] + ml_lanes[2][s] + ml_lanes[3][s];
+            if (v.* != 0) ml_max = @intCast(s);
+        }
+        for (&of_count, 0..) |*v, s| {
+            v.* = of_lanes[0][s] + of_lanes[1][s] + of_lanes[2][s] + of_lanes[3][s];
+            if (v.* != 0) of_max = @intCast(s);
+        }
     }
     const last = codes[n - 1];
     const modes_at = at;
@@ -1052,10 +1072,10 @@ fn rawLiterals(out: []u8, lits: []const u8) ?usize {
 
 const SAMPLE = 4096;
 
-fn encodeLiterals(state: *Entropy, lits: []const u8, suspect: bool, out: []u8) ?usize {
+fn encodeLiterals(state: *Entropy, lits: []const u8, suspect: bool, counted: ?*const [256]u32, out: []u8) ?usize {
     if (lits.len == 0) return rawLiterals(out, lits);
     var count: [256]u32 = undefined;
-    if (suspect and lits.len >= 10 * SAMPLE) {
+    if (counted == null and suspect and lits.len >= 10 * SAMPLE) {
         histogram(&count, lits[0..SAMPLE]);
         var tail: [256]u32 = undefined;
         histogram(&tail, lits[lits.len - SAMPLE ..]);
@@ -1063,7 +1083,7 @@ fn encodeLiterals(state: *Entropy, lits: []const u8, suspect: bool, out: []u8) ?
         for (count, tail) |a, b| top = @max(top, a + b);
         if (top <= (2 * SAMPLE >> 7) + 4) return rawLiterals(out, lits);
     }
-    histogram(&count, lits);
+    if (counted) |c| count = c.* else histogram(&count, lits);
     var max_symbol: u8 = 255;
     while (count[max_symbol] == 0) max_symbol -= 1;
     var most: u32 = 0;
@@ -1179,58 +1199,299 @@ fn huffmanRoomy(code: *const HufCode, src: []const u8, out: []u8) usize {
     return at + (pos + 7) / 8;
 }
 
-const Fingerprint = struct {
-    events: [1024]u32,
-    total: u64,
+pub const SEGMENTS = 16;
+pub const SEGMENT_MIN = 4096;
+pub const COUNTS = 384;
+const LL_AT = 256;
+const ML_AT = 296;
+const OF_AT = 352;
+const LITERAL_TABLE_BITS = 88;
+const LITERAL_SYMBOL_BITS = 4;
+const RAW_LITERALS_BITS = 24;
+const CODE_TABLE_BITS = 8;
+const CODE_SYMBOL_BITS = 5;
+const SEARCH_STEPS = 4;
 
-    fn record(self: *Fingerprint, src: []const u8, rate: usize, log: u5) void {
-        @memset(self.events[0 .. @as(usize, 1) << log], 0);
-        self.total = 0;
-        self.add(src, rate, log);
-    }
+comptime {
+    std.debug.assert(LL_AT + entropy.LL_MAX + 1 <= ML_AT and ML_AT + entropy.ML_MAX + 1 <= OF_AT and OF_AT + entropy.OF_MAX + 1 <= COUNTS);
+    std.debug.assert(LL_AT % 8 == 0 and ML_AT % 8 == 0 and OF_AT % 8 == 0 and COUNTS % 8 == 0);
+    std.debug.assert(SEGMENTS < 32);
+}
 
-    fn add(self: *Fingerprint, src: []const u8, rate: usize, log: u5) void {
-        const limit = src.len - 1;
-        var n: usize = 0;
-        while (n < limit) : (n += rate) {
-            const k: usize = if (log == 8) src[n] else (@as(u32, std.mem.readInt(u16, src[n..][0..2], .little)) *% 0x9e3779b9) >> @intCast(32 - @as(u32, log));
-            self.events[k] += 1;
-        }
-        self.total += limit / rate;
+pub const Counts = [COUNTS]u32;
+
+const Lanes = @Vector(8, u32);
+
+pub const Part = struct { seqs: u32, lits: u32, bytes: u32, row: u32 };
+
+pub const Split = struct {
+    sums: [SEGMENTS + 1]Counts,
+    parts: [SEGMENTS]Part,
+
+    pub fn counts(self: *const Split, from: u32, to: u32, out: *Counts) void {
+        for (out, &self.sums[to], &self.sums[from]) |*v, hi, lo| v.* = hi - lo;
     }
 };
 
-fn distance(a: *const Fingerprint, b: *const Fingerprint, log: u5) u64 {
-    var d: u64 = 0;
-    for (0..@as(usize, 1) << log) |n| {
-        const x: i64 = @as(i64, a.events[n]) * @as(i64, @intCast(b.total)) - @as(i64, b.events[n]) * @as(i64, @intCast(a.total));
-        d += @abs(x);
-    }
-    return d;
+inline fn selfBits(c: Lanes) Lanes {
+    const float: @Vector(8, f32) = @floatFromInt(c);
+    const bits: Lanes = @bitCast(float);
+    const exponent = (bits >> @splat(23)) -% @as(Lanes, @splat(127));
+    const x = (bits >> @splat(8)) & @as(Lanes, @splat(0x7FFF));
+    const bend = (x * (@as(Lanes, @splat(32768)) - x)) >> @splat(15);
+    const slope = @as(Lanes, @splat(13860)) - ((x * @as(Lanes, @splat(5220))) >> @splat(15));
+    const fraction = x + ((bend * slope) >> @splat(15));
+    return c *% ((exponent << @splat(10)) +% (fraction >> @splat(5)));
 }
 
-fn differs(ref: *const Fingerprint, new: *const Fingerprint, penalty: u64, log: u5) bool {
-    const p50 = ref.total * new.total;
-    return distance(ref, new, log) >= p50 * (14 + penalty) / 16;
+inline fn streamBits(hi: [*]const u32, lo: [*]const u32, comptime vectors: usize, symbol_bits: u64, table_bits: u64, comptime literals: bool) u64 {
+    var total: Lanes = @splat(0);
+    var spent: Lanes = @splat(0);
+    var distinct: u32 = 0;
+    inline for (0..vectors) |k| {
+        const c = @as(Lanes, hi[8 * k ..][0..8].*) - @as(Lanes, lo[8 * k ..][0..8].*);
+        total += c;
+        spent += selfBits(c);
+        distinct += @popCount(@as(u8, @bitCast(c != @as(Lanes, @splat(0)))));
+    }
+    const n = @reduce(.Add, total);
+    if (n == 0) return 0;
+    const whole: u64 = selfBits(@splat(n))[0];
+    const coded = whole - @min(whole, @as(u64, @reduce(.Add, spent))) + (distinct * symbol_bits + table_bits) * 1024;
+    if (literals) return @min(coded, (@as(u64, n) * 8 + RAW_LITERALS_BITS) * 1024);
+    return coded;
 }
 
-pub fn splitBlock(src: []const u8, level: u32) usize {
-    const rates = [_]usize{ 43, 11, 5, 1 };
-    const logs = [_]u5{ 8, 9, 10, 10 };
-    const rate = rates[level - 1];
-    const log = logs[level - 1];
-    const chunk = 8 << 10;
-    var past: Fingerprint = undefined;
-    var new: Fingerprint = undefined;
-    past.record(src[0..chunk], rate, log);
-    var penalty: u64 = 3;
-    var pos: usize = chunk;
-    while (pos + chunk <= src.len) : (pos += chunk) {
-        new.record(src[pos..][0..chunk], rate, log);
-        if (differs(&past, &new, penalty, log)) return pos;
-        for (0..@as(usize, 1) << log) |n| past.events[n] += new.events[n];
-        past.total += new.total;
-        if (penalty > 0) penalty -= 1;
+fn rangeBits(sums: *const [SEGMENTS + 1]Counts, a: usize, b: usize, part_bits: u64) u64 {
+    const hi: [*]const u32 = &sums[b];
+    const lo: [*]const u32 = &sums[a];
+    var cost = streamBits(hi, lo, LL_AT / 8, LITERAL_SYMBOL_BITS, LITERAL_TABLE_BITS, true);
+    cost += streamBits(hi + LL_AT, lo + LL_AT, (ML_AT - LL_AT) / 8, CODE_SYMBOL_BITS, CODE_TABLE_BITS, false);
+    cost += streamBits(hi + ML_AT, lo + ML_AT, (OF_AT - ML_AT) / 8, CODE_SYMBOL_BITS, CODE_TABLE_BITS, false);
+    cost += streamBits(hi + OF_AT, lo + OF_AT, (COUNTS - OF_AT) / 8, CODE_SYMBOL_BITS, CODE_TABLE_BITS, false);
+    return if (cost == 0) 0 else cost + part_bits;
+}
+
+const Cut = struct { at: usize = 0, bits: u64 = std.math.maxInt(u64), left: u64 = 0, right: u64 = 0 };
+
+inline fn tryCut(sums: *const [SEGMENTS + 1]Counts, a: usize, m: usize, b: usize, part_bits: u64, best: *Cut) void {
+    const left = rangeBits(sums, a, m, part_bits);
+    const right = rangeBits(sums, m, b, part_bits);
+    if (left == 0 or right == 0 or left + right >= best.bits) return;
+    best.* = .{ .at = m, .bits = left + right, .left = left, .right = right };
+}
+
+fn cutRange(sums: *const [SEGMENTS + 1]Counts, a: usize, b: usize, whole: u64, part_bits: u64, cuts: *u32) void {
+    if (b - a < 2 or whole == 0) return;
+    var best: Cut = .{};
+    var stride: usize = std.math.floorPowerOfTwo(usize, @max(1, (b - a) / SEARCH_STEPS));
+    var m = a + stride;
+    while (m < b) : (m += stride) tryCut(sums, a, m, b, part_bits, &best);
+    while (stride > 1 and best.at != 0) {
+        stride /= 2;
+        const middle = best.at;
+        tryCut(sums, a, middle - stride, b, part_bits, &best);
+        if (middle + stride < b) tryCut(sums, a, middle + stride, b, part_bits, &best);
     }
-    return src.len;
+    if (best.at == 0 or best.bits >= whole) return;
+    cuts.* |= @as(u32, 1) << @intCast(best.at);
+    cutRange(sums, a, best.at, best.left, part_bits, cuts);
+    cutRange(sums, best.at, b, best.right, part_bits, cuts);
+}
+
+inline fn countSegments(comptime long: bool, split: *Split, ends: *[SEGMENTS]Part, block: Sequences, segments: usize, step: u32) void {
+    const seqs = block.items;
+    const codes = block.codes;
+    var seg: usize = 0;
+    var pos: u32 = 0;
+    var lit: u32 = 0;
+    var i: usize = 0;
+    while (i < seqs.len) {
+        var lanes: [4][COUNTS - LL_AT]u32 = undefined;
+        copy.zero(std.mem.asBytes(&lanes));
+        const edge: u32 = if (seg + 1 < segments) step * @as(u32, @intCast(seg + 1)) else std.math.maxInt(u32);
+        while (i < seqs.len) {
+            const q = seqs[i];
+            var ll: u32 = q.lit_len;
+            var ml: u32 = q.ml_base;
+            if (long and i == block.long_at) {
+                if (block.long == .lit) ll += 65536 else ml += 65536;
+            }
+            const code: Code = .{ .ll = llCode(ll), .ml = mlCode(ml), .of = ofCode(q.off_base) };
+            codes[i] = code;
+            const lane = &lanes[i & 3];
+            lane[@as(usize, code.ll)] += 1;
+            lane[ML_AT - LL_AT + @as(usize, code.ml)] += 1;
+            lane[OF_AT - LL_AT + @as(usize, code.of)] += 1;
+            lit += ll;
+            pos += ll + ml + MIN_MATCH;
+            i += 1;
+            if (pos >= edge) break;
+        }
+        const row: [*]u32 = split.sums[seg + 1][LL_AT..];
+        inline for (0..(COUNTS - LL_AT) / 8) |v| {
+            row[8 * v ..][0..8].* = @as(Lanes, lanes[0][8 * v ..][0..8].*) + @as(Lanes, lanes[1][8 * v ..][0..8].*) + @as(Lanes, lanes[2][8 * v ..][0..8].*) + @as(Lanes, lanes[3][8 * v ..][0..8].*);
+        }
+        if (i == seqs.len) break;
+        while (seg + 1 < segments and pos >= step * @as(u32, @intCast(seg + 1))) : (seg += 1) {
+            ends[seg] = .{ .seqs = @intCast(i), .lits = lit, .bytes = pos, .row = @intCast(seg + 1) };
+        }
+    }
+    for (seg..segments) |k| ends[k] = .{ .seqs = @intCast(seqs.len), .lits = lit, .bytes = pos, .row = @intCast(k + 1) };
+}
+
+pub fn planSplit(split: *Split, lits: []const u8, block: Sequences, size: u32, part_bytes: u32) usize {
+    const segments: usize = @min(SEGMENTS, size / SEGMENT_MIN);
+    if (segments < 2) return 0;
+    const seqs = block.items;
+    if ((seqs.len == 0 or lits.len / seqs.len >= 20) and lits.len >= 10 * SAMPLE) {
+        var count: [256]u32 = undefined;
+        var tail: [256]u32 = undefined;
+        histogram(&count, lits[0..SAMPLE]);
+        histogram(&tail, lits[lits.len - SAMPLE ..]);
+        var top: u32 = 0;
+        for (count, tail) |a, b| top = @max(top, a + b);
+        if (top <= (2 * SAMPLE >> 7) + 4) return 0;
+    }
+    const sums = &split.sums;
+    copy.zero(std.mem.sliceAsBytes(sums[0 .. segments + 1]));
+    var ends: [SEGMENTS]Part = undefined;
+    const step: u32 = @intCast(size / segments);
+    if (block.long == .none) countSegments(false, split, &ends, block, segments, step) else countSegments(true, split, &ends, block, segments, step);
+    for (ends[0..segments]) |*end| if (end.seqs == seqs.len) {
+        end.lits = @intCast(lits.len);
+        end.bytes = size;
+    };
+    var from: u32 = 0;
+    for (ends[0..segments], sums[1 .. segments + 1]) |end, *row| {
+        if (end.lits > from) histogram(row[0..256], lits[from..end.lits]);
+        from = end.lits;
+    }
+    for (1..segments + 1) |k| {
+        const row: [*]u32 = &sums[k];
+        const before: [*]const u32 = &sums[k - 1];
+        inline for (0..COUNTS / 8) |v| row[8 * v ..][0..8].* = @as(Lanes, row[8 * v ..][0..8].*) + @as(Lanes, before[8 * v ..][0..8].*);
+    }
+    var cuts: u32 = 0;
+    const part_bits = @as(u64, part_bytes) * 8 * 1024;
+    cutRange(sums, 0, segments, rangeBits(sums, 0, segments, part_bits), part_bits, &cuts);
+    var n: usize = 0;
+    for (1..segments) |k| if (cuts >> @intCast(k) & 1 != 0) {
+        split.parts[n] = ends[k - 1];
+        n += 1;
+    };
+    split.parts[n] = ends[segments - 1];
+    return n + 1;
+}
+
+inline fn repeatOffset(rep: [3]u32, off_base: u32, no_literals: bool) u32 {
+    const which = off_base - 1 + @intFromBool(no_literals);
+    return if (which == 3) rep[0] -% 1 else rep[which];
+}
+
+inline fn nextRep(rep: [3]u32, off_base: u32, no_literals: bool) [3]u32 {
+    const r0 = rep[0];
+    const r1 = rep[1];
+    const r2 = rep[2];
+    if (off_base > 3) return .{ off_base - 3, r0, r1 };
+    return switch (off_base - 1 + @intFromBool(no_literals)) {
+        0 => .{ r0, r1, r2 },
+        1 => .{ r1, r0, r2 },
+        2 => .{ r2, r0, r1 },
+        else => .{ r0 -% 1, r0, r1 },
+    };
+}
+
+pub fn replayOffsets(rep: *[3]u32, seqs: []const Sequence, long: Long, long_at: usize) void {
+    var now = rep.*;
+    for (seqs, 0..) |q, i| now = nextRep(now, q.off_base, q.lit_len == 0 and !(long == .lit and i == long_at));
+    rep.* = now;
+}
+
+pub fn restateOffsets(seen: *[3]u32, made: *[3]u32, seqs: []Sequence, long: Long, long_at: usize) void {
+    var theirs = seen.*;
+    var ours = made.*;
+    for (seqs, 0..) |*q, i| {
+        const no_literals = q.lit_len == 0 and !(long == .lit and i == long_at);
+        const code = q.off_base;
+        if (code <= 3) {
+            const offset = repeatOffset(ours, code, no_literals);
+            if (repeatOffset(theirs, code, no_literals) != offset) q.off_base = offset + 3;
+        }
+        ours = nextRep(ours, code, no_literals);
+        theirs = nextRep(theirs, q.off_base, no_literals);
+    }
+    seen.* = theirs;
+    made.* = ours;
+}
+
+test "[unit] - [zstd split]: the fixed-point c log2 c is within 0.002 bit per count of the exact value" {
+    var c: u32 = 1;
+    while (c <= BLOCK_MAX) : (c += 1) {
+        const got: f64 = @floatFromInt(selfBits(@splat(c))[0]);
+        const count: f64 = @floatFromInt(c);
+        try std.testing.expect(@abs(got - count * @log2(count) * 1024) <= count * 2.048 + 1);
+    }
+    try std.testing.expectEqual(@as(u32, 0), selfBits(@splat(0))[0]);
+}
+
+const RepeatHistory = struct {
+    first: u32,
+    second: u32,
+    third: u32,
+
+    fn take(self: *RepeatHistory, q: Sequence) u32 {
+        const first = self.first;
+        const second = self.second;
+        const third = self.third;
+        const no_literals = q.lit_len == 0;
+        if (q.off_base > 3) {
+            self.first = q.off_base - 3;
+            self.second = first;
+            self.third = second;
+            return q.off_base - 3;
+        }
+        if (!no_literals and q.off_base == 1) return first;
+        if ((!no_literals and q.off_base == 2) or (no_literals and q.off_base == 1)) {
+            self.first = second;
+            self.second = first;
+            return second;
+        }
+        const offset = if (no_literals and q.off_base == 3) first - 1 else third;
+        self.first = offset;
+        self.second = first;
+        self.third = second;
+        return offset;
+    }
+};
+
+test "[unit] - [zstd split]: after a raw part, restated repeat codes decode to the offsets the parse chose" {
+    var rng = std.Random.DefaultPrng.init(8878);
+    const r = rng.random();
+    var seqs: [512]Sequence = undefined;
+    var wanted: [512]u32 = undefined;
+    var rewritten: usize = 0;
+    for (0..200) |_| {
+        const start: [3]u32 = .{ 2 + r.uintLessThan(u32, 9), 12 + r.uintLessThan(u32, 9), 22 + r.uintLessThan(u32, 9) };
+        var parse: RepeatHistory = .{ .first = start[0], .second = start[1], .third = start[2] };
+        for (&seqs, &wanted) |*q, *offset| {
+            q.* = .{ .off_base = 1 + r.uintLessThan(u32, 3), .lit_len = if (r.boolean()) 0 else 1 + r.uintLessThan(u16, 9), .ml_base = r.uintLessThan(u16, 30) };
+            if (r.uintLessThan(u8, 4) == 0 or (q.lit_len == 0 and q.off_base == 3 and parse.first == 1)) q.off_base = 4 + r.uintLessThan(u32, 60);
+            offset.* = parse.take(q.*);
+        }
+        const raw = r.uintLessThan(usize, seqs.len);
+        var made = start;
+        replayOffsets(&made, seqs[0..raw], .none, 0);
+        var seen = start;
+        var codes: usize = 0;
+        for (seqs[raw..]) |q| codes += @intFromBool(q.off_base <= 3);
+        restateOffsets(&seen, &made, seqs[raw..], .none, 0);
+        for (seqs[raw..]) |q| codes -= @intFromBool(q.off_base <= 3);
+        rewritten += codes;
+        try std.testing.expectEqual([3]u32{ parse.first, parse.second, parse.third }, made);
+        var decoder: RepeatHistory = .{ .first = start[0], .second = start[1], .third = start[2] };
+        for (seqs[raw..], wanted[raw..]) |q, offset| try std.testing.expectEqual(offset, decoder.take(q));
+        try std.testing.expectEqual([3]u32{ decoder.first, decoder.second, decoder.third }, seen);
+    }
+    try std.testing.expect(rewritten > 0);
 }

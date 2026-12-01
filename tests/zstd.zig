@@ -323,6 +323,106 @@ test "[property] - [zstd round trip]: a dense frame in one block is never larger
     }
 }
 
+const Blocks = struct { count: usize = 0, raw: usize = 0 };
+
+fn countBlocks(stream: []const u8) Blocks {
+    const descriptor = stream[4];
+    const single = descriptor & 0x20 != 0;
+    const content: usize = switch (descriptor >> 6) {
+        0 => @intFromBool(single),
+        1 => 2,
+        2 => 4,
+        else => 8,
+    };
+    var at: usize = 5 + @as(usize, @intFromBool(!single)) + ([_]usize{ 0, 1, 2, 4 })[descriptor & 3] + content;
+    var blocks: Blocks = .{};
+    while (true) {
+        const head = std.mem.readInt(u24, stream[at..][0..3], .little);
+        const kind = (head >> 1) & 3;
+        blocks.count += 1;
+        blocks.raw += @intFromBool(kind == 0);
+        at += 3 + if (kind == 1) 1 else @as(usize, head >> 3);
+        if (head & 1 != 0) return blocks;
+    }
+}
+
+fn fillWords(section: []u8, r: std.Random) void {
+    const words = [_][]const u8{ "scan", "spectrum", "intensity", "mz", "retention", "charge", "<peak", "/>", "\n", "value=\"", "\"" };
+    var k: usize = 0;
+    while (k < section.len) {
+        const w = words[r.uintLessThan(usize, words.len)];
+        const n = @min(w.len, section.len - k);
+        @memcpy(section[k..][0..n], w[0..n]);
+        k += n;
+    }
+}
+
+fn fillLines(section: []u8, width: usize, r: std.Random) void {
+    for (section, 0..) |*b, k| {
+        b.* = if (k < width or r.uintLessThan(usize, width) < 2) 'a' + r.uintLessThan(u8, 26) else section[k - width];
+    }
+}
+
+fn encodeFlushed(allocator: std.mem.Allocator, encoder: *zstd.Compressor, preset: zipir.Preset, plain: []const u8, every: usize) ![]u8 {
+    var out: std.Io.Writer.Allocating = .init(allocator);
+    defer out.deinit();
+    try encoder.init(&out.writer, .{ .preset = preset });
+    var at: usize = 0;
+    while (at < plain.len) : (at += @min(plain.len - at, every)) {
+        try encoder.writer.writeAll(plain[at..][0..@min(plain.len - at, every)]);
+        try encoder.writer.flush();
+    }
+    try std.testing.expectEqual(@as(u64, plain.len), try encoder.finish());
+    return allocator.dupe(u8, out.written());
+}
+
+test "[property] - [zstd round trip]: blocks of text around noise are cut into parts, raw ones among them, and round-trip at even and dense" {
+    const allocator = std.testing.allocator;
+    const block = 131_072;
+    const len = support.pick(usize, 8 * block, 48 * block, 160 * block);
+    const plain = try allocator.alloc(u8, len);
+    defer allocator.free(plain);
+    var rng = std.Random.DefaultPrng.init(21);
+    const r = rng.random();
+    var at: usize = 0;
+    while (at < len) : (at += block) {
+        const noise = 12_000 + r.uintLessThan(usize, 18_000);
+        const head = plain[at..][0 .. block / 2 + 16];
+        const tail = plain[at + head.len + noise .. at + block];
+        if (r.boolean()) fillWords(head, r) else fillLines(head, 20, r);
+        r.bytes(plain[at + head.len ..][0..noise]);
+        switch (r.uintLessThan(u8, 3)) {
+            0 => fillWords(tail, r),
+            1 => fillLines(tail, 28, r),
+            else => fillLines(tail, 33, r),
+        }
+    }
+    const encoder = try allocator.create(zstd.Compressor);
+    defer allocator.destroy(encoder);
+    const room = try allocator.alloc(u8, std.compress.zstd.default_window_len + std.compress.zstd.block_size_max);
+    defer allocator.free(room);
+    const out = try allocator.alloc(u8, len);
+    defer allocator.free(out);
+    var raw: usize = 0;
+    for ([_]zipir.Preset{ .even, .dense }) |preset| {
+        for ([_]usize{ len, 70_001 }) |every| {
+            const stream = try encodeFlushed(allocator, encoder, preset, plain, every);
+            defer allocator.free(stream);
+            const blocks = countBlocks(stream);
+            try std.testing.expect(2 * blocks.count > 3 * (len / block));
+            raw += blocks.raw;
+            try expectSlice(stream, plain);
+            try expectReader(stream, plain, 4096, 70_000);
+            var input = std.Io.Reader.fixed(stream);
+            var sink = std.Io.Writer.fixed(out);
+            var theirs: std.compress.zstd.Decompress = .init(&input, room, .{});
+            try std.testing.expectEqual(len, try theirs.reader.streamRemaining(&sink));
+            try std.testing.expectEqualSlices(u8, plain, sink.buffered());
+        }
+    }
+    try std.testing.expect(raw > 0);
+}
+
 test "[property] - [zstd round trip]: a reused compressor gives the same bytes as a fresh one around a small frame" {
     const allocator = std.testing.allocator;
     const plain = try makePlain(allocator, 260_000);
