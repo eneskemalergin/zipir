@@ -4,15 +4,18 @@
 # levels    compression levels on the tool's own scale: a range A-B or a space list (negative values
 #           allowed in a list); - is decode-only.
 # fast balanced dense
-#           the three lane levels (--levels lanes, the default); - for decode-only tools. zipir,
-#           zlib-ng, and the zlib-scale tools use 1/5/9. igzip 0/1/2 is its measured frontier.
-#           libdeflate 1/6/12 is provisional. The zlib,
-#           deflate, and bgzf compressor lanes (added 2026-09-26) are provisional too: zlib-scale
-#           1/5/9, libdeflate 1/6/12, and bgzip 1/5/9 on its own -l scale (with libdeflate, htslib
-#           maps -l 1/5/9 to libdeflate 1/6/12). The zstd tools run levels 1 to 12 of zstd's 1 to 19
-#           (higher levels parse optimally, which zipir does not). The zstd lanes are zstd levels
-#           1/3/9, and zipir's presets 1/5/9 run in the same lanes. zrip has no level above 4, so its
-#           dense lane is 4 (provisional).
+#           the three lane levels (--levels lanes, the default); - for decode-only tools: the first
+#           level of the tool's scale, its middle, and its sweet spot, the last level that still buys
+#           1% of size per doubling of time on the corpus shapes. zipir's presets run as 1/5/9.
+#           A scale stops at its sweet spot; the levels above it are not run, because they buy under
+#           1% of size for about twice the time: zlib-ng 8 and 9 (9 writes more than 8), libdeflate
+#           and zflate 11 and 12, bgzip -l 9 with libdeflate (htslib maps -l 8 and 9 to libdeflate's
+#           price-based levels) and -l 8 and 9 with zlib-ng, zstd 12. zstd's 13 to 19 parse
+#           optimally with larger windows, a kind of encoder zipir does not have, so their numbers
+#           do not translate to its presets. igzip 0/1/2 is its measured frontier; its level 3 helps
+#           some shapes and hurts others. klauspost's level 9 writes the same bytes as its 6. zrip
+#           has no level above 4, and its lanes are provisional. Tools not yet swept (GNU gzip, pigz,
+#           host zlib, flate2, Zig std) keep the zlib scale's 1/5/9.
 # decode    streaming or full-buffer. Reports never rank the two modes together.
 # crc isize concat
 #           gzip checks qualify.sh blocks on (yes); any other value records the result only.
@@ -21,33 +24,33 @@
 tool	format	tier	levels	fast	balanced	dense	decode	crc	isize	concat
 zipir-gzip	gzip	prime	1 5 9	1	5	9	streaming	yes	yes	yes
 zipir-zlib	zlib	prime	1 5 9	1	5	9	streaming	-	-	-
-zlib-ng	gzip	prime	0-9	1	5	9	streaming	yes	yes	yes
-zlib-ng-zlib	zlib	prime	0-9	1	5	9	streaming	-	-	-
+zlib-ng	gzip	prime	0-7	1	5	7	streaming	yes	yes	yes
+zlib-ng-zlib	zlib	prime	0-7	1	5	7	streaming	-	-	-
 igzip	gzip	prime	0-3	0	1	2	streaming	yes	yes	yes
 std-gzip	gzip	prime	1-9	1	5	9	streaming	no	no	no
 std-zlib	zlib	prime	-	-	-	-	streaming	-	-	-
-libdeflate-gzip	gzip	extended	1-12	1	6	12	full-buffer	yes	hint	yes
-libdeflate-zlib	zlib	extended	1-12	1	6	12	full-buffer	-	-	-
+libdeflate-gzip	gzip	extended	1-10	1	6	10	full-buffer	yes	hint	yes
+libdeflate-zlib	zlib	extended	1-10	1	6	10	full-buffer	-	-	-
 gnu-gzip	gzip	extended	1-9	1	5	9	streaming	yes	yes	yes
 system-zlib	zlib	extended	0-9	1	5	9	streaming	-	-	-
-zflate-zlib	zlib	extended	1-12	1	6	12	full-buffer	-	-	-
+zflate-zlib	zlib	extended	1-10	1	6	10	full-buffer	-	-	-
 pigz	gzip	all	0-9	1	5	9	streaming	yes	yes	yes
 flate2-miniz	gzip	all	0-9	1	5	9	streaming	yes	yes	yes
 flate2-zlib-rs	gzip	all	0-9	1	5	9	streaming	yes	yes	yes
 zipir-deflate	deflate	prime	1 5 9	1	5	9	streaming	-	-	-
-zlib-ng-deflate	deflate	prime	0-9	1	5	9	streaming	-	-	-
-libdeflate-deflate	deflate	extended	1-12	1	6	12	full-buffer	-	-	-
+zlib-ng-deflate	deflate	prime	0-7	1	5	7	streaming	-	-	-
+libdeflate-deflate	deflate	extended	1-10	1	6	10	full-buffer	-	-	-
 system-deflate	deflate	extended	0-9	1	5	9	streaming	-	-	-
 zipir-bgzf	bgzf	prime	1 5 9	1	5	9	streaming	-	-	-
-bgzip-libdeflate	bgzf	prime	0-9	1	5	9	streaming	-	-	-
-bgzip-zlib-ng	bgzf	prime	0-9	1	5	9	streaming	-	-	-
-zflate-bgzf	bgzf	prime	1-12	1	6	12	full-buffer	-	-	-
+bgzip-libdeflate	bgzf	prime	0-8	1	5	8	streaming	-	-	-
+bgzip-zlib-ng	bgzf	prime	0-7	1	5	7	streaming	-	-	-
+zflate-bgzf	bgzf	prime	1-10	1	6	10	full-buffer	-	-	-
 zipir-zstd	zstd	prime	1 5 9	1	5	9	streaming	-	-	-
-zstd-cli	zstd	prime	1-12	1	3	9	streaming	-	-	-
-libzstd	zstd	prime	1-12	1	3	9	streaming	-	-	-
-rust-zstd	zstd	prime	1-12	1	3	9	streaming	-	-	-
-structured-zstd	zstd	prime	1-12	1	3	9	streaming	-	-	-
-klauspost-zstd	zstd	prime	1 3 6 9 10	1	3	9	streaming	-	-	-
+zstd-cli	zstd	prime	1-11	1	6	11	streaming	-	-	-
+libzstd	zstd	prime	1-11	1	6	11	streaming	-	-	-
+rust-zstd	zstd	prime	1-11	1	6	11	streaming	-	-	-
+structured-zstd	zstd	prime	1-11	1	6	11	streaming	-	-	-
+klauspost-zstd	zstd	prime	1 3 6 10	1	6	10	streaming	-	-	-
 zrip	zstd	prime	-7 -6 -5 -4 -3 -2 -1 0 1 2 3 4	1	3	4	streaming	-	-	-
 zefiro	zstd	prime	-	-	-	-	streaming	-	-	-
 std-zstd	zstd	prime	-	-	-	-	streaming	-	-	-

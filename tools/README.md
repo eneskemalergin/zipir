@@ -40,34 +40,34 @@ Versions are pinned in `common.sh`. Levels are on each tool's own scale.
 | Peer                 | Version       | Format  | Tier     | Levels  | Lanes (fast, balanced, dense) | Decode      | Origin                                        |
 | -------------------- | ------------- | ------- | -------- | ------- | ----------------------------- | ----------- | --------------------------------------------- |
 | `zipir-gzip`         | this checkout | gzip    | prime    | 1, 5, 9 | 1, 5, 9                       | streaming   | this repository, Zig adapter                  |
-| `zlib-ng`            | 2.3.3         | gzip    | prime    | 0-9     | 1, 5, 9                       | streaming   | static `minigzip`, native instructions        |
+| `zlib-ng`            | 2.3.3         | gzip    | prime    | 0-7     | 1, 5, 7                       | streaming   | static `minigzip`, native instructions        |
 | `igzip`              | 2.32.1        | gzip    | prime    | 0-3     | 0, 1, 2                       | streaming   | ISA-L CLI, static, no shim, no `-T`           |
 | `std-gzip`           | 0.16.0        | gzip    | prime    | 1-9     | 1, 5, 9                       | streaming   | Zig standard library adapter                  |
-| `libdeflate-gzip`    | 1.26          | gzip    | extended | 1-12    | 1, 6, 12                      | full-buffer | libdeflate CLI, static                        |
+| `libdeflate-gzip`    | 1.26          | gzip    | extended | 1-10    | 1, 6, 10                      | full-buffer | libdeflate CLI, static                        |
 | `gnu-gzip`           | 1.14          | gzip    | extended | 1-9     | 1, 5, 9                       | streaming   | host `/usr/bin/gzip -n`                       |
 | `pigz`               | 2.8           | gzip    | all      | 0-9     | 1, 5, 9                       | streaming   | host `/usr/bin/pigz -p1`                      |
 | `flate2-miniz`       | 1.1.10        | gzip    | all      | 0-9     | 1, 5, 9                       | streaming   | Rust flate2, `miniz_oxide`                    |
 | `flate2-zlib-rs`     | 1.1.10        | gzip    | all      | 0-9     | 1, 5, 9                       | streaming   | Rust flate2, zlib-rs 0.6.7                    |
 | `zipir-zlib`         | this checkout | zlib    | prime    | 1, 5, 9 | 1, 5, 9                       | streaming   | this repository, Zig adapter                  |
-| `zlib-ng-zlib`       | 2.3.3         | zlib    | prime    | 0-9     | 1, 5, 9                       | streaming   | zlib-ng native API, C adapter                 |
+| `zlib-ng-zlib`       | 2.3.3         | zlib    | prime    | 0-7     | 1, 5, 7                       | streaming   | zlib-ng native API, C adapter                 |
 | `std-zlib`           | 0.16.0        | zlib    | prime    | decode  |                               | streaming   | Zig standard library adapter                  |
-| `libdeflate-zlib`    | 1.26          | zlib    | extended | 1-12    | 1, 6, 12                      | full-buffer | libdeflate, C adapter, told the output size   |
+| `libdeflate-zlib`    | 1.26          | zlib    | extended | 1-10    | 1, 6, 10                      | full-buffer | libdeflate, C adapter, told the output size   |
 | `system-zlib`        | 1.3.1.zlib-ng | zlib    | extended | 0-9     | 1, 5, 9                       | streaming   | host libz, C adapter                          |
-| `zflate-zlib`        | 1.0.0         | zlib    | extended | 1-12    | 1, 6, 12                      | full-buffer | Rust zflate, told the output size             |
+| `zflate-zlib`        | 1.0.0         | zlib    | extended | 1-10    | 1, 6, 10                      | full-buffer | Rust zflate, told the output size             |
 | `zipir-deflate`      | this checkout | deflate | prime    | 1, 5, 9 | 1, 5, 9                       | streaming   | this repository, Zig adapter                  |
-| `zlib-ng-deflate`    | 2.3.3         | deflate | prime    | 0-9     | 1, 5, 9                       | streaming   | zlib-ng native API, C adapter, windowBits -15 |
-| `libdeflate-deflate` | 1.26          | deflate | extended | 1-12    | 1, 6, 12                      | full-buffer | libdeflate, C adapter, told the output size   |
+| `zlib-ng-deflate`    | 2.3.3         | deflate | prime    | 0-7     | 1, 5, 7                       | streaming   | zlib-ng native API, C adapter, windowBits -15 |
+| `libdeflate-deflate` | 1.26          | deflate | extended | 1-10    | 1, 6, 10                      | full-buffer | libdeflate, C adapter, told the output size   |
 | `system-deflate`     | 1.3.1.zlib-ng | deflate | extended | 0-9     | 1, 5, 9                       | streaming   | host libz, C adapter, windowBits -15          |
 | `zipir-bgzf`         | this checkout | bgzf    | prime    | 1, 5, 9 | 1, 5, 9                       | streaming   | this repository, Zig adapter                  |
-| `bgzip-libdeflate`   | 1.24          | bgzf    | prime    | 0-9     | 1, 5, 9                       | streaming   | htslib `bgzip -@1`, static libdeflate         |
-| `bgzip-zlib-ng`      | 1.24          | bgzf    | prime    | 0-9     | 1, 5, 9                       | streaming   | htslib `bgzip -@1`, static zlib-ng (compat)   |
-| `zflate-bgzf`        | 1.0.0         | bgzf    | prime    | 1-12    | 1, 6, 12                      | full-buffer | Rust zflate, 65,280-byte blocks               |
+| `bgzip-libdeflate`   | 1.24          | bgzf    | prime    | 0-8     | 1, 5, 8                       | streaming   | htslib `bgzip -@1`, static libdeflate         |
+| `bgzip-zlib-ng`      | 1.24          | bgzf    | prime    | 0-7     | 1, 5, 7                       | streaming   | htslib `bgzip -@1`, static zlib-ng (compat)   |
+| `zflate-bgzf`        | 1.0.0         | bgzf    | prime    | 1-10    | 1, 6, 10                      | full-buffer | Rust zflate, 65,280-byte blocks               |
 | `zipir-zstd`         | this checkout | zstd    | prime    | 1, 5, 9 | 1, 5, 9                       | streaming   | this repository, Zig adapter                  |
-| `zstd-cli`           | 1.5.7         | zstd    | prime    | 1-12    | 1, 3, 9                       | streaming   | libzstd CLI, `-T1`, no zlib, lzma, or lz4    |
-| `libzstd`            | 1.5.7         | zstd    | prime    | 1-12    | 1, 3, 9                       | streaming   | libzstd C API, static, C adapter              |
-| `rust-zstd`          | 0.4.1         | zstd    | prime    | 1-12    | 1, 3, 9                       | streaming   | Rust crate, no `parallel` feature             |
-| `structured-zstd`    | 0.4.3         | zstd    | prime    | 1-12    | 1, 3, 9                       | streaming   | Rust crate, run-time kernels                  |
-| `klauspost-zstd`     | 1.20.5        | zstd    | prime    | 1, 3, 6, 9, 10 | 1, 3, 9                | streaming   | Go klauspost/compress, GOAMD64=v3             |
+| `zstd-cli`           | 1.5.7         | zstd    | prime    | 1-11    | 1, 6, 11                      | streaming   | libzstd CLI, `-T1`, no zlib, lzma, or lz4    |
+| `libzstd`            | 1.5.7         | zstd    | prime    | 1-11    | 1, 6, 11                      | streaming   | libzstd C API, static, C adapter              |
+| `rust-zstd`          | 0.4.1         | zstd    | prime    | 1-11    | 1, 6, 11                      | streaming   | Rust crate, no `parallel` feature             |
+| `structured-zstd`    | 0.4.3         | zstd    | prime    | 1-11    | 1, 6, 11                      | streaming   | Rust crate, run-time kernels                  |
+| `klauspost-zstd`     | 1.20.5        | zstd    | prime    | 1, 3, 6, 10    | 1, 6, 10               | streaming   | Go klauspost/compress, GOAMD64=v3             |
 | `zrip`               | 0.8.24        | zstd    | prime    | -7 to 4 | 1, 3, 4                       | streaming   | Rust crate, encoder levels -7 to 4           |
 | `zefiro`             | 1.0.0         | zstd    | prime    | decode  |                               | streaming   | Rust crate, decoder only                      |
 | `std-zstd`           | 0.16.0        | zstd    | prime    | decode  |                               | streaming   | Zig standard library, decoder only            |
@@ -99,7 +99,9 @@ The zstd peers are the libzstd 1.5.7 command line (`zstd-cli`) and its C API (`l
 
 Decode rows always run. A tool named on the command line runs whatever its tier. `--list` prints the planned matrix and the corpus size without running anything.
 
-Lanes come from peer-only measurements, never from a zipir result. zipir's presets `fast`, `even`, and `dense` run in the lanes `fast`, `balanced`, and `dense` (levels 1, 5, and 9). zlib-ng uses 1, 5, and 9 too. igzip uses 0, 1, and 2 because level 3 was never on its own frontier in the 2026-09-23 run. libdeflate's 1, 6, and 12 are provisional until its frontier is measured. The zstd lanes are zstd levels 1, 3, and 9 for the zstd peers, and zipir's presets 1, 5, and 9 for `zipir-zstd`; zrip's dense lane is its level 4, and the zstd lanes are provisional.
+Lanes come from peer-only measurements, never from a zipir result. zipir's presets `fast`, `even`, and `dense` run in the lanes `fast`, `balanced`, and `dense` (as levels 1, 5, and 9). A peer's three lanes are the first level of its own scale, its middle, and its sweet spot: the last level that still buys 1% of size per doubling of time, measured by compressing every corpus shape once at every level. That gives zlib-ng 1, 5, 7; libdeflate and zflate 1, 6, 10; `bgzip -l` 1, 5, 8 with libdeflate and 1, 5, 7 with zlib-ng; the zstd tools 1, 6, 11; klauspost 1, 6, 10. igzip keeps 0, 1, and 2, its measured frontier (its level 3 helps some shapes and hurts others), and zrip's lanes are provisional.
+
+Levels above a sweet spot are not run, and reports say so. On the corpus shapes they buy under 1% of size for about twice the time: zlib-ng 8 and 9 (9 writes more than 8), libdeflate and zflate 11 and 12, `bgzip -l 9` (and 8 with zlib-ng), and zstd 12. zstd's levels 13 to 19 are left out for a second reason: they parse optimally with larger windows, a kind of encoder zipir does not have, so their numbers do not translate to its presets. klauspost's level 9 is left out because it writes the same bytes as its 6. The tools not yet measured this way (GNU gzip, pigz, the host zlib, flate2, Zig's standard library) keep the zlib scale's 1, 5, and 9.
 
 ## Corpus
 
