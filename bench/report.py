@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Render the published benchmark report from a finished tools/bench.sh run.
 
-usage: python3 bench/report.py [RUN] [--target linux-x86-avx2]
+usage: python3 bench/report.py [RUN] [--target linux-x86-avx2] [--out DIR]
 
 Reads tools/.local/report/RUN/facts.tsv (written by tools/report.py) and the batch files under
-tools/.local/bench/RUN/ (for CPU cycles and instructions), and writes bench/TARGET/: README.md,
+tools/.local/bench/RUN/ (for CPU cycles and instructions), and writes bench/TARGET/ (or DIR): README.md,
 measurements.tsv, summary.tsv, and light and dark SVG figures. It measures nothing: timing,
 qualification, and correctness checks belong to tools/ (see tools/README.md). Standard library only.
 """
@@ -22,30 +22,44 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 
 # ---- what the report covers ----
 
-FORMATS = ('gzip', 'zlib', 'deflate', 'bgzf')
-FORMAT_NAME = {'gzip': 'gzip', 'zlib': 'zlib', 'deflate': 'raw DEFLATE', 'bgzf': 'BGZF'}
+FORMATS = ('gzip', 'zlib', 'deflate', 'bgzf', 'zstd')
+FORMAT_NAME = {'gzip': 'gzip', 'zlib': 'zlib', 'deflate': 'raw DEFLATE', 'bgzf': 'BGZF', 'zstd': 'zstd'}
 LANES = ('fast', 'even', 'dense')
+# The level numbers zipir's adapters take for its three presets. Reports name the presets; the peers' lane levels
+# are on each row.
 LANE_LEVEL = {'fast': 1, 'even': 5, 'dense': 9}
 CLASSES = ('small', 'medium')  # sanity files mostly measure process start-up
 CATEGORY_NAME = {'sequencing': 'Sequencing', 'ms': 'Mass spectrometry', 'generalized': 'General'}
 SIZE_TIE = 0.01  # "no larger than zipir's output": within +1%
+# zstd CLI runs the same libzstd engine as the libzstd row, so figures leave it to the tables (summary excepted).
+TABLES_ONLY = ('zstd-cli',)
+# Tools written in Rust or Go: a peer list with them is described as peer tools, not C tools.
+NON_C_FAMILIES = ('rust-zstd', 'structured-zstd', 'zrip', 'zefiro', 'klauspost-zstd')
+TABLES_ONLY_NOTE = 'Only in the tables: zstd CLI, which runs the libzstd engine from a command line.'
 
 # Tool families: one color and marker per tool, whatever container its adapter writes.
 FAMILY = {
-    'zipir-gzip': 'zipir', 'zipir-zlib': 'zipir', 'zipir-deflate': 'zipir', 'zipir-bgzf': 'zipir',
+    'zipir-gzip': 'zipir', 'zipir-zlib': 'zipir', 'zipir-deflate': 'zipir', 'zipir-bgzf': 'zipir', 'zipir-zstd': 'zipir',
     'zlib-ng': 'zlib-ng', 'zlib-ng-zlib': 'zlib-ng', 'zlib-ng-deflate': 'zlib-ng',
-    'igzip': 'igzip', 'std-gzip': 'zig-std', 'std-zlib': 'zig-std',
+    'igzip': 'igzip', 'std-gzip': 'zig-std', 'std-zlib': 'zig-std', 'std-zstd': 'zig-std',
     'bgzip-libdeflate': 'bgzip-libdeflate', 'bgzip-zlib-ng': 'bgzip-zlib-ng',
     'libdeflate-gzip': 'libdeflate', 'zflate-zlib': 'zflate', 'zflate-bgzf': 'zflate',
+    'zstd-cli': 'zstd-cli', 'libzstd': 'libzstd', 'rust-zstd': 'rust-zstd', 'structured-zstd': 'structured-zstd',
+    'klauspost-zstd': 'klauspost-zstd', 'zrip': 'zrip', 'zefiro': 'zefiro',
 }
 FAMILY_NAME = {
     'zipir': 'zipir', 'zlib-ng': 'zlib-ng', 'igzip': 'ISA-L igzip', 'zig-std': 'Zig std',
     'bgzip-libdeflate': 'bgzip + libdeflate', 'bgzip-zlib-ng': 'bgzip + zlib-ng',
     'libdeflate': 'libdeflate CLI (full buffer)', 'zflate': 'zflate (full buffer)',
+    'zstd-cli': 'zstd CLI', 'libzstd': 'libzstd', 'rust-zstd': 'rust-zstd', 'structured-zstd': 'structured-zstd',
+    'klauspost-zstd': 'klauspost-zstd', 'zrip': 'zrip', 'zefiro': 'zefiro (decode)',
 }
-FAMILY_ORDER = ('zipir', 'zlib-ng', 'igzip', 'zig-std', 'bgzip-libdeflate', 'bgzip-zlib-ng', 'libdeflate', 'zflate')
+FAMILY_ORDER = ('zipir', 'zlib-ng', 'igzip', 'zig-std', 'bgzip-libdeflate', 'bgzip-zlib-ng', 'libdeflate', 'zflate',
+                'zstd-cli', 'libzstd', 'rust-zstd', 'structured-zstd', 'klauspost-zstd', 'zrip', 'zefiro')
 MARKER = {'zipir': 'circle', 'zlib-ng': 'square', 'igzip': 'triangle', 'zig-std': 'diamond',
-          'bgzip-libdeflate': 'square', 'bgzip-zlib-ng': 'triangle', 'libdeflate': 'diamond', 'zflate': 'diamond'}
+          'bgzip-libdeflate': 'square', 'bgzip-zlib-ng': 'triangle', 'libdeflate': 'diamond', 'zflate': 'diamond',
+          'zstd-cli': 'diamond', 'libzstd': 'diamond', 'rust-zstd': 'pentagon', 'structured-zstd': 'triangle',
+          'klauspost-zstd': 'square', 'zrip': 'hexagon', 'zefiro': 'triangle-down'}
 
 # zipir wears Zig's orange-yellow (#F7A41D). Light mode uses #E08E0B, the same hue one step darker, which passes
 # every check of the dataviz palette validator; its 2.5:1 contrast is relieved by direct labels and tables.
@@ -59,15 +73,21 @@ THEMES = {
         'axis': '#c3c2b7', 'peer_zone': '#f2f1ed', 'zipir_zone': '#fdf2de',
         'zipir': '#e08e0b', 'zlib-ng': '#2a78d6', 'igzip': '#1baf7a', 'zig-std': '#898781',
         'bgzip-libdeflate': '#4a3aa7', 'bgzip-zlib-ng': '#e87ba4', 'libdeflate': '#4a3aa7', 'zflate': '#008300',
+        'zstd-cli': '#029571', 'libzstd': '#4a3aa7', 'rust-zstd': '#e34948', 'structured-zstd': '#85311b',
+        'klauspost-zstd': '#18affd', 'zrip': '#26d193', 'zefiro': '#b150cd',
     },
     'dark': {
         'surface': '#1a1a19', 'ink': '#ffffff', 'ink2': '#c3c2b7', 'muted': '#898781', 'grid': '#2c2c2a',
         'axis': '#383835', 'peer_zone': '#222221', 'zipir_zone': '#2b2416',
         'zipir': '#f7a41d', 'zlib-ng': '#3987e5', 'igzip': '#199e70', 'zig-std': '#898781',
         'bgzip-libdeflate': '#9085e9', 'bgzip-zlib-ng': '#d55181', 'libdeflate': '#9085e9', 'zflate': '#14a01e',
+        'zstd-cli': '#e056b5', 'libzstd': '#9085e9', 'rust-zstd': '#bb081a', 'structured-zstd': '#8a26a5',
+        'klauspost-zstd': '#2e9d70', 'zrip': '#f75642', 'zefiro': '#2c5fdc',
     },
 }
 FONT = 'system-ui, -apple-system, &quot;Segoe UI&quot;, Helvetica, Arial, sans-serif'
+POLYGON_SIDES = {'pentagon': 5, 'hexagon': 6}
+LEGEND_ROW = 20
 
 
 # ---- data ----
@@ -93,7 +113,8 @@ def load(run):
                 subjects.append(dict(zip(header, line.split('\t'))))
         results = json.loads(tsv.with_suffix('.json').read_text())['results']
         for s, r in zip(subjects, results):
-            key = (head['format'], head['op'], head['category'], head['class'], s['tool'], s['level'])
+            key = (head['format'], head['op'], head['category'], head['class'], s['tool'], s['level'],
+                   pathlib.Path(head['input']).name)
             counters[key] = (r['cpu_cycles']['median'], r['instructions']['median'], r['wall_time']['min'],
                              r['wall_time']['max'], r['peak_rss']['max'])
         meta.setdefault('host', head.get('host'))
@@ -119,7 +140,7 @@ def load(run):
             r['lane'] = 'even'
         r['family'] = FAMILY[r['tool']]
         r['spread_pct'] = 100 * (r['wall_q3_ns'] / r['wall_q1_ns'] - 1)
-        c = counters.get((r['format'], r['op'], r['category'], r['class'], r['tool'], r['level']))
+        c = counters.get((r['format'], r['op'], r['category'], r['class'], r['tool'], r['level'], r['file']))
         r['cycles'], r['instructions'], r['wall_min_ns'], r['wall_max_ns'], r['rss_max_bytes'] = c or (None,) * 5
     return rows, meta
 
@@ -129,15 +150,19 @@ def gmean(values):
     return math.exp(sum(map(math.log, values)) / len(values)) if values else None
 
 
-def input_label(r, short=False):
+def input_label(r, short=False, level=False):
+    """Input name and size. zstd decode rows name their level file (.l1.zst); `level` adds that level to the label."""
     name = r['file']
     kind = {
         'DRR003897.fastq': 'FASTQ', 'SRR389222_sub1.fastq': 'FASTQ', 'chr21.bam': 'BAM',
         'hapmap_3.pop_stratified_chr21.vcf': 'VCF', 'PRIDE_Exp_Complete_Ac_22134.xml': 'PRIDE XML',
         '55merge_tandem.mzid': 'mzIdentML', 'cantrbry.tar': 'Canterbury tar', 'silesia.tar': 'Silesia tar',
     }
-    stem = re.sub(r'\.(gz|zlib|deflate)$', '', name)
+    stem = re.sub(r'\.(gz|zlib|deflate|l\d+\.zst)$', '', name)
     label = kind.get(stem, stem)
+    zstd_level = re.search(r'\.l(\d+)\.zst$', name)
+    if level and zstd_level and r['op'] == 'decompress':  # a compress batch reads the level 3 file for every level
+        label += f', zstd level {zstd_level.group(1)}'
     size = r['plain_bytes'] / 1e6
     return label if short else f'{label}, {size:.1f} MB'
 
@@ -191,6 +216,17 @@ def text_width(text, size):
     return 0.56 * size * len(text)
 
 
+def legend_rows(families, extra_labels=(), x=28, right=None):
+    """How many rows Svg.legend uses for these entries, so a figure can size its height."""
+    rows, pos = 1, x
+    for label in [FAMILY_NAME[f] for f in families] + list(extra_labels):
+        width = 30 + text_width(label, 12)
+        if right and pos > x and pos + width > right:
+            rows, pos = rows + 1, x
+        pos += width
+    return rows
+
+
 class Svg:
     def __init__(self, width, height, theme, title, desc):
         self.w, self.h, self.t = width, height, THEMES[theme]
@@ -230,21 +266,34 @@ class Svg:
             s = r * 1.25
             self.add(f'<path d="M{x:.1f},{y - s * 1.1:.1f} L{x + s:.1f},{y + s * 0.8:.1f} L{x - s:.1f},{y + s * 0.8:.1f} Z" '
                      f'fill="{fill}" {stroke} stroke-linejoin="round">{tip}</path>')
+        elif shape == 'triangle-down':
+            s = r * 1.25
+            self.add(f'<path d="M{x:.1f},{y + s * 1.1:.1f} L{x + s:.1f},{y - s * 0.8:.1f} L{x - s:.1f},{y - s * 0.8:.1f} Z" '
+                     f'fill="{fill}" {stroke} stroke-linejoin="round">{tip}</path>')
+        elif shape in POLYGON_SIDES:
+            s = r * 1.3
+            pts = ' '.join(f'{x + s * math.cos(math.radians(-90 + 360 * k / POLYGON_SIDES[shape])):.1f},'
+                           f'{y + s * math.sin(math.radians(-90 + 360 * k / POLYGON_SIDES[shape])):.1f}'
+                           for k in range(POLYGON_SIDES[shape]))
+            self.add(f'<polygon points="{pts}" fill="{fill}" {stroke} stroke-linejoin="round">{tip}</polygon>')
         else:
             s = r * 1.3
             self.add(f'<path d="M{x:.1f},{y - s:.1f} L{x + s:.1f},{y:.1f} L{x:.1f},{y + s:.1f} L{x - s:.1f},{y:.1f} Z" '
                      f'fill="{fill}" {stroke} stroke-linejoin="round">{tip}</path>')
 
-    def legend(self, x, y, families, extra_items=()):
-        for fam in families:
-            self.marker(x + 6, y - 4, fam)
-            self.text(x + 18, y, FAMILY_NAME[fam], 12, 'ink2')
-            x += 30 + text_width(FAMILY_NAME[fam], 12)
-        for draw, label in extra_items:
+    def legend(self, x, y, families, extra_items=(), right=None):
+        """Entries in one row, or wrapped onto rows below when an entry would pass `right`. Returns the last row's y."""
+        x0 = x
+        items = [(FAMILY_NAME[f], lambda px, py, f=f: self.marker(px, py, f)) for f in families]
+        items += [(label, draw) for draw, label in extra_items]
+        for label, draw in items:
+            width = 30 + text_width(label, 12)
+            if right and x > x0 and x + width > right:
+                x, y = x0, y + LEGEND_ROW
             draw(x + 6, y - 4)
             self.text(x + 18, y, label, 12, 'ink2')
-            x += 30 + text_width(label, 12)
-        return x
+            x += width
+        return y
 
     def save(self, path):
         self.add('</svg>')
@@ -281,12 +330,15 @@ def figure_summary(summary, meta, theme, path):
     row_h = 27
     rows = []
     for op in ('decompress', 'compress'):
-        rows.append(('header', 'Decompression' if op == 'decompress' else 'Compression, by level'))
+        rows.append(('header', 'Decompression' if op == 'decompress' else 'Compression, by preset'))
         for s in summary:
             if s['op'] == op:
                 rows.append(('row', s))
     top = 124
-    h = top + sum(34 if kind == 'header' else row_h for kind, _ in rows) + 108
+    shown_fams = [f for f in FAMILY_ORDER if f in {e['family'] for row in summary for e in (row['fastest'], row['equal']) if e}]
+    summary_keys = ['zipir = 1.0', 'hollow: fastest peer with output no larger']
+    wrap = (legend_rows(shown_fams, summary_keys, x=left, right=w - 28) - 1) * LEGEND_ROW
+    h = top + sum(34 if kind == 'header' else row_h for kind, _ in rows) + 108 + wrap
     svg = Svg(w, h, theme, 'zipir against the fastest peer, by path',
               'For each format, operation, and level: the fastest single-threaded peer relative to zipir, and for '
               'compression the fastest peer whose output is no larger than zipir\'s.')
@@ -325,7 +377,7 @@ def figure_summary(summary, meta, theme, path):
             svg.line(left, cy + 7, w - 28, cy + 7, 'grid')
             continue
         s = item
-        label = FORMAT_NAME[s['format']] + (f', level {LANE_LEVEL[s["lane"]]}' if s['lane'] else '')
+        label = FORMAT_NAME[s['format']] + (f', {s["lane"]}' if s['lane'] else '')
         svg.text(left + 12, cy + 4, label, 13, 'ink2')
         f, e = s['fastest'], s['equal']
         same = e is not None and (e['tool'], e['level']) == (f['tool'], f['level'])
@@ -350,10 +402,9 @@ def figure_summary(summary, meta, theme, path):
     ly = plot_bottom + 70
     zipir_key = (lambda px, py: svg.line(px + 6, py - 9, px + 6, py + 3, 'zipir', 2), 'zipir = 1.0')
     hollow_key = (lambda px, py: svg.marker(px, py, 'zig-std', 5, hollow=True), 'hollow: fastest peer with output no larger')
-    shown = {e['family'] for row in summary for e in (row['fastest'], row['equal']) if e}
-    svg.legend(left, ly, [f for f in FAMILY_ORDER if f in shown], [zipir_key, hollow_key])
+    svg.legend(left, ly, shown_fams, [zipir_key, hollow_key], right=w - 28)
     rss = max(s['zipir_rss_mib'] for s in summary)
-    svg.text(left, ly + 24, f'zipir peaks at {rss:.1f} MiB of memory on every path. "No larger": output within 1% of zipir\'s. '
+    svg.text(left, ly + 24 + wrap, f'zipir peaks at {rss:.1f} MiB of memory on every path. "No larger": output within 1% of zipir\'s. '
              'Levels are each tool\'s fast, even, and dense settings on its own scale; the full report has every value.', 12, 'muted')
     svg.save(path)
 
@@ -374,6 +425,8 @@ def level_label(svg, placed, x, y, text):
 
 def figure_tradeoff(rows, fmt, theme, path):
     comp = [r for r in rows if r['format'] == fmt and r['op'] == 'compress' and r['class'] in CLASSES]
+    left_out = any(r['family'] in TABLES_ONLY for r in comp)
+    comp = [r for r in comp if r['family'] not in TABLES_ONLY]
     inputs = []
     for cat in ('sequencing', 'ms', 'generalized'):
         for cls in ('medium', 'small'):
@@ -425,10 +478,12 @@ def figure_tradeoff(rows, fmt, theme, path):
             for p in pts:
                 svg.marker(X(p['mbs']), Y(p['ratio']), fam,
                            tip=f'{FAMILY_NAME[fam]} level {p["level"]}: {p["mbs"]:.1f} MB/s, ratio {p["ratio"]:.3f}')
-                level_label(svg, placed, X(p['mbs']), Y(p['ratio']), p['level'])
+                level_label(svg, placed, X(p['mbs']), Y(p['ratio']), PRESET_NAME.get(p['level'], p['level']) if fam == 'zipir' else p['level'])
         svg.text(x0 + pw / 2, top + ph + 36, 'MB/s, log scale', 11, 'ink2', 'middle')
     svg.text(24, top + ph / 2, 'compression ratio', 11, 'ink2', 'middle',
              extra=f'transform="rotate(-90 24 {top + ph / 2})"')
+    if left_out:
+        svg.text(28, h - 38, TABLES_ONLY_NOTE, 12, 'muted')
     svg.text(28, h - 20, 'Ratio is plaintext bytes / compressed bytes. MB/s is plaintext MB (10^6 bytes) per second of '
              'median wall time. Each panel has its own scales.', 12, 'muted')
     svg.save(path)
@@ -461,7 +516,7 @@ def nice_log_ticks(lo, hi):
 # ---- figure 3: decompression throughput ----
 
 def figure_decode(rows, theme, path):
-    dec = [r for r in rows if r['op'] == 'decompress' and r['class'] == 'medium']
+    dec = level_means([r for r in rows if r['op'] == 'decompress' and r['class'] == 'medium' and r['family'] not in TABLES_ONLY])
     pw, gap, left, top = 420, 44, 150, 110
     bar, bar_gap, group_gap = 11, 3, 16
     panels = []
@@ -472,12 +527,16 @@ def figure_decode(rows, theme, path):
             g = sorted((r for r in sel if r['category'] == cat), key=lambda r: FAMILY_ORDER.index(r['family']))
             if g:
                 groups.append((cat, g))
-        panels.append((fmt, groups))
+        if groups:
+            panels.append((fmt, groups))
     panel_h = max(sum(len(g) * (bar + bar_gap) + group_gap for _, g in groups) for _, groups in panels) + 30
     w = left + 2 * pw + gap + 40
-    h = top + 2 * panel_h + 60
+    families = [f for f in FAMILY_ORDER if f not in TABLES_ONLY and any(r['family'] == f for r in dec)]
+    legend_wrap = (legend_rows(families, x=28, right=w - 28) - 1) * LEGEND_ROW
+    top += legend_wrap
+    n_rows = (len(panels) + 1) // 2
+    h = top + n_rows * panel_h + 60
     maxv = max(r['mbs'] for r in dec) * 1.08
-    families = [f for f in FAMILY_ORDER if any(r['family'] == f for r in dec)]
     svg = Svg(w, h, theme, 'Decompression throughput', 'MB/s of decoded output on the medium corpus files, per format.')
     svg.text(28, 38, 'Decompression throughput on the medium files', 20, weight=650)
     full = [FAMILY_NAME[f].replace(' (full buffer)', '') for f in FAMILY_ORDER
@@ -486,7 +545,7 @@ def figure_decode(rows, theme, path):
         'Every decoder here streams'
     svg.text(28, 62, f'MB/s of decoded output, higher is better. {streams}, and all read the same file.',
              13, 'ink2')
-    svg.legend(28, 88, families)
+    svg.legend(28, 88, families, right=w - 28)
     for i, (fmt, groups) in enumerate(panels):
         col, row = i % 2, i // 2
         x0 = left + col * (pw + gap)
@@ -494,9 +553,10 @@ def figure_decode(rows, theme, path):
         X = lambda v: x0 + v / maxv * (pw - 60)
         svg.text(x0 - 120, y0 + 12, FORMAT_NAME[fmt], 14, 'ink', weight=650)
         y = y0 + 22
+        bottom = i + 2 >= len(panels)  # the lowest panel of its column carries the value labels
         for tick in nice_ticks(0, maxv, 5):
             svg.line(X(tick), y0 + 18, X(tick), y0 + panel_h - 20, 'grid')
-            if row == 1:
+            if bottom:
                 svg.text(X(tick), y0 + panel_h - 4, f'{tick:g}', 11, 'muted', 'middle')
         for cat, g in groups:
             svg.text(x0 - 10, y + (len(g) * (bar + bar_gap)) / 2 + 4, input_label(g[0], short=True), 12, 'ink2', 'end')
@@ -511,6 +571,8 @@ def figure_decode(rows, theme, path):
                 y += bar + bar_gap
             y += group_gap
         svg.line(x0, y0 + 18, x0, y - group_gap + 2, 'axis')
+    if any(r['family'] in TABLES_ONLY for r in rows if r['op'] == 'decompress' and r['class'] == 'medium'):
+        svg.text(left + pw + gap / 2, h - 40, TABLES_ONLY_NOTE, 12, 'muted', 'middle')
     svg.text(left + pw + gap / 2, h - 22, 'MB/s. Values are shown for zipir and for the fastest tool on each file; '
              'the report tables list every value.', 12, 'muted', 'middle')
     svg.save(path)
@@ -519,10 +581,11 @@ def figure_decode(rows, theme, path):
 # ---- figure 4: memory ----
 
 def figure_memory(rows, theme, path):
-    sel = [r for r in rows if r['class'] in CLASSES]
+    sel = [r for r in rows if r['class'] in CLASSES and r['family'] not in TABLES_ONLY]
     fams = [f for f in FAMILY_ORDER if any(r['family'] == f for r in sel)]
     left, top, pw, row_h = 190, 110, 560, 34
-    w, h = left + pw + 190, top + len(fams) * row_h + 84
+    notes = [TABLES_ONLY_NOTE] if any(r['family'] in TABLES_ONLY for r in rows if r['class'] in CLASSES) else []
+    w, h = left + pw + 190, top + len(fams) * row_h + 84 + 18 * len(notes)
     mib = [r['rss_median_bytes'] / 1048576 for r in sel]
     lo_x, hi_x = 10 ** (math.floor(math.log10(min(mib)) * 4) / 4), 10 ** (math.ceil(math.log10(max(mib)) * 4) / 4)
     X = log_scale(lo_x, hi_x, left, left + pw)
@@ -548,6 +611,8 @@ def figure_memory(rows, theme, path):
             svg.marker(X(statistics_median(dec)), cy, fam, tip=f'decompression median {statistics_median(dec):.2f} MiB')
         span = f'{min(vals):.2f} to {max(vals):.2f}' if max(vals) < 1 else f'{min(vals):.1f} to {max(vals):.1f}'
         svg.text(left + pw + 14, cy + 4, f'{span} MiB', 12, 'ink2')
+    for k, note in enumerate(notes):
+        svg.text(28, h - 38, note, 12, 'muted')
     svg.text(28, h - 20, 'Whole-process RSS counts the runtime and libc, not only codec state; zipir and Zig std are static '
              'Zig programs. zflate holds the whole input.', 12, 'muted')
     svg.save(path)
@@ -555,7 +620,7 @@ def figure_memory(rows, theme, path):
 
 def figure_memory_summary(rows, meta, theme, path):
     """Each tool's peak memory on every format and operation, in the summary figure's layout, for the main README."""
-    sel = [r for r in rows if r['class'] in CLASSES]
+    sel = [r for r in rows if r['class'] in CLASSES and r['family'] not in TABLES_ONLY]
     w = 1180
     left, plot_l, plot_r, col1 = 28, 236, 566, 600
     row_h = 27
@@ -567,7 +632,11 @@ def figure_memory_summary(rows, meta, theme, path):
             if items:
                 groups.append(('row', (fmt, op, items)))
     top = 124
-    h = top + sum(34 if kind == 'header' else row_h for kind, _ in groups) + 124
+    seen = {r['family'] for r in sel}
+    legend_fams = [f for f in FAMILY_ORDER if f in seen and f != 'zig-std']
+    legend_keys = [FAMILY_NAME['zig-std'] + ' (outline)'] if 'zig-std' in seen else []
+    wrap = (legend_rows(legend_fams, legend_keys, x=left, right=w - 28) - 1) * LEGEND_ROW
+    h = top + sum(34 if kind == 'header' else row_h for kind, _ in groups) + 124 + wrap
     svg = Svg(w, h, theme, 'Peak memory on every path',
               'Median peak resident memory of the whole process for each tool, format, and operation.')
     svg.text(left, 38, 'Peak memory on every path', 20, weight=650)
@@ -593,7 +662,6 @@ def figure_memory_summary(rows, meta, theme, path):
     svg.text((plot_l + plot_r) / 2, plot_bottom + 36, 'peak memory, MiB, log scale', 12, 'ink2', 'middle')
     svg.text(plot_l + 6, plot_top - 9, 'less memory', 11, 'muted')
     svg.text(col1, plot_top - 9, 'zipir against the peers', 11, 'muted', weight=600)
-    families_seen = []
     for kind, item, cy in placed:
         if kind == 'header':
             svg.text(left, cy, item, 13, 'ink', weight=650)
@@ -613,8 +681,6 @@ def figure_memory_summary(rows, meta, theme, path):
         peer_x, nudge = [], 0
         for fam in order:
             vals = by_family[fam]
-            if fam not in families_seen:
-                families_seen.append(fam)
             mx, my = X(statistics_median(vals)), cy
             if fam not in ('zipir', 'zig-std'):
                 if any(abs(mx - px) < 11 for px in peer_x):
@@ -630,7 +696,8 @@ def figure_memory_summary(rows, meta, theme, path):
         text = f'zipir {zipir:.2f} MiB'
         if c_peers:
             lo, hi = min(c_peers), max(c_peers)
-            noun = 'C peers' if len(c_peers) > 1 else 'C peer'
+            kind = '' if fmt == 'zstd' else 'C '  # the zstd peers include Rust and Go tools
+            noun = f'{kind}peers' if len(c_peers) > 1 else f'{kind}peer'
             mib = f'{lo:.1f} MiB' if f'{lo:.1f}' == f'{hi:.1f}' else f'{lo:.1f} to {hi:.1f} MiB'
             more = f'{lo / zipir:.1f}x' if f'{lo / zipir:.1f}' == f'{hi / zipir:.1f}' else f'{lo / zipir:.1f}x to {hi / zipir:.1f}x'
             text += f'; {noun} {mib}, {more} more'
@@ -640,13 +707,14 @@ def figure_memory_summary(rows, meta, theme, path):
             text += f'; Zig std {statistics_median(by_family["zig-std"]):.2f} MiB'
         svg.text(col1, cy + 4, text, 12, 'ink')
     ly = plot_bottom + 70
-    zig_key = (lambda px, py: svg.marker(px, py, 'zig-std', 6, hollow=True, see_through=True), FAMILY_NAME['zig-std'] + ' (outline)')
-    svg.legend(left, ly, [f for f in FAMILY_ORDER if f in families_seen and f != 'zig-std'],
-               [zig_key] if 'zig-std' in families_seen else [])
-    svg.text(left, ly + 24, 'Whole-process peak: zipir and the Zig std adapter are static Zig programs and the other tools load '
+    zig_key = (lambda px, py: svg.marker(px, py, 'zig-std', 6, hollow=True, see_through=True), legend_keys[0] if legend_keys else '')
+    svg.legend(left, ly, legend_fams, [zig_key] if 'zig-std' in seen else [], right=w - 28)
+    zipir_mib = statistics_median([r['rss_median_bytes'] / 1048576 for r in sel if r['family'] == 'zipir'])
+    others = 'most other tools' if any(r['format'] == 'zstd' for r in sel) else 'the other tools'
+    svg.text(left, ly + 24 + wrap, f'Whole-process peak: zipir and the Zig std adapter are static Zig programs and {others} load '
              'libc, so part of the gap is the process, not the codec. zflate holds the whole input.', 12, 'muted')
-    svg.text(left, ly + 42, 'zipir keeps each stream in one fixed workspace, so its peak does not grow with the input: 0.6 MiB on '
-             'small and medium files alike.', 12, 'muted')
+    svg.text(left, ly + 42 + wrap, f'zipir keeps each stream in one fixed workspace, so its peak does not grow with the input: '
+             f'{zipir_mib:.1f} MiB on small and medium files alike.', 12, 'muted')
     svg.save(path)
 
 
@@ -804,6 +872,24 @@ def equivalents_table(rows, peers, fmt):
                     out, ['---', '---:', '---:'] + ['---'] * len(spec['families']))
 
 
+def level_means(rows):
+    """One row per input and tool: where an input has several files (the zstd level files), the geometric mean of
+    their MB/s and time ratio. Single-file rows pass through unchanged."""
+    groups = defaultdict(list)
+    for r in rows:
+        groups[(r['format'], r['op'], r['category'], r['class'], r['tool'], r['level'])].append(r)
+    out = []
+    for items in groups.values():
+        if len(items) == 1:
+            out.append(items[0])
+            continue
+        mean = dict(items[0])
+        mean['mbs'] = gmean([i['mbs'] for i in items])
+        mean['time_vs_zipir'] = gmean([i['time_vs_zipir'] for i in items])
+        out.append(mean)
+    return out
+
+
 def statistics_median(values):
     v = sorted(values)
     n = len(v)
@@ -831,6 +917,10 @@ def fmt_ratio(v):
 
 
 def write_readme(target, rows, summary, meta, out):
+    formats = [f for f in FORMATS if any(r['format'] == f for r in rows)]
+    has_zstd = 'zstd' in formats
+    silesia = join_names(FORMAT_NAME[f] for f in formats
+                         if any(r['format'] == f and r['category'] == 'generalized' and r['class'] == 'medium' for r in rows))
     L = []
     L.append(f'# zipir benchmark: {target}')
     L.append('')
@@ -850,14 +940,14 @@ def write_readme(target, rows, summary, meta, out):
     L.append('Each row compares zipir with every peer on the same path and names the fastest one; its marker sits left '
              'of 1.0 when the peer is faster. For compression, the fastest peer is often fast because it writes larger '
              'output, so a hollow marker shows the fastest peer whose output is no larger than zipir\'s (within 1%). '
-             '"Level 1" compares each tool\'s fast level, "5" even, and "9" dense, on each tool\'s own scale '
+             'Each row compares zipir\'s preset with the level each tool runs in that lane, on the tool\'s own scale '
              '([Levels](#levels)).')
     L.append('')
     tab = []
     for s in summary:
         f, e = s['fastest'], s['equal']
         path = f"{FORMAT_NAME[s['format']]} {s['op']}"
-        lvl = str(LANE_LEVEL[s['lane']]) if s['lane'] else ''
+        lvl = s['lane'] or ''
         fl = f'{FAMILY_NAME[f["family"]]}' + (f' {f["level"]}' if f['level'] != '-' else '')
         row = [path, lvl, fl, f'{f["time"]:.2f} ({f["time_lo"]:.2f} to {f["time_hi"]:.2f})',
                size_phrase(f['size']) if s['op'] == 'compress' else '']
@@ -867,9 +957,9 @@ def write_readme(target, rows, summary, meta, out):
             row.append('')
         row.append(f'{s["zipir_mbs_lo"]:.0f} to {s["zipir_mbs_hi"]:.0f}')
         tab.append(row)
-    L.append(md_table(['Path', 'Level', 'Fastest peer', 'Peer time / zipir (range)', 'Its output',
+    L.append(md_table(['Path', 'Preset', 'Fastest peer', 'Peer time / zipir (range)', 'Its output',
                        'Fastest peer no larger than zipir', 'zipir MB/s'], tab,
-                      ['---', '---:', '---', '---:', '---:', '---', '---:']))
+                      ['---', '---', '---', '---:', '---:', '---', '---:']))
     L.append('')
     L.append('### Reading the summary')
     L.append('')
@@ -888,10 +978,13 @@ def write_readme(target, rows, summary, meta, out):
     L.append('')
     L.append(picture('tradeoff-bgzf', 'BGZF compression speed against compression ratio'))
     L.append('')
+    if has_zstd:
+        L.append(picture('tradeoff-zstd', 'zstd compression speed against compression ratio'))
+        L.append('')
     L.append('Each cell: MB/s, compression ratio. Peer cells add their time relative to zipir at the same level '
              '(below 1x is faster) and their output size relative to zipir\'s (+ is larger).')
     L.append('')
-    for fmt in FORMATS:
+    for fmt in formats:
         folded = fmt in ('zlib', 'deflate')
         if folded:
             L.append(f'<details><summary><b>{FORMAT_NAME[fmt]} compression</b> (same engines as gzip)</summary>')
@@ -912,7 +1005,10 @@ def write_readme(target, rows, summary, meta, out):
     L.append('')
     L.append('Each cell: MB/s of decoded output; peer cells add their time relative to zipir (below 1x is faster).')
     L.append('')
-    for fmt in FORMATS:
+    if has_zstd:
+        L.append(ZSTD_DECODE)
+        L.append('')
+    for fmt in formats:
         L.append(f'### {FORMAT_NAME[fmt]} decompression')
         L.append('')
         L.append(decode_table(rows, fmt))
@@ -957,18 +1053,15 @@ def write_readme(target, rows, summary, meta, out):
     L.append('')
     L.append('### Levels')
     L.append('')
-    L.append(md_table(['Tool', 'fast', 'even', 'dense', 'Scale'], [
-        ['zipir', '1', '5', '9', '1, 5, 9 (the only levels)'],
-        ['zlib-ng', '1', '5', '9', '0 to 9'],
-        ['ISA-L igzip', '0', '1', '2', '0 to 3; level 3 was not on its own speed-size frontier'],
-        ['Zig std', '1', '5', '9', '1 to 9'],
-        ['bgzip + libdeflate', '1', '5', '9', 'bgzip -l 0 to 9; htslib maps 1, 5, 9 to libdeflate 1, 6, 12'],
-        ['bgzip + zlib-ng', '1', '5', '9', 'bgzip -l 0 to 9'],
-        ['zflate', '1', '6', '12', '1 to 12; the libdeflate levels bgzip maps 1, 5, 9 to'],
-    ]))
+    levels = levels_rows(rows)
+    L.append(md_table(['Tool', 'fast', 'even', 'dense', 'Levels run'], levels))
     L.append('')
-    L.append('Peer levels were chosen from peer-only measurements, never from a zipir result.')
+    # A run timed under the lanes tools/peers.tsv lists today gets the lane rule and the levels left out.
+    L.extend(LEVELS_NOTES if all(row[4] for row in levels) else [LEVELS_CHOSEN])
     L.append('')
+    if any(r['family'] == 'zrip' and r['op'] == 'compress' for r in rows):
+        L.append(ZRIP_LANES)
+        L.append('')
     L.append('## Inputs')
     L.append('')
     L.append(inputs_table(rows))
@@ -978,9 +1071,12 @@ def write_readme(target, rows, summary, meta, out):
              'differs from the FASTQ of the other formats. Sanity-class files (under 120 KB) are measured but left out '
              'of the summary, since process start-up dominates them.')
     L.append('')
+    if has_zstd:
+        L.append(ZSTD_INPUTS)
+        L.append('')
     L.append('## Method')
     L.append('')
-    L.extend(METHOD)
+    L.extend(m.replace(ZSTD_REF[0], ZSTD_REF[1]) if has_zstd else m for m in METHOD)
     if meta.get('splice'):
         sp = meta['splice']
         runs = ', '.join(f'`{n}`' for n in sp['new'].split())
@@ -999,7 +1095,10 @@ def write_readme(target, rows, summary, meta, out):
     L.append('')
     L.append('## Tools and versions')
     L.append('')
-    L.extend(TOOLS_TEXT)
+    tools = [t.replace('the four `tools/` adapters (`zipir-gzip`, `-zlib`, `-deflate`, `-bgzf`)',
+                       'the five `tools/` adapters (`zipir-gzip`, `-zlib`, `-deflate`, `-bgzf`, `-zstd`)')
+             for t in TOOLS_TEXT] if has_zstd else TOOLS_TEXT
+    L.extend(tools + (ZSTD_TOOLS if has_zstd else []))
     L.append('')
     L.append('## Run conditions')
     L.append('')
@@ -1014,7 +1113,7 @@ def write_readme(target, rows, summary, meta, out):
     L.append('')
     L.append('## Limits')
     L.append('')
-    L.extend(LIMITS)
+    L.extend(line.replace('SILESIA_FORMATS', silesia) for line in LIMITS)
     L.append('')
     L.append('## Files')
     L.append('')
@@ -1057,6 +1156,89 @@ METHOD = [
     'design.',
 ]
 
+ZSTD_REF = ('match an independent reference (GNU gzip, Python zlib, or a BGZF block walker that shares no code with zipir), ',
+            'match an independent reference (GNU gzip, Python zlib, a BGZF block walker that shares no code with zipir, or '
+            '`zstd-cli -d` from the pinned libzstd 1.5.7), ')
+ZSTD_INPUTS = ('Each zstd input is three files, one per zstd level (1, 3 and 19) of the same plaintext. Every decoder reads '
+               'each of the three, and the compressors read the plaintext through the level 3 file. The inputs table lists '
+               'each file.')
+ZRIP_LANES = 'zrip has no level above 4, so its dense lane is level 4.'
+LEVELS_CHOSEN = 'Peer levels were chosen from peer-only measurements, never from a zipir result.'
+LEVELS_NOTES = [
+    'zipir has three presets and no numbered levels. A peer\'s `fast` is the first level of its scale, its `even` the '
+    'middle, and its `dense` its sweet spot: the last level that still buys 1% of size per doubling of time on these '
+    'kinds of data. The lanes were chosen from peer-only measurements, never from a zipir result.',
+    '',
+    'The levels above a sweet spot are not run, because each buys under 1% of size for about twice the time: zlib-ng 8 '
+    'and 9, libdeflate and zflate 11 and 12, `bgzip -l 9` with libdeflate and `-l 8` and 9 with zlib-ng, and zstd 12. '
+    'zstd 13 to 19 parse optimally with larger windows, a kind of encoder zipir does not have, so their numbers would '
+    'not describe its presets. igzip runs 0, 1 and 2: its level 3 helps some inputs and hurts others.',
+]
+ZSTD_DECODE = ('zstd cells average the three level files of each input. The values of each level file, kept apart, are in '
+               '`measurements.tsv`.')
+ZSTD_TOOLS = [
+    '- **zipir-zstd** at the commit above: its `tools/` adapter, which imports the library directly, at zipir\'s three '
+    'presets.',
+    '- **zstd CLI** 1.5.7 (`zstd-cli`, run with `-T1`) and **libzstd** 1.5.7 (C API, static, C adapter). The CLI is the '
+    'reference decoder: decoded bytes are compared with `zstd-cli -d`.',
+    '- **rust-zstd** 0.4.1 (no `parallel` feature), **structured-zstd** 0.4.3 (run-time kernels; it writes no content '
+    'checksum, so its frames are four bytes per file shorter), and **zrip** 0.8.24 (encoder levels -7 to 4; its dense lane '
+    'is level 4). All three are Rust crates.',
+    '- **klauspost/compress** 1.20.5, a Go zstd encoder and decoder built with GOAMD64=v3, one thread.',
+    '- **Decode only**: **zefiro** 1.0.0, a Rust decoder, and the Zig 0.16.0 standard library decoder (`std-zstd`), which '
+    'does not check content checksums.',
+]
+
+
+def scale_text(levels):
+    """A peers.tsv levels column in words: a range, or the listed levels."""
+    tokens = levels.split()
+    if len(tokens) == 1 and '-' in tokens[0]:
+        lo, hi = tokens[0].split('-')
+        return f'{lo} to {hi}'
+    nums = [int(t) for t in tokens]
+    if len(nums) > 2 and nums == list(range(nums[0], nums[-1] + 1)):
+        return f'{nums[0]} to {nums[-1]}'
+    return ', '.join(tokens)
+
+
+def levels_rows(rows):
+    """One row per tool timed in a lane: the level it ran in each lane, as this run recorded it, and the levels
+    tools/peers.tsv lets the harness run. A run timed under other lanes than peers.tsv now lists has no last column."""
+    scale = {}
+    for line in (ROOT / 'tools/peers.tsv').read_text().splitlines():
+        if not line or line.startswith('#') or line.startswith('tool\t'):
+            continue
+        tool, _fmt, _tier, levels = line.split('\t')[:4]
+        if levels != '-' and tool in FAMILY:
+            scale.setdefault(FAMILY[tool], levels)
+    lanes = defaultdict(lambda: defaultdict(set))
+    for r in rows:
+        if r['op'] == 'compress' and r['lane'] in LANES:
+            lanes[r['family']][r['lane']].add(int(r['level']))
+    out = []
+    for fam in FAMILY_ORDER:
+        if fam not in lanes:
+            continue
+        if fam == 'zipir':
+            out.append(['zipir', '`fast`', '`even`', '`dense`', 'three presets'])
+            continue
+        cells = [', '.join(str(v) for v in sorted(lanes[fam][lane])) for lane in LANES]
+        allowed = allowed_levels(scale.get(fam, ''))
+        timed = set().union(*lanes[fam].values())
+        out.append([FAMILY_NAME[fam].replace(' (full buffer)', ''), *cells, scale_text(scale[fam]) if timed <= allowed else ''])
+    return out
+
+
+def allowed_levels(levels):
+    """The set of levels a peers.tsv levels column names."""
+    tokens = levels.split()
+    if len(tokens) == 1 and re.fullmatch(r'\d+-\d+', tokens[0]):
+        lo, hi = tokens[0].split('-')
+        return set(range(int(lo), int(hi) + 1))
+    return {int(t) for t in tokens}
+
+
 TOOLS_TEXT = [
     '- **zipir** at the commit above: the four `tools/` adapters (`zipir-gzip`, `-zlib`, `-deflate`, `-bgzf`), '
     'which import the library directly. Zig 0.16.0, ReleaseFast, `-Dcpu=native`, stripped, single-threaded.',
@@ -1078,7 +1260,7 @@ LIMITS = [
     '- One machine, one CPU model. ARM64 and macOS are compile-tested only; their speed is not measured.',
     '- Large files (about 125 MB to 235 MB compressed) are not in this run, and BGZF on Silesia (generalized medium) is '
     'not either: its compression batch, dominated by `bgzip -l 9` (libdeflate 12) and zflate 12, did not finish within '
-    'the run\'s time limit, so its decompression batch did not run. Silesia is measured for gzip, zlib and raw DEFLATE.',
+    'the run\'s time limit, so its decompression batch did not run. Silesia is measured for SILESIA_FORMATS.',
     '- Peers outside this set (libdeflate\'s own CLI, GNU gzip, the host zlib, pigz, Rust flate2) passed the '
     'correctness checks on the sanity and small files but were not timed in this run.',
     '- zipir has three levels; peers offer more. The curves compare three points per tool, not full frontiers.',
@@ -1094,7 +1276,7 @@ def join_names(names):
 def noise_lines(rows):
     """The run's own noise checks, computed from the data rather than asserted."""
     sel = [r for r in rows if r['class'] in CLASSES]
-    batches = {(r['format'], r['op'], r['category'], r['class']) for r in sel}
+    batches = {(r['format'], r['op'], r['category'], r['class'], r['file']) for r in sel}
     spreads = [100 * (r['wall_q3_ns'] / r['wall_q1_ns'] - 1) for r in sel]
     over = [r for r in sel if 100 * (r['wall_q3_ns'] / r['wall_q1_ns'] - 1) > 6]
     zipir = {(r['format'], r['op'], r['category'], r['class'], r['level']): r['mbs'] for r in sel if r['family'] == 'zipir'}
@@ -1122,12 +1304,13 @@ def noise_lines(rows):
     clock = defaultdict(list)
     for r in sel:
         if r['family'] == 'zipir' and r['cycles'] and r['wall_median_ns']:
-            clock[(r['format'], r['op'], r['category'], r['class'])].append((r['cycles'] / r['wall_median_ns'], r))
+            clock[(r['format'], r['op'], r['category'], r['class'], r['file'])].append((r['cycles'] / r['wall_median_ns'], r))
     median = statistics_median([g for v in clock.values() for g, _ in v])
     shared = sorted((min(v, key=lambda t: t[0]) for v in clock.values() if min(g for g, _ in v) < 0.6 * median),
                     key=lambda t: t[0])
     if shared:
-        names = [f'{FORMAT_NAME[r["format"]]} {r["op"]}ion of {input_label(r, short=True)} ({g:.1f} GHz)' for g, r in shared]
+        names = [f'{FORMAT_NAME[r["format"]]} {r["op"]}ion of {input_label(r, short=True, level=True)} ({g:.1f} GHz)'
+                 for g, r in shared]
         lines.append(f'- **Shared core.** zipir\'s user-space cycles per wall second, {median:.2f} GHz at the median, '
                      f'fell below 60% of that in {len(shared)} batches: {"; ".join(names)}. There the pinned core was '
                      f'shared with other work, so their MB/s understate every tool\'s speed; their ratios hold, because '
@@ -1159,18 +1342,23 @@ def reading_lines(summary, rows):
             e = s['equal']
             if e is None:
                 clauses['no peer reaches zipir\'s output size on {}'].append(FORMAT_NAME[s['format']])
-            elif e['time'] > 1:
+            elif e['time'] > 0.98:  # a peer within 2% of zipir's time is level, not faster
                 clauses['no peer with output no larger than zipir\'s is faster on {}'].append(FORMAT_NAME[s['format']])
             else:
                 key = f'{FAMILY_NAME[e["family"]]} {e["level"]} is {1 / e["time"]:.2f}x faster at no larger output on {{}}'
                 clauses[key].append(FORMAT_NAME[s['format']])
         parts = [template.format(join_names(names)) for template, names in clauses.items()]
         f_any = min((s['fastest'] for s in items), key=lambda f: f['time'])
-        parts.append(f'the fastest peer at any size is {FAMILY_NAME[f_any["family"]]} {f_any["level"]}, '
-                     f'{1 / f_any["time"]:.1f}x faster with {100 * (f_any["size"] - 1):.0f}% larger output'
-                     if f_any['size'] > 1 else
-                     f'the fastest peer at any size is {FAMILY_NAME[f_any["family"]]} {f_any["level"]}, {1 / f_any["time"]:.1f}x faster')
-        out.append(f'Compression level {LANE_LEVEL[lane]} ({lane}): ' + '; '.join(parts) + '.')
+        peer = f'the fastest peer at any size is {FAMILY_NAME[f_any["family"]]} {f_any["level"]}'
+        larger = f' with {100 * (f_any["size"] - 1):.0f}% larger output' if f_any['size'] > 1 else ''
+        if f_any['time'] < 0.98:
+            parts.append(f'{peer}, {1 / f_any["time"]:.1f}x faster{larger}')
+        elif f_any['time'] <= 1.02:
+            parts.append(f'{peer}, level with zipir{larger}')
+        else:
+            smaller = f' for {100 * (1 - f_any["size"]):.0f}% smaller output' if f_any['size'] < 0.995 else ''
+            parts.append(f'{peer}, which takes {f_any["time"]:.2f}x zipir\'s time{larger or smaller}')
+        out.append(f'Compression at `{lane}`: ' + '; '.join(parts) + '.')
     mem = [r['rss_median_bytes'] / 1048576 for r in rows if r['class'] in CLASSES and r['family'] == 'zipir']
     peers = [r['rss_median_bytes'] / 1048576 for r in rows if r['class'] in CLASSES
              and r['family'] not in ('zipir', 'zig-std') and r['decode'] == 'streaming']
@@ -1180,7 +1368,8 @@ def reading_lines(summary, rows):
             full[r['family']].append(r['rss_median_bytes'] / 1048576)
     held = ''.join(f'; {FAMILY_NAME[f].replace(" (full buffer)", "")}, which holds the whole input, peaks at '
                    f'{min(v):.1f} to {max(v):.1f} MiB' for f, v in full.items())
-    out.append(f'Memory: zipir peaks at {min(mem):.2f} to {max(mem):.2f} MiB on every path; the C tools peak at '
+    peer_kind = 'peer tools' if any(r['family'] in NON_C_FAMILIES for r in rows if r['class'] in CLASSES) else 'C tools'
+    out.append(f'Memory: zipir peaks at {min(mem):.2f} to {max(mem):.2f} MiB on every path; the {peer_kind} peak at '
                f'{min(peers):.1f} to {max(peers):.1f} MiB{held} (whole process, see [Memory](#memory)).')
     return out
 
@@ -1192,7 +1381,7 @@ def compression_table(rows, fmt):
     out = []
     for fam in FAMILY_ORDER:
         for level in sorted({r['level'] for r in sel if r['family'] == fam and r['level'] != '-'}, key=int):
-            cells = [FAMILY_NAME[fam] if fam != 'zipir' else '**zipir**', level]
+            cells = [FAMILY_NAME[fam] if fam != 'zipir' else '**zipir**', PRESET_NAME.get(level, level) if fam == 'zipir' else level]
             for k in inputs:
                 r = next((r for r in sel if r['family'] == fam and r['level'] == level and (r['category'], r['class']) == k), None)
                 if r is None:
@@ -1210,7 +1399,7 @@ def size_delta(size):
 
 
 def decode_table(rows, fmt):
-    sel = [r for r in rows if r['format'] == fmt and r['op'] == 'decompress' and r['class'] in CLASSES]
+    sel = level_means([r for r in rows if r['format'] == fmt and r['op'] == 'decompress' and r['class'] in CLASSES])
     inputs = sorted({(r['category'], r['class']) for r in sel}, key=lambda k: (list(CATEGORY_NAME).index(k[0]), k[1] != 'medium'))
     header = ['Tool'] + [input_label(next(r for r in sel if (r['category'], r['class']) == k)) for k in inputs]
     out = []
@@ -1244,7 +1433,8 @@ def efficiency_table(rows):
     out = []
     for r in sorted(sel, key=lambda r: (FORMATS.index(r['format']), r['op'] != 'compress', r['category'], r['level'])):
         path = f'{FORMAT_NAME[r["format"]]} {r["op"]}' + (f' {r["level"]}' if r['level'] != '-' else '')
-        out.append([path, input_label(r), f'{r["cycles"] / r["plain_bytes"]:.2f}', f'{r["instructions"] / r["plain_bytes"]:.2f}',
+        out.append([path, input_label(r, level=True), f'{r["cycles"] / r["plain_bytes"]:.2f}',
+                    f'{r["instructions"] / r["plain_bytes"]:.2f}',
                     f'{r["instructions"] / r["cycles"]:.2f}', f'{r["mbs"]:.1f}'])
     return md_table(['Path', 'Input', 'Cycles / byte', 'Instructions / byte', 'IPC', 'MB/s'], out,
                     ['---', '---', '---:', '---:', '---:', '---:'])
@@ -1255,10 +1445,11 @@ def inputs_table(rows):
     for r in rows:
         if r['class'] not in CLASSES:
             continue
-        seen.setdefault((r['category'], r['class'], r['format']), r)
+        seen.setdefault((r['category'], r['class'], r['format'], r['file']), r)
     out = []
-    for (cat, cls, fmt), r in sorted(seen.items(), key=lambda kv: (list(CATEGORY_NAME).index(kv[0][0]), kv[0][1] != 'small', FORMATS.index(kv[0][2]))):
-        ops = sorted({x['op'] for x in rows if (x['category'], x['class'], x['format']) == (cat, cls, fmt)})
+    order = lambda kv: (list(CATEGORY_NAME).index(kv[0][0]), kv[0][1] != 'small', FORMATS.index(kv[0][2]), kv[0][3])
+    for (cat, cls, fmt, _), r in sorted(seen.items(), key=order):
+        ops = sorted({x['op'] for x in rows if (x['category'], x['class'], x['format'], x['file']) == (cat, cls, fmt, r['file'])})
         out.append([CATEGORY_NAME[cat], cls, FORMAT_NAME[fmt], f'`{r["file"]}`', f'{r["plain_bytes"] / 1e6:.1f} MB',
                     f'{r["input_bytes"] / 1e6:.1f} MB', ', '.join(ops)])
     return md_table(['Category', 'Class', 'Format', 'File', 'Plaintext', 'Stored', 'Operations'], out)
@@ -1273,20 +1464,20 @@ def write_tsv(rows, summary, meta, out):
         f.write(f'# zipir {meta["commit"]}; {meta["cpu"]}; {meta["kernel"]}; generated by bench/report.py from '
                 f'run {meta["run"]}\n')
         f.write('\t'.join(cols) + '\n')
-        for r in sorted(rows, key=lambda r: (r['format'], r['op'], r['category'], r['class'], r['tool'], r['level'])):
+        for r in sorted(rows, key=lambda r: (r['format'], r['op'], r['category'], r['class'], r['tool'], r['level'], r['file'])):
             vals = []
             for c in cols:
                 v = r.get(c)
                 vals.append('' if v is None else (f'{v:.6g}' if isinstance(v, float) else str(v)))
             f.write('\t'.join(vals) + '\n')
     with open(out / 'summary.tsv', 'w') as f:
-        f.write('op\tformat\tlevel\tfiles\tfastest_tool\tfastest_level\tfastest_time_ratio\tfastest_time_min\t'
+        f.write('op\tformat\tlane\tfiles\tfastest_tool\tfastest_level\tfastest_time_ratio\tfastest_time_min\t'
                 'fastest_time_max\tfastest_size_ratio\tequal_tool\tequal_level\tequal_time_ratio\tequal_size_ratio\t'
                 'zipir_mbs_min\tzipir_mbs_max\n')
         for s in summary:
             fa, e = s['fastest'], s['equal']
             f.write('\t'.join(str(x) for x in [
-                s['op'], s['format'], LANE_LEVEL[s['lane']] if s['lane'] else '-', s['files'], fa['tool'], fa['level'],
+                s['op'], s['format'], s['lane'] or '-', s['files'], fa['tool'], fa['level'],
                 f'{fa["time"]:.4f}', f'{fa["time_lo"]:.4f}', f'{fa["time_hi"]:.4f}', f'{fa["size"]:.4f}',
                 e['tool'] if e else '', e['level'] if e else '', f'{e["time"]:.4f}' if e else '',
                 f'{e["size"]:.4f}' if e else '', f'{s["zipir_mbs_lo"]:.1f}', f'{s["zipir_mbs_hi"]:.1f}']) + '\n')
@@ -1296,6 +1487,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('run', nargs='?', default='prime-lanes')
     ap.add_argument('--target', default='linux-x86-avx2')
+    ap.add_argument('--out', help='write the report here instead of bench/TARGET')
     ap.add_argument('--frontier', action='append', default=[],
                     help='a run that timed every peer level (repeat for several formats), for the frontier figures')
     args = ap.parse_args()
@@ -1312,13 +1504,14 @@ def main():
     if args.frontier:
         meta['frontier'] = load_frontier(args.frontier)
         meta['frontier_runs'] = args.frontier
-    out = ROOT / 'bench' / args.target
+    out = pathlib.Path(args.out) if args.out else ROOT / 'bench' / args.target
     (out / 'figures').mkdir(parents=True, exist_ok=True)
     summary = summary_rows(rows)
     for theme in ('light', 'dark'):
         figure_summary(summary, meta, theme, out / 'figures' / f'summary-{theme}.svg')
         for fmt in FORMATS:
-            figure_tradeoff(rows, fmt, theme, out / 'figures' / f'tradeoff-{fmt}-{theme}.svg')
+            if any(r['format'] == fmt for r in rows):
+                figure_tradeoff(rows, fmt, theme, out / 'figures' / f'tradeoff-{fmt}-{theme}.svg')
         figure_decode(rows, theme, out / 'figures' / f'decode-{theme}.svg')
         figure_memory(rows, theme, out / 'figures' / f'memory-{theme}.svg')
         figure_memory_summary(rows, meta, theme, out / 'figures' / f'memory-summary-{theme}.svg')
@@ -1327,7 +1520,8 @@ def main():
                 figure_frontier(rows, meta['frontier'], fmt, theme, out / 'figures' / f'frontier-{fmt}-{theme}.svg')
     write_tsv(rows, summary, meta, out)
     write_readme(args.target, rows, summary, meta, out)
-    print(f'wrote {out.relative_to(ROOT)}: README.md, measurements.tsv, summary.tsv, '
+    shown = out.relative_to(ROOT) if out.is_relative_to(ROOT) else out
+    print(f'wrote {shown}: README.md, measurements.tsv, summary.tsv, '
           f'figures/ ({len(list((out / "figures").glob("*.svg")))} SVG)')
 
 
