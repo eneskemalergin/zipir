@@ -4,10 +4,11 @@
 //! read sizes, and buffer sizes ends in success within its output limit or a documented error; the slice decoder and
 //! the reader agree (zlib, raw DEFLATE, zstd, and any bytes placed as one zstd block); a BGZF block decodes as its
 //! gzip member does (pair tables against none); zipir and std's flate give the same bytes where both decode; every
-//! compressor round-trips. `-Dplanted` builds only a target with a planted crash, which `fuzz.sh --self-check`
-//! requires a campaign to find. The structure-aware tar target is `fuzz_tar.zig`. Every seed is written as
-//! `std.testing.Smith` reads it, a slice as its length and bytes and each choice as eight bytes (`encodeSeed`,
-//! `encodeChoices`), so a target receives the input and the choices its corpus line shows.
+//! compressor round-trips, and so do zstd frames of several blocks built from sections of noise, text, records and
+//! copies, which `even` and `dense` cut into parts. `-Dplanted` builds only a target with a planted crash, which
+//! `fuzz.sh --self-check` requires a campaign to find. The structure-aware tar target is `fuzz_tar.zig`. Every seed
+//! is written as `std.testing.Smith` reads it, a slice as its length and bytes and each choice as eight bytes
+//! (`encodeSeed`, `encodeChoices`), so a target receives the input and the choices its corpus line shows.
 
 const std = @import("std");
 const zipir = @import("zipir");
@@ -458,6 +459,77 @@ test "[fuzz] - [compressors]: any plaintext, preset, and write size round-trips 
         encodeSeed("", &.{ 2, 1, 2 }),
         encodeSeed("ACGT\n" ** 20, &.{ 1, 0, 2, 70_000, 3 }),
         encodeSeed("ACGT\n" ** 20, &.{ 0, 1, 33, 4, 1 }),
+    } });
+}
+
+const SECTIONS_LIMIT = 3 * 131_072 + 4_096;
+const SECTION_MAX = 48_000;
+
+fn zstdSections(_: void, smith: *Smith) anyerror!void {
+    const allocator = std.testing.allocator;
+    const plain = try allocator.alloc(u8, SECTIONS_LIMIT);
+    defer allocator.free(plain);
+    var phrase_buffer: [48]u8 = undefined;
+    const phrase = input(smith, &phrase_buffer);
+    var rng = std.Random.DefaultPrng.init(smith.value(u64));
+    const r = rng.random();
+    var len: usize = 0;
+    while (len < plain.len) {
+        const section = plain[len..][0..@min(plain.len - len, 1 + @as(usize, smith.valueRangeAtMost(u32, 0, SECTION_MAX)))];
+        switch (smith.index(4)) {
+            0 => r.bytes(section),
+            1 => for (section, 0..) |*b, k| {
+                b.* = if (phrase.len == 0) 0 else phrase[k % phrase.len];
+            },
+            2 => {
+                const width = @as(usize, smith.valueRangeAtMost(u32, 4, 40));
+                for (section, 0..) |*b, k| {
+                    b.* = if (k < width or r.uintLessThan(usize, width) < 2) 'a' + r.uintLessThan(u8, 26) else section[k - width];
+                }
+            },
+            else => {
+                const back = 1 + @as(usize, smith.valueRangeAtMost(u32, 0, 300_000));
+                for (section, 0..) |*b, k| b.* = if (back <= len + k) plain[len + k - back] else 0;
+            },
+        }
+        len += section.len;
+        if (!smith.boolWeighted(1, 15)) break;
+    }
+    const preset: zipir.Preset = if (smith.value(bool)) .dense else .even;
+    const chunk = @as(usize, smith.valueRangeAtMost(u32, 1_000, 200_000));
+    const flush = smith.value(bool);
+    const encoded = try allocator.alloc(u8, len + len / 8 + 4096);
+    defer allocator.free(encoded);
+    const decoded = try allocator.alloc(u8, len + 64);
+    defer allocator.free(decoded);
+    const encoder = try allocator.create(zipir.zstd.Compressor);
+    defer allocator.destroy(encoder);
+    var sink = std.Io.Writer.fixed(encoded);
+    try encoder.init(&sink, .{ .preset = preset });
+    var at: usize = 0;
+    while (at < len) : (at += chunk) {
+        try encoder.writer.writeAll(plain[at..@min(len, at + chunk)]);
+        if (flush) try encoder.writer.flush();
+    }
+    try std.testing.expectEqual(@as(u64, len), try encoder.finish());
+    const slicer = try allocator.create(zipir.zstd.SliceDecoder);
+    defer allocator.destroy(slicer);
+    slicer.* = .{};
+    try std.testing.expectEqual(len, try slicer.decode(sink.buffered(), decoded));
+    try std.testing.expectEqualSlices(u8, plain[0..len], decoded[0..len]);
+    const decoder = try allocator.create(zipir.zstd.Decompressor);
+    defer allocator.destroy(decoder);
+    var source = std.Io.Reader.fixed(sink.buffered());
+    var out = std.Io.Writer.fixed(decoded);
+    try std.testing.expectEqual(@as(u64, len), try support.decompressAll(decoder, &source, &out, .{}));
+    try std.testing.expectEqualSlices(u8, plain[0..len], out.buffered());
+}
+
+test "[fuzz] - [zstd sections]: frames of several blocks of noise, text, records and copies round-trip at even and dense" {
+    try std.testing.fuzz({}, zstdSections, .{ .corpus = &.{
+        encodeSeed("scan spectrum intensity\n", &.{ 7, 47_999, 1, 1, 30_000, 0, 1, 47_999, 2, 16, 1, 47_999, 3, 70_000, 1, 47_999, 1, 1, 47_999, 0, 1, 47_999, 2, 28, 0, 1, 131_072, 0 }),
+        encodeSeed("ACGT", &.{ 11, 47_999, 1, 1, 20_000, 0, 1, 47_999, 1, 1, 47_999, 2, 9, 1, 47_999, 3, 5, 1, 47_999, 1, 0, 0, 70_001, 1 }),
+        encodeSeed("", &.{ 3, 47_999, 0, 1, 47_999, 0, 1, 47_999, 0, 1, 47_999, 0, 0, 1, 200_000, 0 }),
     } });
 }
 
