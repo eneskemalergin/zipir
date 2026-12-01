@@ -255,10 +255,10 @@ PY
         derive:zstd-1 | derive:zstd-3 | derive:zstd-19)
             # The plaintext goes through a file so the frame records its size, as zstd does for files.
             local level="${recipe#derive:zstd-}" plain="$part.plain"
-            gzip -dc -- "$source" >"$plain" && "$ZSTD_CLI" -T1 "-$level" --check -q -c -- "$plain" >"$part" || {
+            if ! gzip -dc -- "$source" >"$plain" || ! "$ZSTD_CLI" -T1 "-$level" --check -q -c -- "$plain" >"$part"; then
                 rm -f -- "$part" "$plain"
                 return 1
-            }
+            fi
             rm -f -- "$plain"
             verify_format zstd "$part" "$source" || {
                 rm -f -- "$part"
