@@ -537,7 +537,11 @@ pub const Compressor = struct {
         self.preset = options.preset;
         self.open = true;
         self.header_written = false;
-        copy.zero(std.mem.asBytes(&self.entropy));
+        self.entropy.huf_valid = false;
+        self.entropy.started = false;
+        self.entropy.ll.mode = .predefined;
+        self.entropy.ml.mode = .predefined;
+        self.entropy.of.mode = .predefined;
         self.rep = .{ 1, 4, 8 };
         self.hash = std.hash.XxHash64.init(0);
         self.total = 0;

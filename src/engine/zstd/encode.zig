@@ -81,9 +81,8 @@ pub fn buildHuffman(code: *HufCode, count: *const [256]u32, max_symbol: u8, max_
     var nodes: [2 * 256 + 1]Node = undefined;
     const huff = nodes[1..];
     const n_sym: usize = @as(usize, max_symbol) + 1;
-    sortNodes(huff[0..n_sym], count[0..n_sym]);
-    var non_null: usize = n_sym - 1;
-    while (huff[non_null].count == 0) non_null -= 1;
+    const used = sortNodes(huff[0..n_sym], count[0..n_sym]);
+    const non_null: usize = used - 1;
     const start_node = 256;
     var low_s: isize = @intCast(non_null);
     const node_root: usize = start_node + non_null - 1;
@@ -123,12 +122,19 @@ pub fn buildHuffman(code: *HufCode, count: *const [256]u32, max_symbol: u8, max_
         min >>= 1;
     }
     code.bits = [_]u8{0} ** 256;
-    for (huff[0 .. non_null + 1]) |nd| code.bits[nd.symbol] = nd.bits;
-    for (0..@as(usize, max_symbol) + 1) |s| {
-        const b = code.bits[s];
-        if (b == 0) continue;
-        code.code[s] = val_rank[b];
-        val_rank[b] += 1;
+    var present = [_]u64{0} ** 4;
+    for (huff[0 .. non_null + 1]) |nd| {
+        code.bits[nd.symbol] = nd.bits;
+        present[nd.symbol >> 6] |= @as(u64, 1) << @intCast(nd.symbol & 63);
+    }
+    for (present, 0..) |word, w| {
+        var rest = word;
+        while (rest != 0) : (rest &= rest - 1) {
+            const s = w * 64 + @ctz(rest);
+            const b = code.bits[s];
+            code.code[s] = val_rank[b];
+            val_rank[b] += 1;
+        }
     }
     code.max_symbol = max_symbol;
     code.log = @intCast(log);
@@ -142,9 +148,14 @@ fn bucketOf(c: u32) usize {
     return EXACT_BUCKETS - 7 + @as(usize, 31 - @clz(c));
 }
 
-fn sortNodes(nodes: []Node, count: []const u32) void {
+fn sortNodes(nodes: []Node, count: []const u32) usize {
     var size = [_]u16{0} ** BUCKETS;
-    for (count) |c| size[bucketOf(c)] += 1;
+    var used: usize = 0;
+    for (count) |c| {
+        if (c == 0) continue;
+        size[bucketOf(c)] += 1;
+        used += 1;
+    }
     var first: [BUCKETS]u16 = undefined;
     var at: u16 = 0;
     var b: usize = BUCKETS;
@@ -155,6 +166,7 @@ fn sortNodes(nodes: []Node, count: []const u32) void {
     }
     var fill = first;
     for (count, 0..) |c, sym| {
+        if (c == 0) continue;
         const k = bucketOf(c);
         nodes[fill[k]] = .{ .count = c, .symbol = @intCast(sym) };
         fill[k] += 1;
@@ -169,6 +181,7 @@ fn sortNodes(nodes: []Node, count: []const u32) void {
             run[j] = v;
         }
     }
+    return used;
 }
 
 fn pickLow(nodes: *[2 * 256 + 1]Node, low_s: *isize, low_n: *usize) usize {
@@ -242,14 +255,14 @@ fn setMaxHeight(huff: []Node, last: usize, target: u32) u32 {
     return target;
 }
 
-pub fn hufCost(code: *const HufCode, count: *const [256]u32, max_symbol: u8) ?u64 {
-    var bits: u64 = 0;
-    for (0..@as(usize, max_symbol) + 1) |s| {
-        if (count[s] == 0) continue;
-        if (s > code.max_symbol or code.bits[s] == 0) return null;
-        bits += @as(u64, count[s]) * code.bits[s];
-    }
-    return bits >> 3;
+pub fn hufCost(code: *const HufCode, count: *const [256]u32) ?u64 {
+    const V = @Vector(256, u32);
+    const c: V = count.*;
+    const b: V = code.bits;
+    const iota = std.simd.iota(u32, 256);
+    const missing = (c != @as(V, @splat(0))) & ((iota > @as(V, @splat(code.max_symbol))) | (b == @as(V, @splat(0))));
+    if (@reduce(.Or, missing)) return null;
+    return @as(u64, @reduce(.Add, c * b)) >> 3;
 }
 
 pub fn writeHuffmanTable(out: []u8, code: *const HufCode) ?usize {
@@ -784,8 +797,12 @@ fn chooseTable(comptime kind: entropy.Kind, prev: *const TableState, next: *Tabl
         },
         .fse => {
             if (header_len == 0 or out.len < header_len) return null;
-            fresh.table.build(fresh.norm[0 .. @as(usize, max_symbol) + 1], fresh.log);
-            next.* = fresh;
+            const width = @as(usize, max_symbol) + 1;
+            next.mode = .fse;
+            next.max_symbol = max_symbol;
+            next.log = fresh.log;
+            @memcpy(next.norm[0..width], fresh.norm[0..width]);
+            next.table.build(fresh.norm[0..width], fresh.log);
             @memcpy(out[0..header_len], header[0..header_len]);
             return header_len;
         },
@@ -893,9 +910,9 @@ pub fn encodeBlock(state: *const Entropy, next: *Entropy, lits: []const u8, bloc
     const last = codes[n - 1];
     const modes_at = at;
     at += 1;
-    at += chooseTable(.ll, &state.ll, &next.ll, &ll_count, ll_max, n, last.ll, out[at..]) orelse return null;
-    at += chooseTable(.of, &state.of, &next.of, &of_count, of_max, n, last.of, out[at..]) orelse return null;
-    at += chooseTable(.ml, &state.ml, &next.ml, &ml_count, ml_max, n, last.ml, out[at..]) orelse return null;
+    at += @call(.never_inline, chooseTable, .{ .ll, &state.ll, &next.ll, &ll_count, ll_max, n, last.ll, out[at..] }) orelse return null;
+    at += @call(.never_inline, chooseTable, .{ .of, &state.of, &next.of, &of_count, of_max, n, last.of, out[at..] }) orelse return null;
+    at += @call(.never_inline, chooseTable, .{ .ml, &state.ml, &next.ml, &ml_count, ml_max, n, last.ml, out[at..] }) orelse return null;
     out[modes_at] = (@as(u8, @intFromEnum(next.ll.mode)) << 6) | (@as(u8, @intFromEnum(next.of.mode)) << 4) | (@as(u8, @intFromEnum(next.ml.mode)) << 2);
     at += encodeSequences(next, seqs, codes, out[at..]) orelse return null;
     for ([_]*TableState{ &next.ll, &next.ml, &next.of }) |t| if (t.mode == .repeat) {
@@ -1105,8 +1122,8 @@ fn encodeLiterals(state: *Entropy, lits: []const u8, suspect: bool, counted: ?*c
     buildHuffman(&fresh, &count, max_symbol, @min(log, HUF_LOG_MAX));
     var table_buf: [256]u8 = undefined;
     const table_len = writeHuffmanTable(&table_buf, &fresh);
-    const new_cost: ?u64 = if (table_len) |t| (hufCost(&fresh, &count, max_symbol) orelse unreachable) + t else null;
-    const old_cost: ?u64 = if (state.huf_valid) hufCost(&state.huf, &count, max_symbol) else null;
+    const new_cost: ?u64 = if (table_len) |t| (hufCost(&fresh, &count) orelse unreachable) + t else null;
+    const old_cost: ?u64 = if (state.huf_valid) hufCost(&state.huf, &count) else null;
     var use_old = false;
     if (old_cost) |o| {
         if (new_cost == null or o <= new_cost.?) use_old = true;

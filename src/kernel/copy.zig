@@ -7,6 +7,10 @@ const std = @import("std");
 pub fn zero(bytes: []u8) void {
     if (@inComptime()) return @memset(bytes, 0);
     var i: usize = 0;
+    while (i + 64 <= bytes.len) : (i += 64) {
+        const block: *align(1) volatile @Vector(64, u8) = @ptrCast(bytes[i..][0..64].ptr);
+        block.* = @splat(0);
+    }
     while (i + 32 <= bytes.len) : (i += 32) {
         const block: *align(1) volatile @Vector(32, u8) = @ptrCast(bytes[i..][0..32].ptr);
         block.* = @splat(0);
