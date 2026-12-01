@@ -53,11 +53,12 @@ batch_complete() {
         "$1" >/dev/null 2>&1
 }
 
-# run_batch FORMAT OP CATEGORY CLASS INPUT SUBJECT...  (SUBJECT is "tool level"; level - decodes)
+# run_batch FORMAT OP CATEGORY CLASS NAME INPUT SUBJECT...  (SUBJECT is "tool level"; level - decodes;
+# NAME names the batch's result files)
 run_batch() {
-    local format="$1" op="$2" category="$3" class="$4" input="$5"
-    shift 5
-    local base="$LOCAL_DIR/bench/$RUN/$format/$op/$category.$class" plain="$WORK/plain"
+    local format="$1" op="$2" category="$3" class="$4" name="$5" input="$6"
+    shift 6
+    local base="$LOCAL_DIR/bench/$RUN/$format/$op/$name" plain="$WORK/plain"
     local key plain_bytes subject tool level bytes load_before cmds=() rows=()
     key="$(batch_key "$input" "$@")"
     if [[ "$FORCE" != 1 && -f "$base.tsv" ]] && batch_complete "$base.json" $# &&
@@ -84,7 +85,7 @@ run_batch() {
     done
     rm -f -- "$WORK/out" "$WORK/ref"
     mkdir -p "$(dirname "$base")"
-    printf 'time: %s %s %s.%s, %s subjects\n' "$format" "$op" "$category" "$class" $#
+    printf 'time: %s %s %s, %s subjects\n' "$format" "$op" "$name" $#
     load_before="$(cut -d' ' -f1-3 /proc/loadavg)"
     taskset -c "$BENCH_CPU" zebrac --color never -q -w "$WARMUP" -i "$ROUNDS" -a "$ROUNDS" -d 1 \
         --json="$base.part.json" -- "${cmds[@]}" >/dev/null
@@ -108,7 +109,8 @@ run_batch() {
 }
 
 main() {
-    local tools=() rows=() row tool format category class filename input level comp decomp args=()
+    local tools=() rows=() row tool format category class filename name input level comp decomp args=()
+    local -A files_in_class
     # --op and --format are bench-only; the shared parser sees the rest.
     while [[ $# -gt 0 ]]; do
         if [[ "$1" == --op ]]; then
@@ -171,14 +173,22 @@ main() {
         [[ ${#decomp[@]} -gt 0 ]] || continue
         # Rows are read up front so nothing timed can consume the loop's input.
         mapfile -t rows < <(corpus_rows "$format")
+        # A class with several files of the format (zstd: one per level) names each batch by its file.
+        files_in_class=()
+        for row in "${rows[@]}"; do
+            IFS=$'\t' read -r category class filename <<<"$row"
+            files_in_class["$category.$class"]=$((${files_in_class["$category.$class"]:-0} + 1))
+        done
         for row in "${rows[@]}"; do
             IFS=$'\t' read -r category class filename <<<"$row"
             input="$(data_path "$category" "$format" "$class" "$filename")"
+            name="$category.$class"
+            [[ ${files_in_class["$name"]} -eq 1 ]] || name="$name.$filename"
             if [[ ${#comp[@]} -gt 0 && " $OPS " == *" compress "* ]] && is_compress_row "$format" "$filename"; then
-                run_batch "$format" compress "$category" "$class" "$input" "${comp[@]}"
+                run_batch "$format" compress "$category" "$class" "$name" "$input" "${comp[@]}"
             fi
             if [[ " $OPS " == *" decompress "* ]]; then
-                run_batch "$format" decompress "$category" "$class" "$input" "${decomp[@]}"
+                run_batch "$format" decompress "$category" "$class" "$name" "$input" "${decomp[@]}"
             fi
             rm -f -- "$WORK/plain"
         done

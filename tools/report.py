@@ -151,7 +151,13 @@ def lane_table(rows):
 
 
 def file_table(rows):
-    out = [[f"{r['category']}.{r['class']}", r["tool"], r["level"], r["lane"], num(r["mbs"], 1),
+    # A class with several files (zstd decode: one per level) shows each file's name.
+    files = {}
+    for r in rows:
+        files.setdefault((r["category"], r["class"]), set()).add(r["file"])
+    label = lambda r: (f"{r['category']}.{r['class']}" if len(files[(r["category"], r["class"])]) == 1
+                       else f"{r['category']}.{r['class']} {r['file']}")
+    out = [[label(r), r["tool"], r["level"], r["lane"], num(r["mbs"], 1),
             num(r["wall_median_ns"] / 1e6, 2), num(r["rss_median_bytes"] / 1048576, 1),
             num(r["ratio"], 3) if r["op"] == "compress" else "", num(r["time_vs_zipir"], 2),
             num(r["size_vs_zipir"], 3)] for r in rows]
