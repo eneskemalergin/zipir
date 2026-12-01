@@ -37,6 +37,7 @@ Decompression treats every input as untrusted: it checks each field before using
 - A frame with a nonzero dictionary ID is `DictionaryUnsupported`; dictionaries are not supported.
 - The content checksum, when present, and the content size, when declared, are always checked (`ChecksumMismatch`, `ContentSizeMismatch`). Block sizes and decoded block sizes over `min(window, 128 KiB)` are `BadBlock`; a match reaching before the frame start or past the window is `BadOffset`.
 - Where libzstd 1.5.7's streaming decoder accepts a frame its own one-shot decoder rejects (a zero-size block, or a content size that disagrees after an empty last block), zipir rejects it in both modes.
+- A frame zipir writes grows past its input only by fixed bytes: at most 13 for the frame and 3 for each block, where every 128 KiB of input is one block and one more can end the frame. 2 MiB of random bytes becomes 2 MiB and 61 bytes at every preset. `even` and `dense` may write a block as up to 16 parts of 3 bytes each, and cut one only where they estimate the parts come out smaller.
 
 ## tar
 
