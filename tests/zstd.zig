@@ -423,6 +423,48 @@ test "[property] - [zstd round trip]: blocks of text around noise are cut into p
     try std.testing.expect(raw > 0);
 }
 
+fn frameBound(preset: zipir.Preset, len: usize) usize {
+    const blocks = len / 131_072 + 1;
+    const parts: usize = if (preset == .fast) 1 else 16;
+    return 9 + 4 + 3 * parts * blocks;
+}
+
+test "[edge] - [zstd round trip]: a frame is at most its input plus its fixed bytes at every preset, on noise and on mixed input" {
+    const allocator = std.testing.allocator;
+    const block = 131_072;
+    const sizes = support.pick([]const usize, &.{ 0, 1, 4_097, block, block + 1, 524_289 }, &.{ 0, 1, 4_095, 4_096, 4_097, block - 1, block, block + 1, 2 * block, 262_145, 524_288, 524_289, 2_097_152, 2_097_153 }, &.{ 0, 1, 4_095, 4_096, 4_097, block - 1, block, block + 1, 2 * block, 262_145, 524_288, 524_289, 2_097_152, 2_097_153, 16_777_217 });
+    const encoder = try allocator.create(zstd.Compressor);
+    defer allocator.destroy(encoder);
+    var rng = std.Random.DefaultPrng.init(131);
+    const r = rng.random();
+    for (sizes) |len| {
+        const noise = try allocator.alloc(u8, len);
+        defer allocator.free(noise);
+        r.bytes(noise);
+        const mixed = try allocator.alloc(u8, len);
+        defer allocator.free(mixed);
+        var at: usize = 0;
+        while (at < len) {
+            const n = @min(len - at, 1 + r.uintLessThan(usize, block));
+            const part = mixed[at..][0..n];
+            switch (r.uintLessThan(u8, 3)) {
+                0 => r.bytes(part),
+                1 => fillWords(part, r),
+                else => if (at >= n) @memcpy(part, mixed[at - n ..][0..n]) else fillWords(part, r),
+            }
+            at += n;
+        }
+        for ([_][]const u8{ noise, mixed }) |plain| {
+            for ([_]zipir.Preset{ .fast, .even, .dense }) |preset| {
+                const stream = try encodeOne(allocator, encoder, preset, plain);
+                defer allocator.free(stream);
+                try std.testing.expect(stream.len <= len + frameBound(preset, len));
+                try expectSlice(stream, plain);
+            }
+        }
+    }
+}
+
 test "[property] - [zstd round trip]: a reused compressor gives the same bytes as a fresh one around a small frame" {
     const allocator = std.testing.allocator;
     const plain = try makePlain(allocator, 260_000);
