@@ -31,7 +31,7 @@ A workspace is large, so allocate it once and reuse it:
 - 11 KB for a zlib or raw DEFLATE `SliceDecoder`, and 77 KB for a `bgzf.BlockDecoder`;
 - 429 KB for a gzip, zlib, or raw DEFLATE compressor;
 - 658 KB for a BGZF compressor, which stages two blocks of input to cut blocks as `bgzip` does;
-- 8.8 MB for a zstd decompressor, 27 KB for a zstd `SliceDecoder`, and 11 MB for a zstd compressor. A zstd workspace is touched only as far as a frame or preset needs, so the part a stream does not use costs address space, not memory.
+- 8.8 MB for a zstd decompressor, 27 KB for a zstd `SliceDecoder`, and 10.2 MB for a zstd compressor. A zstd workspace is touched only as far as a frame or preset needs, so the part a stream does not use costs address space, not memory.
 
 `init` sets a workspace up in place and resets it, also after an error. The reader or writer lives inside it, so the workspace must not move while it is in use.
 

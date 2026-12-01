@@ -79,7 +79,7 @@ Every workspace has a fixed size, checked at compile time, on the supported 64-b
 | `bgzf.Compressor`                           |    657,552 |
 | `zstd.Decompressor`                         |  8,808,832 |
 | `zstd.SliceDecoder`                         |     26,624 |
-| `zstd.Compressor`                           | 11,082,384 |
+| `zstd.Compressor`                           | 10,230,416 |
 
 - The zlib and deflate `SliceDecoder.decode` also use about 16.3 KiB of stack for outputs under 16 KiB.
 - A zstd workspace is touched only as far as a frame or preset needs: a frame's window plus at most two blocks for `zstd.Decompressor`, and one preset's window, block, and tables for `zstd.Compressor`.
