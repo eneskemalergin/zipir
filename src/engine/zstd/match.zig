@@ -3,8 +3,10 @@
 //! up sit at `ring[index - prefix_base]`, and indices in `[ext_lo, prefix_lo)` at `ring[index - ext_base]`; a match
 //! into the older segment is counted across its end into the prefix. Finders append to a `Store` and leave the
 //! block's trailing literals to the caller; hash tables hold indices and are never cleared, since an index below the
-//! history's low bound is treated as empty. `Store.lits` and the ring each need 32 bytes of slack: literals are copied
-//! 16 bytes at a time.
+//! history's low bound is treated as empty. From 8192 rows up, `Lazy` keeps rows of sixteen 32-bit entries, one
+//! cache line each: an 11-bit tag over the low `POSITION_BITS` of an index, so a candidate is a distance of under
+//! 2 MiB and is accepted only by comparing its bytes; smaller tables keep one-byte tags beside whole indices.
+//! `Store.lits` and the ring each need 32 bytes of slack: literals are copied 16 bytes at a time.
 
 const std = @import("std");
 const encode = @import("encode.zig");
@@ -512,6 +514,9 @@ pub fn Double(comptime long_log: u32, comptime short_log: u32, comptime min_matc
     };
 }
 
+pub const POSITION_BITS = 21;
+const POSITION_MASK = (1 << POSITION_BITS) - 1;
+
 pub fn Lazy(comptime row_log: u32, comptime min_match: u32) type {
     return struct {
         const Self = @This();
@@ -519,30 +524,42 @@ pub fn Lazy(comptime row_log: u32, comptime min_match: u32) type {
         const SKIP = 384;
         const KEEP_START = 96;
         const KEEP_END = 32;
+        const WIDE = row_log >= 13;
+        const TAG_BITS = if (WIDE) 11 else 8;
+        const TAG_MASK = (1 << TAG_BITS) - 1;
 
-        positions: [ROWS][16]u32,
-        tags: [ROWS][16]u8,
+        rows: [if (WIDE) ROWS else 0][16]u32 align(64),
+        positions: [if (WIDE) 0 else ROWS][16]u32,
+        tags: [if (WIDE) 0 else ROWS][16]u8,
         next: u32,
         skipping: bool,
         cache: [8]u32,
         cache_from: u32,
 
         pub fn clear(self: *Self) void {
-            copy.zero(std.mem.asBytes(&self.tags));
-            copy.zero(std.mem.asBytes(&self.positions));
+            if (WIDE) {
+                copy.zero(std.mem.asBytes(&self.rows));
+            } else {
+                copy.zero(std.mem.asBytes(&self.tags));
+                copy.zero(std.mem.asBytes(&self.positions));
+            }
             self.next = 0;
             self.skipping = false;
             self.cache_from = std.math.maxInt(u32) - 8;
         }
 
         inline fn rowHash(h: *const History, index: u32) u32 {
-            return @intCast(hash(h.prefix(index), min_match, row_log + 8));
+            return @intCast(hash(h.prefix(index), min_match, row_log + TAG_BITS));
         }
 
         inline fn prefetchRow(self: *Self, v: u32) void {
-            const row = v >> 8;
-            @prefetch(&self.positions[row], .{ .rw = .write, .locality = 3 });
-            @prefetch(&self.tags[row], .{ .rw = .write, .locality = 3 });
+            const row = v >> TAG_BITS;
+            if (WIDE) {
+                @prefetch(&self.rows[row], .{ .rw = .write, .locality = 3 });
+            } else {
+                @prefetch(&self.positions[row], .{ .rw = .write, .locality = 3 });
+                @prefetch(&self.tags[row], .{ .rw = .write, .locality = 3 });
+            }
         }
 
         inline fn take(self: *Self, h: *const History, index: u32) u32 {
@@ -559,12 +576,20 @@ pub fn Lazy(comptime row_log: u32, comptime min_match: u32) type {
         }
 
         inline fn put(self: *Self, v: u32, index: u32) void {
-            const row = v >> 8;
-            var head = (self.tags[row][0] -% 1) & 15;
-            if (head == 0) head = 15;
-            self.tags[row][0] = head;
-            self.tags[row][head] = @truncate(v);
-            self.positions[row][head] = index;
+            const row = v >> TAG_BITS;
+            if (WIDE) {
+                const entries = &self.rows[row];
+                var head = (entries[0] -% 1) & 15;
+                if (head == 0) head = 15;
+                entries[0] = head;
+                entries[head] = (v << POSITION_BITS) | (index & POSITION_MASK);
+            } else {
+                var head = (self.tags[row][0] -% 1) & 15;
+                if (head == 0) head = 15;
+                self.tags[row][0] = head;
+                self.tags[row][head] = @truncate(v);
+                self.positions[row][head] = index;
+            }
         }
 
         fn fill(self: *Self, h: *const History, from: u32) void {
@@ -590,34 +615,54 @@ pub fn Lazy(comptime row_log: u32, comptime min_match: u32) type {
             self.next = target;
         }
 
+        inline fn offer(comptime two: bool, h: *const History, ip: u32, cand: u32, end: u32, len: *u32, best_off: *u32) bool {
+            var got: u32 = 0;
+            if (cand >= h.prefix_lo) {
+                if (len.* < 4 or read32(h.prefix(cand + len.* - 3)) == read32(h.prefix(ip + len.* - 3))) {
+                    got = @intCast(count(h.prefix(ip), h.prefix(cand), end - ip));
+                }
+            } else if (two) {
+                got = matchLength(true, h, ip, cand, end);
+            }
+            if (got <= len.*) return false;
+            len.* = got;
+            best_off.* = ip - cand;
+            return ip + got == end;
+        }
+
         inline fn search(self: *Self, comptime two: bool, h: *const History, ip: u32, end: u32, lo: u32, best_len: *u32, best_off: *u32) void {
             if (self.skipping) self.next = ip else self.update(h, ip);
             const v = self.take(h, ip);
-            const row = v >> 8;
-            const tag: u8 = @truncate(v);
-            const lane: @Vector(16, u8) = self.tags[row];
-            const hits: u16 = @as(u16, @bitCast(lane == @as(@Vector(16, u8), @splat(tag)))) & 0xFFFE;
-            const head = self.tags[row][0];
-            var bits = std.math.rotr(u16, hits, head);
             var len = best_len.*;
-            while (bits != 0) {
-                const k: u4 = @intCast(@ctz(bits));
-                bits &= bits - 1;
-                const cand = self.positions[row][(head +% k) & 15];
-                if (cand < lo) break;
-                if (cand >= ip) continue;
-                var got: u32 = 0;
-                if (cand >= h.prefix_lo) {
-                    if (len < 4 or read32(h.prefix(cand + len - 3)) == read32(h.prefix(ip + len - 3))) {
-                        got = @intCast(count(h.prefix(ip), h.prefix(cand), end - ip));
-                    }
-                } else if (two) {
-                    got = matchLength(true, h, ip, cand, end);
+            if (WIDE) {
+                const row = &self.rows[v >> TAG_BITS];
+                const lane: @Vector(16, u32) = row.*;
+                const tags = lane >> @as(@Vector(16, u5), @splat(POSITION_BITS));
+                const hits: u16 = @as(u16, @bitCast(tags == @as(@Vector(16, u32), @splat(v & TAG_MASK)))) & 0xFFFE;
+                const head: u4 = @truncate(row[0]);
+                var bits = std.math.rotr(u16, hits, head);
+                while (bits != 0) {
+                    const k: u4 = @intCast(@ctz(bits));
+                    bits &= bits - 1;
+                    const distance = (ip -% row[(head +% k) & 15]) & POSITION_MASK;
+                    if (distance == 0) continue;
+                    if (distance > ip - lo) break;
+                    if (offer(two, h, ip, ip - distance, end, &len, best_off)) break;
                 }
-                if (got > len) {
-                    len = got;
-                    best_off.* = ip - cand;
-                    if (ip + got == end) break;
+            } else {
+                const row = v >> TAG_BITS;
+                const tag: u8 = @truncate(v);
+                const lane: @Vector(16, u8) = self.tags[row];
+                const hits: u16 = @as(u16, @bitCast(lane == @as(@Vector(16, u8), @splat(tag)))) & 0xFFFE;
+                const head = self.tags[row][0];
+                var bits = std.math.rotr(u16, hits, head);
+                while (bits != 0) {
+                    const k: u4 = @intCast(@ctz(bits));
+                    bits &= bits - 1;
+                    const cand = self.positions[row][(head +% k) & 15];
+                    if (cand < lo) break;
+                    if (cand >= ip) continue;
+                    if (offer(two, h, ip, cand, end, &len, best_off)) break;
                 }
             }
             best_len.* = len;

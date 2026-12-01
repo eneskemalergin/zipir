@@ -8,8 +8,8 @@
 //! handed out of a side buffer when the open block has no room. `init` sets a type up in place and assumes it stays
 //! at that address while `reader` or `writer` is used; on `ReadFailed`, `err` holds the reason. A nonzero dictionary
 //! ID is `DictionaryUnsupported`; a content checksum is always verified. `output` past the returned length, and all
-//! of it after an error, is unspecified. The presets' windows are libzstd 1.5.7's for levels 1, 3 and 9, and `fast`
-//! and `even` use its match-table sizes for levels 1 and 3.
+//! of it after an error, is unspecified. `fast` writes frames with a 512 KiB window, `even` and `dense` with 2 MiB;
+//! one workspace serves every preset.
 
 const std = @import("std");
 const copy = @import("../kernel/copy.zig");
@@ -381,8 +381,12 @@ pub const CompressOptions = stream_writer.Options;
 
 pub const CompressError = std.Io.Writer.Error;
 
-const COMPRESS_WINDOW_LOG_MAX = 22;
+const COMPRESS_WINDOW_LOG_MAX = 21;
 const COMPRESS_RING = (1 << COMPRESS_WINDOW_LOG_MAX) + BLOCK_MAX;
+
+comptime {
+    std.debug.assert(COMPRESS_WINDOW_LOG_MAX <= match.POSITION_BITS);
+}
 const SEQ_MAX = BLOCK_MAX / 4;
 const CARRY_MAX = 32768;
 
@@ -390,7 +394,7 @@ fn windowLog(preset: Preset) u5 {
     return switch (preset) {
         .fast => 19,
         .even => 21,
-        .dense => 22,
+        .dense => 21,
     };
 }
 
@@ -487,7 +491,7 @@ const Kept = struct {
 
 const FastFinder = match.Fast(14, 6);
 const DoubleFinder = match.Double(17, 16, 6);
-const LazyFinder = match.Lazy(16, 6);
+const LazyFinder = match.Lazy(15, 6);
 const SMALL_ROOM = @sizeOf(DoubleFinder);
 const KEPT_AT = std.mem.alignForward(usize, SMALL_ROOM, @alignOf(Kept));
 const TABLES_SIZE = @max(@sizeOf(FastFinder), @sizeOf(DoubleFinder), @sizeOf(LazyFinder), KEPT_AT + @sizeOf(Kept));
@@ -860,7 +864,7 @@ pub const Compressor = struct {
 comptime {
     std.debug.assert(@sizeOf(SliceDecoder) == 26624);
     std.debug.assert(@sizeOf(Decompressor) == 8808832);
-    std.debug.assert(@sizeOf(Compressor) == 10230416);
+    std.debug.assert(@sizeOf(Compressor) == 4987584);
 }
 
 test {
