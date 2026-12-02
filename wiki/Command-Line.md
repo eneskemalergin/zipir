@@ -26,6 +26,7 @@ gzip, zlib, BGZF and zstd all start with bytes that say what they are.
 `compress` writes one gzip member at the `even` preset unless options say otherwise.
 
 - `--format` chooses `gzip`, `zlib`, `deflate` (raw DEFLATE, no header or check), `zstd`, or `bgzf`.
+- With `--format zstd`, a regular input file's size goes into the frame header, as `zstd` writes it, so a reader can size its output before decoding; input from standard input or a pipe has no size there.
 - `--fast`, `--even`, and `--dense` choose the preset; `--level 1`, `--level 5`, and `--level 9` are older spellings of the same three. [Presets](Presets) says what each one promises, what it is compared with, and when its output bytes may change.
 - `--binary` cuts BGZF blocks at full size, 65,280 bytes of input each; with any other format it is a usage error. Without it, BGZF blocks end at text lines, as `bgzip`'s do, unless the first 64 KiB of input hold a NUL byte.
 

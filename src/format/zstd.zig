@@ -498,6 +498,7 @@ const ShortKeyFinder = match.Lazy(15, 5);
 const SHORT_CHECK_PERIOD = 64;
 const SHORT_MIN_MATCHES = 64;
 const SHORT_FIRST_CHECKS = 8;
+const UNPLEDGED = std.math.maxInt(u64);
 const SMALL_ROOM = @sizeOf(DoubleFinder);
 const KEPT_AT = std.mem.alignForward(usize, SMALL_ROOM, @alignOf(Kept));
 const TABLES_SIZE = @max(@sizeOf(FastFinder), @sizeOf(DoubleFinder), @sizeOf(LazyFinder), KEPT_AT + @sizeOf(Kept));
@@ -533,6 +534,7 @@ pub const Compressor = struct {
     carrying: bool,
     short_key: bool,
     blocks: u32,
+    pledged: u64,
     tables: [TABLES_SIZE]u8 align(TABLES_ALIGN),
     split: zenc.Split,
     seqs: [SEQ_MAX]zenc.Sequence,
@@ -569,7 +571,13 @@ pub const Compressor = struct {
         self.carrying = false;
         self.short_key = false;
         self.blocks = 0;
+        self.pledged = UNPLEDGED;
         self.writer = .{ .vtable = &vtable, .buffer = self.ring[0..BLOCK_MAX], .end = 0 };
+    }
+
+    pub fn pledge(self: *Compressor, size: u64) void {
+        std.debug.assert(self.open and !self.header_written and self.writer.end == 0);
+        self.pledged = size;
     }
 
     pub fn finish(self: *Compressor) format.CompressError!u64 {
@@ -599,7 +607,9 @@ pub const Compressor = struct {
         var head: [14]u8 = undefined;
         std.mem.writeInt(u32, head[0..4], engine.MAGIC, .little);
         var len: usize = 5;
-        if (single) |size| {
+        const pledged: ?u64 = if (self.pledged == UNPLEDGED) null else self.pledged;
+        const segment: ?u64 = single orelse if (pledged) |size| (if (size <= self.window) size else null) else null;
+        if (segment) |size| {
             if (size < 256) {
                 head[4] = 0x20 | 0x04;
                 head[5] = @intCast(size);
@@ -614,9 +624,19 @@ pub const Compressor = struct {
                 len = 9;
             }
         } else {
-            head[4] = 0x04;
             head[5] = @as(u8, windowLog(self.preset) - 10) << 3;
             len = 6;
+            if (pledged) |size| {
+                if (size <= std.math.maxInt(u32)) {
+                    head[4] = 0x80 | 0x04;
+                    std.mem.writeInt(u32, head[6..10], @intCast(size), .little);
+                    len = 10;
+                } else {
+                    head[4] = 0xC0 | 0x04;
+                    std.mem.writeInt(u64, head[6..14], size, .little);
+                    len = 14;
+                }
+            } else head[4] = 0x04;
         }
         try self.output.writeAll(head[0..len]);
         self.header_written = true;
@@ -761,6 +781,13 @@ pub const Compressor = struct {
         const w = &self.writer;
         const n: u32 = @intCast(w.end);
         if (n == 0 and !last) return;
+        if (self.pledged != UNPLEDGED) {
+            const after = self.total + n;
+            if (after > self.pledged or (last and after != self.pledged)) {
+                self.close();
+                return error.WriteFailed;
+            }
+        }
         const first = !self.header_written;
         const single = first and last;
         const small = single and smallMin(self.preset, n) != 0;

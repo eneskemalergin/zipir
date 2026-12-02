@@ -75,11 +75,11 @@ The index is its entry count, 3, then one pair per entry: where a block starts i
 
 ## zstd
 
-A zstd frame is a header, a run of blocks of at most 128 KiB of content each, and an optional 4-byte checksum, which zipir always writes. Data that does not compress shows the frame's fixed cost plainly:
+A zstd frame is a header, a run of blocks of at most 128 KiB of content each, and an optional 4-byte checksum, which zipir always writes. Data that does not compress shows the frame's fixed cost plainly. Read from standard input, the stream's length is unknown when the header is written:
 
 ```console
 $ head -c 300000 /dev/urandom > noise.bin
-$ for preset in fast even dense; do zipir compress --format zstd --$preset noise.bin | wc -c; done
+$ for preset in fast even dense; do zipir compress --format zstd --$preset < noise.bin | wc -c; done
 300019
 300019
 300019
@@ -92,14 +92,14 @@ $ for preset in fast even dense; do zipir compress --format zstd --$preset noise
     <img alt="A zstd frame of 300,019 bytes: a 6-byte header, three blocks each behind a 3-byte header holding 131,072, 131,072 and 37,856 raw bytes, and a 4-byte checksum." src="assets/zstd-frame-light.png">
   </picture>
 </p>
-<p align="center"><sub><b>Figure 3.</b> The 19 bytes over the input are the frame header, a 3-byte header for each of the three blocks, and the checksum; the bound below allows a larger header, one that records the content size, and one more block.</sub></p>
+<p align="center"><sub><b>Figure 3.</b> The 19 bytes over the input are the frame header, a 3-byte header for each of the three blocks, and the checksum; the bound below allows a larger header, one that records the content size, and one more block. Given `noise.bin` as a file, the command records its size in a 9-byte header, and the frame is 300,022 bytes.</sub></p>
 
 - Frames follow RFC 8878; decoded bytes equal `zstd -d` from libzstd 1.5.7. Concatenated frames decode as one stream and skippable frames are skipped; bytes after the last frame that start no frame are `TrailingData` under `.reject`, and a frame cut off after its 4-byte magic is `Truncated`.
 - The reader's window cap is 8 MiB, in the library and the command: a frame declaring a larger window is `WindowTooLarge` at its header. The slice decoder takes any window, since its history is your buffer.
 - A frame with a nonzero dictionary ID is `DictionaryUnsupported`; dictionaries are not supported.
 - The content checksum, when present, and the content size, when declared, are always checked (`ChecksumMismatch`, `ContentSizeMismatch`). Block sizes and decoded block sizes over `min(window, 128 KiB)` are `BadBlock`; a match reaching before the frame start or past the window is `BadOffset`.
 - Where libzstd 1.5.7's streaming decoder accepts a frame its own one-shot decoder rejects (a zero-size compressed block, or a content size that disagrees after an empty last block), zipir rejects it in both modes.
-- A frame zipir writes grows past its input only by fixed bytes: at most 13 for the frame and 3 for each block, where every 128 KiB of input is one block and one more can end the frame. 2 MiB of random bytes becomes 2 MiB and 61 bytes at every preset. `even` and `dense` may write a block as up to 16 parts of 3 bytes each, and cut one only where they estimate the parts come out smaller.
+- A frame zipir writes grows past its input only by fixed bytes: at most 13 for the frame, or 18 when a recorded content size sits beside the window (a size pledged over the preset's window), and 3 for each block, where every 128 KiB of input is one block and one more can end the frame. 2 MiB of random bytes streamed without a size becomes 2 MiB and 61 bytes at every preset. `even` and `dense` may write a block as up to 16 parts of 3 bytes each, and cut one only where they estimate the parts come out smaller.
 
 ## tar
 

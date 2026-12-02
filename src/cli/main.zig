@@ -152,6 +152,12 @@ fn run(io: std.Io, process_args: std.process.Args) !u8 {
                 const encoder = try createWorkspace(zipir.Compressor(selected));
                 defer destroyWorkspace(encoder);
                 try encoder.init(&stdout.interface, compress_options);
+                if (comptime selected == .zstd) {
+                    if (!stdin) {
+                        const info = try file.stat(io);
+                        if (info.kind == .file) encoder.pledge(info.size);
+                    }
+                }
                 try compressAll(&reader.interface, &encoder.writer);
                 _ = try encoder.finish();
             },

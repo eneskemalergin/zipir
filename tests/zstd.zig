@@ -232,6 +232,102 @@ test "[edge] - [zstd round trip]: frames that end in one block round-trip at eve
     }
 }
 
+const Header = struct { len: usize, single: bool, size: ?u64 };
+
+fn readHeader(stream: []const u8) Header {
+    const fhd = stream[4];
+    const single = fhd & 0x20 != 0;
+    const code = fhd >> 6;
+    const field: usize = if (code == 0) @intFromBool(single) else @as(usize, 1) << @intCast(code);
+    const at = 5 + @as(usize, @intFromBool(!single)) + ([4]usize{ 0, 1, 2, 4 })[fhd & 3];
+    const size: ?u64 = switch (field) {
+        0 => null,
+        1 => stream[at],
+        2 => @as(u64, std.mem.readInt(u16, stream[at..][0..2], .little)) + 256,
+        4 => std.mem.readInt(u32, stream[at..][0..4], .little),
+        else => std.mem.readInt(u64, stream[at..][0..8], .little),
+    };
+    return .{ .len = at + field, .single = single, .size = size };
+}
+
+fn encodePledged(allocator: std.mem.Allocator, encoder: *zstd.Compressor, preset: zipir.Preset, plain: []const u8, pledged: u64) ![]u8 {
+    var out: std.Io.Writer.Allocating = .init(allocator);
+    defer out.deinit();
+    try encoder.init(&out.writer, .{ .preset = preset });
+    encoder.pledge(pledged);
+    try encoder.writer.writeAll(plain);
+    try std.testing.expectEqual(@as(u64, plain.len), try encoder.finish());
+    return allocator.dupe(u8, out.written());
+}
+
+test "[property] - [zstd round trip]: a pledged size is in the frame header at every preset, and the blocks match an unpledged frame's" {
+    const allocator = std.testing.allocator;
+    const plain = try makePlain(allocator, 3_000_000);
+    defer allocator.free(plain);
+    const encoder = try allocator.create(zstd.Compressor);
+    defer allocator.destroy(encoder);
+    for ([_]zipir.Preset{ .fast, .even, .dense }) |preset| {
+        const window: u64 = if (preset == .fast) 512 * 1024 else 2 * 1024 * 1024;
+        for ([_]usize{ 200, 300_000, 524_288, 524_289, 2_097_152, 2_097_153, 3_000_000 }) |len| {
+            const pledged = try encodePledged(allocator, encoder, preset, plain[0..len], len);
+            defer allocator.free(pledged);
+            const loose = try encodeOne(allocator, encoder, preset, plain[0..len]);
+            defer allocator.free(loose);
+            const head = readHeader(pledged);
+            try std.testing.expectEqual(@as(?u64, len), head.size);
+            try std.testing.expectEqual(len <= window, head.single);
+            try std.testing.expectEqualSlices(u8, loose[readHeader(loose).len..], pledged[head.len..]);
+            try expectSlice(pledged, plain[0..len]);
+            try expectReader(pledged, plain[0..len], 65_536, 40_000);
+        }
+    }
+}
+
+test "[failure] - [zstd round trip]: writing past a pledged size or finishing short of it is WriteFailed, and a pledge of 0 writes an empty frame" {
+    const allocator = std.testing.allocator;
+    const plain = try makePlain(allocator, 300_000);
+    defer allocator.free(plain);
+    const encoder = try allocator.create(zstd.Compressor);
+    defer allocator.destroy(encoder);
+    var sink: std.Io.Writer.Allocating = .init(allocator);
+    defer sink.deinit();
+    for ([_][2]usize{ .{ 1_000, 1_001 }, .{ 1_000, 999 }, .{ 200_000, 300_000 }, .{ 300_000, 200_000 } }) |case| {
+        sink.clearRetainingCapacity();
+        try encoder.init(&sink.writer, .{ .preset = .even });
+        encoder.pledge(case[0]);
+        const result: anyerror!u64 = if (encoder.writer.writeAll(plain[0..case[1]])) encoder.finish() else |err| err;
+        try std.testing.expectError(error.WriteFailed, result);
+    }
+    const empty = try encodePledged(allocator, encoder, .dense, "", 0);
+    defer allocator.free(empty);
+    const head = readHeader(empty);
+    try std.testing.expect(head.single);
+    try std.testing.expectEqual(@as(?u64, 0), head.size);
+    try expectSlice(empty, "");
+}
+
+test "[failure] - [zstd round trip]: a contiguous request over 32 KiB fits only where the block has room, else it is WriteFailed and closes the compressor" {
+    const allocator = std.testing.allocator;
+    const plain = try makePlain(allocator, 300_000);
+    defer allocator.free(plain);
+    const encoder = try allocator.create(zstd.Compressor);
+    defer allocator.destroy(encoder);
+    var out: std.Io.Writer.Allocating = .init(allocator);
+    defer out.deinit();
+    try encoder.init(&out.writer, .{ .preset = .even });
+    const roomy = try encoder.writer.writableSlice(40_000);
+    @memcpy(roomy, plain[0..40_000]);
+    try encoder.writer.writeAll(plain[40_000..100_000]);
+    try std.testing.expectError(error.WriteFailed, encoder.writer.writableSlice(40_000));
+    try std.testing.expectError(error.WriteFailed, encoder.finish());
+    out.clearRetainingCapacity();
+    try encoder.init(&out.writer, .{ .preset = .even });
+    try encoder.writer.writeAll(plain[0..100_000]);
+    try encoder.writer.writeAll(plain[100_000..300_000]);
+    _ = try encoder.finish();
+    try expectSlice(out.written(), plain);
+}
+
 fn encodeOne(allocator: std.mem.Allocator, encoder: *zstd.Compressor, preset: zipir.Preset, plain: []const u8) ![]u8 {
     var out: std.Io.Writer.Allocating = .init(allocator);
     defer out.deinit();
