@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Matched timing with Zebrac: one batch per corpus file and operation, with every selected tool
 # and level interleaved in the same rounds on one pinned CPU. Writes tools/.local/bench/RUN/,
-# then runs tools/report.py RUN. Not a project L3 gate.
+# then runs tools/report.py RUN. Published numbers come from bench/lib/measure.py instead.
 
 set -euo pipefail
 # shellcheck source=tools/common.sh

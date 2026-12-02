@@ -24,6 +24,7 @@ pub fn main(init: std.process.Init.Minimal) !void {
         },
         .compress => |paths| try compressPath(io, paths),
         .decompress => |paths| try decompressPath(io, paths),
+        .compress_records, .decompress_records => return usage(),
     }
 }
 

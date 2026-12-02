@@ -18,6 +18,29 @@ fn decompress(input: &mut dyn BufRead, output: &mut dyn Write) -> io::Result<()>
     io::copy(&mut reader, output).map(|_| ())
 }
 
+fn compress_records(level: i32, input: &mut dyn BufRead, output: &mut dyn Write) -> io::Result<()> {
+    let options = rust_zstd::CompressOptions { level, checksum: true, ..Default::default() };
+    let mut compressor = rust_zstd::Compressor::new(options);
+    common::map_records(input, output, |item, frame| {
+        compressor.compress(item, frame);
+        Ok(())
+    })
+}
+
+fn decompress_records(input: &mut dyn BufRead, output: &mut dyn Write) -> io::Result<()> {
+    let mut decompressor = rust_zstd::Decompressor::new();
+    common::map_records(input, output, |item, plain| {
+        decompressor.decompress_into(item, plain).map_err(common::other)
+    })
+}
+
 fn main() {
-    common::run("rust-zstd", "0.4.1", Some(compress), decompress);
+    common::run(
+        "rust-zstd",
+        "0.4.1",
+        Some(compress),
+        decompress,
+        Some(compress_records),
+        decompress_records,
+    );
 }

@@ -1,0 +1,12 @@
+# Sets of small independent items: each item is its own stream, frame or block when measured.
+# kind     cut (consecutive items of each size in member, cut from the master of shape `source`),
+#          tar (regular members of tar `source` whose names start with `member`, natural sizes),
+#          zmz (the raw arrays of a zmz record file).
+# member   cut: comma list of item sizes; tar: name prefix; zmz: -.
+# A set file holds items up to the tier's cap (smoke 64 KiB, dev 1 MiB, bench and full 4 MiB).
+id	family	shape	vis	kind	source	member	tiers	note
+fastq-public-pieces	sequencing	short-read FASTQ	public	cut	fastq-public	256,1K,4K,16K,64K	smoke,dev,bench,full	cut sizes cross the DEFLATE window, a BGZF block, a zstd block
+bam-pieces	sequencing	BAM records	public	cut	bam	256,1K,4K,16K,64K	dev,bench,full	-
+text-english-pieces	general	English prose	public	cut	text-english	256,1K,4K,16K,64K	dev,bench,full	-
+kernel-sources	general	C source files	public	tar	data/generalized/gzip/large/linux-6.6.51.tar.gz	linux-6.6.51/kernel/	smoke,dev,bench,full	natural file sizes
+canterbury	general	mixed small files	public	tar	data/generalized/gzip/small/cantrbry.tar.gz	-	dev,bench,full	the 11 Canterbury files

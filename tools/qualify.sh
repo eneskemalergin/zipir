@@ -367,6 +367,54 @@ qualify_gzip_file() {
     done
 }
 
+# The records mode (peers.tsv records), once per tool, on a record file cut from the first sanity file's plaintext:
+# a compressor's items must each decode with the reference and come back through its own decoder; a decoder must
+# give back items the reference compressed.
+qualify_records() {
+    local format="$1" corpus_file="$2" level helper="$TOOLS_DIR/records.py"
+    RECORDS_RESULT=pass
+    case "$format" in
+        zstd) "$BIN_DIR/zstd-cli" -d -q -c -- "$corpus_file" >"$WORK/rec.plain" ;;
+        deflate) python3 -I -c 'import sys, zlib; sys.stdout.buffer.write(zlib.decompress(open(sys.argv[1], "rb").read(), -15))' "$corpus_file" >"$WORK/rec.plain" ;;
+        *) python3 -I -c 'import sys, zlib; sys.stdout.buffer.write(zlib.decompress(open(sys.argv[1], "rb").read()))' "$corpus_file" >"$WORK/rec.plain" ;;
+    esac
+    python3 -I "$helper" make "$WORK/rec.plain" "$WORK/rec.in"
+    if [[ "${P_RECORDS[$TOOL]}" == yes ]]; then
+        for level in $LEVELS; do
+            attempt tool_run "$TOOL" compress-records "$level" "$WORK/rec.in" "$WORK/rec.packed"
+            if [[ "$ST" != 0 ]]; then
+                rec compress-records "write_$level" blocking fail "status $ST $ERR"
+                RECORDS_RESULT=fail
+                continue
+            fi
+            attempt python3 -I "$helper" verify "$format" "$WORK/rec.packed" "$WORK/rec.in"
+            if [[ "$ST" != 0 ]]; then
+                rec compress-records "peer_decode_$level" blocking fail "$ERR"
+                RECORDS_RESULT=fail
+                continue
+            fi
+            rec compress-records "peer_decode_$level" blocking pass ''
+            attempt tool_run "$TOOL" decompress-records - "$WORK/rec.packed" "$WORK/rec.out"
+            if [[ "$ST" != 0 ]] || ! cmp -s "$WORK/rec.out" "$WORK/rec.in"; then
+                rec compress-records "roundtrip_$level" blocking fail "status $ST $ERR"
+                RECORDS_RESULT=fail
+                continue
+            fi
+            rec compress-records "roundtrip_$level" blocking pass ''
+        done
+    else
+        python3 -I "$helper" encode "$format" "$WORK/rec.in" "$WORK/rec.packed"
+        attempt tool_run "$TOOL" decompress-records - "$WORK/rec.packed" "$WORK/rec.out"
+        if [[ "$ST" != 0 ]] || ! cmp -s "$WORK/rec.out" "$WORK/rec.in"; then
+            rec decompress-records reference_items blocking fail "status $ST $ERR"
+            RECORDS_RESULT=fail
+        else
+            rec decompress-records reference_items blocking pass ''
+        fi
+    fi
+    rm -f -- "$WORK/rec.plain" "$WORK/rec.in" "$WORK/rec.packed" "$WORK/rec.out"
+}
+
 qualify_tool() {
     local dir row rows category class filename
     TOOL="$1" BLOCKING_FAILS=0
@@ -380,12 +428,16 @@ qualify_tool() {
     printf 'qualify %s levels: %s classes: %s\n' "$TOOL" "${LEVELS:--}" "$CLASSES"
 
     qualify_empty
+    RECORDS_RESULT=-
     # Rows are read up front so no tool under test can consume the loop's input.
     mapfile -t rows < <(corpus_rows "${P_FORMAT[$TOOL]}")
     for row in "${rows[@]}"; do
         IFS=$'\t' read -r category class filename <<<"$row"
         CAT="$category" CLS="$class" FILE="$filename"
         "qualify_${P_FORMAT[$TOOL]}_file" "$(data_path "$category" "${P_FORMAT[$TOOL]}" "$class" "$filename")"
+        if [[ "${P_RECORDS[$TOOL]}" != no && "$class" == sanity && "$RECORDS_RESULT" == - ]]; then
+            qualify_records "${P_FORMAT[$TOOL]}" "$(data_path "$category" "${P_FORMAT[$TOOL]}" "$class" "$filename")"
+        fi
         rm -f -- "$WORK"/plain* "$WORK"/bad.* "$WORK"/out "$WORK"/tool.gz "$WORK"/tool.enc "$WORK"/ref
     done
 
@@ -403,6 +455,7 @@ qualify_tool() {
         esac
         host_state
         git_state
+        printf 'records\t%s\n' "$RECORDS_RESULT"
         printf 'blocking_fails\t%s\n' "$BLOCKING_FAILS"
         printf 'status\t%s\n' "$([[ "$BLOCKING_FAILS" == 0 ]] && printf pass || printf fail)"
     } >"$dir/receipt.tsv"

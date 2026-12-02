@@ -1,0 +1,50 @@
+# One row per shape: what the bytes are and where they come from.
+# vis      public: from a pinned public download (tools/corpus.tsv rows, fetched into data/, or an
+#          archive pinned in tools/common.sh) or a seeded generator; local: data outside this
+#          repository, listed in local-shapes.tsv in the data directory, never published.
+# core     yes: in the bench tier (with vis public).
+# kind     file (bytes of a file), gzip (decoded gzip, multi-member or BGZF), zstd (decoded zstd),
+#          tar (one member of a tar), b64 (decoded base64 arrays of an XML element; member is the
+#          element, +zlib when each array is zlib), zmz (raw arrays of a zmz record file), frames
+#          (decoded payloads of a frame set), gen (a generator in bench/lib/build.py; member is its seed
+#          or parameter).
+# offset   bytes skipped in the decoded stream before the shape starts.
+# cut      the shape's size: its master plain/ID holds this many bytes (- for the whole source; a
+#          generator needs a size). Every tier view is a prefix of it.
+# ladder   top of the scaling ladder (- for none), above the cut: rungs are powers of 4 from 64 bytes;
+#          those above the cut are prefixes of plain/ID.ladder, made only for tiers with ladders.
+id	family	shape	vis	core	kind	source	member	offset	cut	ladder	note
+fastq-public	sequencing	short-read FASTQ, full-range qualities	public	yes	gzip	data/sequencing/gzip/small/SRR389222_sub1.fastq.gz	-	0	16M	-	SRR389222 bisulfite lambda, 36 bp, 39 quality symbols
+fastq-ga2	sequencing	short-read FASTQ, one quality symbol	public	no	gzip	data/sequencing/gzip/large/DRR000184.fastq.gz	-	0	16M	-	DRR000184, Illumina GA-II 2008, 50 bp, every quality ?, N runs
+vcf	sequencing	VCF	public	yes	gzip	data/sequencing/bgzf/small/hapmap_3.pop_stratified_chr21.vcf.gz	-	0	-	-	hapmap chr21, 10.9 MiB
+bam	sequencing	BAM records (decoded BGZF)	public	yes	gzip	data/sequencing/bgzf/medium/chr21.bam	-	0	16M	64M	nf-core chr21.bam, 72.7 MiB payload
+mzml	ms	mzML, base64 arrays	public	yes	gzip	data/ms/gzip/large/YJ_Cc_WT1_IM_P_9Jan17_Pippin_16-09-11.mzML.gz	-	0	16M	256M	PXD010613, 377 MiB plaintext
+pride-xml	ms	PRIDE XML	public	yes	gzip	data/ms/gzip/medium/PRIDE_Exp_Complete_Ac_22134.xml.gz	-	0	16M	-	PXD000001
+mzidentml	ms	mzIdentML	public	no	gzip	data/ms/gzip/small/55merge_tandem.mzid.gz	-	0	-	-	HUPO-PSI example, 1.2 MiB
+source-tree	general	source tree tar	public	yes	gzip	data/generalized/gzip/large/linux-6.6.51.tar.gz	-	0	16M	256M	linux 6.6.51 tar prefix
+text-english	general	English prose	public	yes	tar	data/generalized/gzip/medium/silesia.tar.gz	dickens	0	-	-	Silesia dickens, 9.7 MiB
+executables-tar	general	executables and jar archives (tar)	public	no	tar	data/generalized/gzip/medium/silesia.tar.gz	mozilla	0	16M	-	Silesia mozilla; its first MiB are mostly zip-compressed jars
+elf	general	x86-64 executable (ELF)	public	yes	file	toolchain:go1.27.4/pkg/tool/linux_amd64/compile	-	0	16M	-	Go 1.27.4 compile, from the toolchain archive pinned in tools/common.sh
+database	general	database file	public	yes	tar	data/generalized/gzip/medium/silesia.tar.gz	osdb	0	-	-	Silesia osdb (MySQL), 9.6 MiB
+xml	general	XML	public	yes	tar	data/generalized/gzip/medium/silesia.tar.gz	xml	0	-	-	Silesia xml, 5.1 MiB
+image-xray	general	medical image (x-ray)	public	yes	tar	data/generalized/gzip/medium/silesia.tar.gz	x-ray	0	-	-	Silesia x-ray, 8.1 MiB
+image-mr	general	medical image (MR)	public	no	tar	data/generalized/gzip/medium/silesia.tar.gz	mr	0	-	-	Silesia mr, 9.5 MiB
+source-c	general	C source tree (tar)	public	no	tar	data/generalized/gzip/medium/silesia.tar.gz	samba	0	16M	-	Silesia samba
+library	general	x86 executable (Windows DLL)	public	no	tar	data/generalized/gzip/medium/silesia.tar.gz	ooffice	0	-	-	Silesia ooffice, 5.9 MiB
+chem-text	general	chemical structures (text)	public	no	tar	data/generalized/gzip/medium/silesia.tar.gz	nci	0	16M	-	Silesia nci
+pdf-text	general	PDF text	public	no	tar	data/generalized/gzip/medium/silesia.tar.gz	reymont	0	-	-	Silesia reymont, 6.3 MiB
+html-dictionary	general	dictionary in HTML	public	no	tar	data/generalized/gzip/medium/silesia.tar.gz	webster	0	16M	-	Silesia webster
+star-catalog	general	scientific binary	public	no	tar	data/generalized/gzip/medium/silesia.tar.gz	sao	0	-	-	Silesia sao, 6.9 MiB
+spreadsheet	general	spreadsheet	public	no	tar	data/generalized/gzip/small/cantrbry.tar.gz	kennedy.xls	0	-	-	Canterbury kennedy.xls, 1.0 MiB
+fax	general	fax bitmap	public	no	tar	data/generalized/gzip/small/cantrbry.tar.gz	ptt5	0	-	-	Canterbury ptt5, 501 KiB
+random	edge	random bytes	public	yes	gen	random	1	0	16M	-	incompressible
+compressed	edge	gzip output	public	yes	file	data/ms/gzip/medium/PRIDE_Exp_Complete_Ac_22134.xml.gz	-	0	-	-	real gzip bytes, 10.2 MiB
+dna-random	edge	random A, C, G, T	public	no	gen	dna	1	0	16M	-	2 bits a byte, no matches
+zeros	edge	zero bytes	public	no	gen	zeros	-	0	16M	-	one long run
+runs	edge	runs of one byte	public	no	gen	runs	3	0	16M	-	run lengths 1 to 8191, log-uniform
+period	edge	short period	public	no	gen	period	7	0	16M	-	abcdefg repeated
+nearrepeat-short	edge	near-repeat DNA, short range	public	no	gen	nearrepeat	9:16K	0	16M	-	150-base reads of a 16 KiB genome, 1.2% substituted
+nearrepeat-long	edge	near-repeat DNA, long range	public	no	gen	nearrepeat	9:1M	0	16M	-	150-base reads of a 1 MiB genome, 1.2% substituted
+float32-mzml	ms	float32 arrays (mzML m/z and intensity)	public	yes	b64	data/ms/gzip/large/YJ_Cc_WT1_IM_P_9Jan17_Pippin_16-09-11.mzML.gz	binary	0	16M	-	decoded base64 arrays of the YJ mzML, file order
+float64-pride	ms	float64 arrays (full precision)	public	yes	b64	data/ms/gzip/medium/PRIDE_Exp_Complete_Ac_22134.xml.gz	data	0	-	-	decoded base64 arrays of PXD000001, unsorted m/z
+fastq-synthetic	sequencing	short-read FASTQ, Illumina look-alike	public	yes	gen	fastq-binned	1	0	16M	256M	seeded short-read FASTQ modeled on the patterns of public run DRR1001190

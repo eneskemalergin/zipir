@@ -1,0 +1,28 @@
+# Decode inputs: which pinned peer writes each format's compressed files, and at which levels.
+# levels   comma list: `lanes` (fast, even and dense from tools/peers.tsv), a lane name, or a
+#          level on the tool's own scale (it must be in the tool's peers.tsv levels).
+# ladder   yes: this row also writes the scaling ladder's files, at its middle lane only.
+# anchor   the tool timed beside zipir in every batch of the format: the reference that places
+#          zipir against stored peers across runs (a ladder row names it; the encoder itself when it
+#          is timed, else the timed tool that runs the same engine: zstd-cli writes, libzstd times).
+# tiers    smoke, dev, bench, full.
+# items    yes: this row also writes the compressed small-item sets (compress-records, peers.tsv records);
+#          only: it writes those sets and no other file; no: files only.
+# zlib-ng and bgzip with libdeflate are what most gzip and BGZF files in use were written by (zlib's
+# format, htslib's usual build); igzip 1 and libdeflate's sweet spot write the other two kinds of
+# DEFLATE stream a decoder meets: few long matches, and a near-optimal parse with many short ones.
+# zstd 3 is the zstd command's default level, so most .zst files in use are written at it.
+format	encoder	levels	ladder	tiers	anchor	items
+gzip	zlib-ng	even	no	smoke	-	no
+gzip	zlib-ng	lanes	yes	dev,bench,full	zlib-ng	no
+gzip	igzip	1	no	bench,full	-	no
+gzip	libdeflate-gzip	dense	no	bench,full	-	no
+zlib	zlib-ng-zlib	even	no	smoke	-	no
+zlib	zlib-ng-zlib	lanes	yes	dev,bench,full	zlib-ng-zlib	yes
+deflate	zlib-ng-deflate	even	no	smoke	-	no
+deflate	zlib-ng-deflate	lanes	yes	dev,bench,full	zlib-ng-deflate	yes
+bgzf	bgzip-libdeflate	even	no	smoke	-	no
+bgzf	bgzip-libdeflate	lanes	yes	dev,bench,full	bgzip-libdeflate	no
+zstd	zstd-cli	even	no	smoke	-	no
+zstd	zstd-cli	lanes,3	yes	dev,bench,full	libzstd	no
+zstd	libzstd	lanes	no	dev,bench,full	-	only

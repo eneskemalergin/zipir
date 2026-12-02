@@ -1,0 +1,399 @@
+#!/usr/bin/env python3
+"""Write report.json, the data the published report's figures and tables draw, and measurements.tsv beside it, from
+one run's rows in the measurement store. Nothing is timed here.
+
+    python3 -I bench/lib/report_data.py --run RUN [--out PATH]
+
+Every figure compares rows timed in the same zebrac batch of that run: a time is a ratio of net wall times (wall less
+the start-up twin) within one batch, a size a ratio of output bytes. Nothing is carried across batches by a fixed
+speed or across runs. Each position is the median over the compressible shapes with its 10th to 90th percentile over
+shapes; the incompressible shapes (aggregate.INCOMPRESSIBLE), where encoders store their input, are given apart and
+enter no median. The same zipir binary timed in two batches of the run sets the run's batch spread, stated beside
+the figures: a margin inside it is level.
+
+Units: mbs is MB/s (10^6 bytes a second) of plaintext by net wall time; rss is bytes of peak resident memory, rss_net
+the same less the start-up twin's (the process, its libraries and its allocator before any work); ns_per_item is
+nanoseconds. A time ratio is the other tool's time over zipir's: above 1, zipir is faster. A size ratio is the other
+tool's bytes over zipir's: above 1, zipir writes less.
+
+measurements.tsv holds every row the run measured, one per subject and batch, with the medians as measured.
+"""
+
+import argparse
+import json
+import platform
+import sys
+from collections import defaultdict
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import aggregate as ag  # noqa: E402
+import build as corpus  # noqa: E402
+import store  # noqa: E402
+from paths import DATA  # noqa: E402
+
+STARTUP_SHARE = 0.5   # an item batch whose start-up twin is this share of a tool's wall time or more is flagged
+NOISY_IQR = 0.5       # and one whose interquartile range is this share of its median or more
+
+
+def items_index():
+    """A record file's path -> (set id, item label, item count), for the set files and their encodings."""
+    out = {}
+    for r in corpus.read_tsv(DATA / "index.tsv"):
+        if r["kind"] in ("set", "enc") and r.get("items"):
+            out[r["path"]] = (r["id"], r["size"], int(r["items"]))
+    return out
+
+
+def label(tool, level):
+    """A level as the reader should read it: bgzip with libdeflate passes -l 8 and 9 to libdeflate's levels 10 and 12."""
+    if tool == "bgzip-libdeflate" and level in ("8", "9"):
+        return f"bgzip -l {level} (libdeflate {10 if level == '8' else 12})"
+    return f"{ag.short(tool)} {level}"
+
+
+def stat(xs, digits=4):
+    s = ag.spread(xs)
+    return {k: round(v, digits) for k, v in s.items()} if s else None
+
+
+def standing(pos, noise):
+    """Where a position stands: level when its median is within its median within-batch pair noise of 1, else ahead
+    (above 1: the comparator is slower, or writes more) or behind. The p10 to p90 range is given beside it."""
+    if not pos or not noise:
+        return None
+    return "level" if abs(pos["median"] - 1) <= noise["median"] else "ahead" if pos["median"] > 1 else "behind"
+
+
+def preset_block(shapes, preset, comp, lanes):
+    c = comp["fast"] if preset == "fast" else comp["curve"]
+    level = lanes[c["tool"]][preset]
+    main = [s for s in shapes if not s["incompressible"]]
+    gaps = []
+    for s in main:
+        a, lo = s.get("equal_speed"), s.get("equal_speed_lanes_only")
+        gaps.append({"shape": s["shape"], "all_levels": round(a, 4) if a else None, "lane_levels_only": round(lo, 4) if lo else None,
+                     "where": s.get("where", "")})
+    beyond = [{"shape": s["shape"], "where": s["where"], "edge_time": round(s["edge_time"], 4), "edge_size": round(s["edge_size"], 4)}
+              for s in main if s.get("where")]
+    block = {
+        "comparator": {"tool": c["tool"], "level": level, "label": label(c["tool"], level)},
+        "zipir": {"level": ag.ZIPIR_LEVEL[preset], "mbs": stat([s["zipir_mbs"] for s in main], 1),
+                  "ratio": stat([s["zipir_ratio"] for s in main]), "rss": stat([s["zipir_rss"] for s in main], 0),
+                  "rss_net": stat([s["zipir_rss_net"] for s in main], 0)},
+        "comparator_point": {"mbs": stat([s["comparator_mbs"] for s in main], 1), "ratio": stat([s["comparator_ratio"] for s in main]),
+                             "rss": stat([s["comparator_rss"] for s in main], 0), "rss_net": stat([s["comparator_rss_net"] for s in main], 0)},
+        "time": stat([s["time"] for s in main]),
+        "size": stat([s["size"] for s in main]),
+        "memory": stat([s["comparator_rss"] / s["zipir_rss"] for s in main if s["zipir_rss"]]),
+        "memory_net": stat([s["comparator_rss_net"] / s["zipir_rss_net"] for s in main if s["zipir_rss_net"] and s["comparator_rss_net"]]),
+        "noise": stat([s["noise"] for s in main]),
+        "shapes": [{k: (round(v, 4) if isinstance(v, float) else v) for k, v in s.items() if k != "batch"} for s in shapes],
+    }
+    block["time"]["standing"] = standing(block["time"], block["noise"])
+    if preset != "fast":
+        block["equal_speed"] = stat([s.get("equal_speed") for s in main])
+        block["equal_speed"]["standing"] = standing(block["equal_speed"], block["noise"]) if block["equal_speed"] else None
+        block["equal_speed_lanes_only"] = stat([s.get("equal_speed_lanes_only") for s in main])
+        block["equal_speed_shapes"] = gaps
+        block["equal_speed_beyond"] = beyond  # shapes where no comparator level brackets zipir's speed: in no median
+    block["incompressible"] = [{"shape": s["shape"], "time": round(s["time"], 4), "size": round(s["size"], 4),
+                                "zipir_mbs": round(s["zipir_mbs"], 1)} for s in shapes if s["incompressible"]]
+    return block
+
+
+def batch_spread(rows):
+    """The same zipir subject timed in two batches of the run (a lanes batch and a curve batch): how far apart its
+    net wall times are, |one over the other - 1|, median and 90th percentile over subjects."""
+    seen = defaultdict(list)
+    for r in rows:
+        if r["tool"].startswith("zipir-") and r["op"] == "compress" and r["part"] in ("lanes", "curve") and ag.net_wall(r):
+            seen[(r["tool"], r["level"], r["input_sha"])].append(ag.net_wall(r))
+    d = [abs(max(v) / min(v) - 1) for v in seen.values() if len(v) > 1]
+    return {"median": round(ag.median(d), 4), "p90": round(ag.quantile(d, 0.9), 4), "subjects": len(d)} if d else None
+
+
+def round_spread(rows):
+    """The spread of a subject's rounds inside its batch, interquartile range over median, over the same rows the batch
+    spread compares (zipir's compress subjects in the lanes and curve batches): median and 90th percentile over rows."""
+    v = [ag.iqr_share(r) for r in rows
+         if r["tool"].startswith("zipir-") and r["op"] == "compress" and r["part"] in ("lanes", "curve") and ag.net_wall(r)]
+    v = [x for x in v if x is not None]
+    return {"median": round(ag.median(v), 4), "p90": round(ag.quantile(v, 0.9), 4), "rows": len(v)} if v else None
+
+
+def decode_block(rows, fmt, lanes):
+    """Decoders on the same compressed input in one batch: each peer's net time over zipir's, over the compressible
+    shapes and every input; zipir's own speed; memory raw and net."""
+    by = defaultdict(list)
+    for r in rows:
+        if r["fmt"] == fmt and r["op"] == "decompress" and r["part"] == "lanes":
+            by[r["batch"]].append(r)
+    ratios, zmbs, zrss, zrss_net, inputs, noise = defaultdict(list), [], [], [], set(), defaultdict(list)
+    per_shape = defaultdict(list)
+    peer_rss, peer_rss_net = defaultdict(list), defaultdict(list)
+    for b, rs in by.items():
+        z = next((r for r in rs if r["tool"].startswith("zipir-")), None)
+        if not z or not ag.net_wall(z):
+            continue
+        inputs.add(f"{z['input_encoder']} {z['input_level']}")
+        if z["shape"] in ag.INCOMPRESSIBLE:
+            continue
+        zmbs.append(z["plain_bytes"] / ag.net_wall(z) * 1e3)
+        zrss.append(z["rss"])
+        zrss_net.append(ag.rss_net(z))
+        for r in rs:
+            if r is not z and ag.net_wall(r):
+                ratios[r["tool"]].append(ag.net_wall(r) / ag.net_wall(z))
+                per_shape[r["tool"]].append({"shape": z["shape"], "input": f"{z['input_encoder']} {z['input_level']}",
+                                             "time": round(ag.net_wall(r) / ag.net_wall(z), 4)})
+                noise[r["tool"]].append(max(ag.iqr_share(r) or 0, ag.iqr_share(z) or 0))
+                peer_rss[r["tool"]].append(r["rss"])
+                peer_rss_net[r["tool"]].append(ag.rss_net(r))
+    if not zmbs:
+        return None
+    return {"inputs": sorted(inputs), "zipir": {"mbs": stat(zmbs, 1), "rss": stat(zrss, 0), "rss_net": stat(zrss_net, 0)},
+            "peers": [{"tool": t, "mode": lanes.get(t, {}).get("decode", "streaming"),
+                       "time": {**stat(v), "standing": standing(stat(v), stat(noise[t]))}, "noise": stat(noise[t]), "shapes": per_shape[t],
+                       "rss": stat(peer_rss[t], 0), "rss_net": stat(peer_rss_net[t], 0)} for t, v in sorted(ratios.items())]}
+
+
+def memory_block(rows, fmt):
+    """Peak memory per tool and level on the compressible shapes, raw and less the start-up twin, medians over shapes."""
+    by = defaultdict(lambda: defaultdict(list))
+    for r in rows:
+        if r["fmt"] == fmt and r["part"] == "lanes" and r["shape"] not in ag.INCOMPRESSIBLE and r["rss"]:
+            key = r["level"] if r["op"] == "compress" else "decode"
+            by[r["tool"]][key].append(r)
+    return {"budget": ag.DEFLATE_BUDGET if fmt != "zstd" else None,
+            "rows": [{"tool": t, "levels": {lv: {"rss": stat([r["rss"] for r in rs], 0), "rss_net": stat([ag.rss_net(r) for r in rs], 0)}
+                                            for lv, rs in sorted(v.items())}} for t, v in sorted(by.items())]}
+
+
+def frontier_block(rows, fmt):
+    """Every tool and level against zipir's even preset on each shape: speed relative to zipir even (above 1, faster)
+    from the row's own batch, carried to zipir even through the zipir presets timed together in the shape's curve
+    batch, and ratio. Per shape, then the median over the compressible shapes for each tool and level."""
+    by = defaultdict(dict)
+    for r in rows:
+        if r["fmt"] == fmt and r["op"] == "compress" and r["part"] in ("lanes", "curve"):
+            by[r["batch"]][(r["tool"], r["level"])] = r
+    zt = f"zipir-{fmt}"
+    curve = {}
+    for m in by.values():
+        r0 = next(iter(m.values()))
+        if r0["part"] == "curve":
+            curve[r0["shape"]] = m
+    pts = []
+    for b, m in by.items():
+        r0 = next(iter(m.values()))
+        shape, cur = r0["shape"], curve.get(r0["shape"])
+        ze_row = cur.get((zt, "5")) if cur else None
+        if not ze_row or not ag.net_wall(ze_row):
+            continue
+        ze = ag.net_wall(ze_row)
+        if r0["part"] == "curve":
+            zb = zc = None
+        else:
+            zl = ag.ZIPIR_LEVEL[ag.batch_lane(b)]
+            zb, zc = m.get((zt, zl)), cur.get((zt, zl))
+            if not zb or not zc or not ag.net_wall(zb) or not ag.net_wall(zc):
+                continue
+        for (tool, lv), r in m.items():
+            if not ag.net_wall(r) or not r["out_bytes"]:
+                continue
+            if tool == zt and r0["part"] == "lanes":
+                continue  # zipir's presets come from the curve batch, where all three sit together
+            t = ag.net_wall(r) if zb is None else ag.net_wall(r) / ag.net_wall(zb) * ag.net_wall(zc)
+            pts.append({"shape": shape, "tool": tool, "level": lv, "speed_vs_zipir_even": round(ze / t, 4),
+                        "ratio": round(r["plain_bytes"] / r["out_bytes"], 4)})
+    by_point = defaultdict(list)
+    for p in pts:
+        if p["shape"] not in ag.INCOMPRESSIBLE:
+            by_point[(p["tool"], p["level"])].append(p)
+    shapes = {p["shape"] for p in pts if p["shape"] not in ag.INCOMPRESSIBLE}
+    full = {k: v for k, v in by_point.items() if {p["shape"] for p in v} == shapes}
+    return {"shapes": len(shapes),
+            "median": [{"tool": t, "level": lv, "speed_vs_zipir_even": stat([p["speed_vs_zipir_even"] for p in v]),
+                        "ratio": stat([p["ratio"] for p in v])} for (t, lv), v in sorted(full.items())],
+            "points": pts}
+
+
+def scaling_block(rows, fmt):
+    """The size ladder, one batch per rung: per shape, operation and lane, zipir against the anchor timed with it, as
+    the anchor's net time over zipir's at each rung (the comparison the run supports), with each tool's net wall MB/s
+    and peak memory beside it as context (absolute speeds move with the run's batch spread)."""
+    by = defaultdict(list)
+    for r in rows:
+        if r["fmt"] == fmt and r["part"] == "ladder" and ag.net_wall(r):
+            by[r["batch"]].append(r)
+    series = defaultdict(list)
+    for b, rs in by.items():
+        z = next((r for r in rs if r["tool"].startswith("zipir-")), None)
+        if not z:
+            continue
+        for r in rs:
+            if r is z:
+                continue
+            series[(z["shape"], z["op"], ag.batch_lane(b), r["tool"], r["level"], z["level"])].append((z, r))
+    out = []
+    for (shape, op, lane, tool, lv, zl), pairs in sorted(series.items()):
+        pts = sorted(({"bytes": z["plain_bytes"], "anchor_time": round(ag.net_wall(a) / ag.net_wall(z), 4),
+                       "zipir_mbs": round(z["plain_bytes"] / ag.net_wall(z) * 1e3, 1), "anchor_mbs": round(a["plain_bytes"] / ag.net_wall(a) * 1e3, 1),
+                       "zipir_rss": z["rss"], "anchor_rss": a["rss"], "zipir_rss_net": ag.rss_net(z), "anchor_rss_net": ag.rss_net(a)}
+                      for z, a in pairs), key=lambda p: p["bytes"])
+        if len(pts) > 1:
+            out.append({"shape": shape, "op": op, "lane": lane, "zipir_level": zl, "anchor": tool, "anchor_level": lv,
+                        "anchor_label": label(tool, lv), "points": pts})
+    return out or None
+
+
+def items_block(rows, fmt, items_of):
+    """Small items, batch by batch: zipir and every peer on one record file, time per item net and raw, the peer's
+    net time over zipir's, ratio without the 4-byte length before each item. A row whose net time is not positive is
+    unusable; one whose start-up is half its wall time or more, or whose interquartile range is half its median or
+    more, is flagged, and a flagged pair gets no time ratio."""
+    by = defaultdict(list)
+    for r in rows:
+        if r["fmt"] == fmt and r["part"] == "items":
+            by[r["batch"]].append(r)
+    out = []
+    for b, rs in sorted(by.items()):
+        r0 = rs[0]
+        key = items_of.get(r0["input"])
+        if not key:
+            continue
+        set_id, size, n = key
+        framing = 4 * n
+
+        def entry(r):
+            net = ag.net_wall(r)
+            flags = [f for f, on in (("unusable", net is None),
+                                     ("start-up", r["twin_wall"] is not None and bool(r["wall"]) and r["twin_wall"] >= STARTUP_SHARE * r["wall"]),
+                                     ("noisy", (ag.iqr_share(r) or 0) >= NOISY_IQR)) if on]
+            ratio = ((r["plain_bytes"] - framing) / (r["out_bytes"] - framing)
+                     if r["op"] == "compress-records" and r["out_bytes"] and r["out_bytes"] > framing else None)
+            return {"tool": r["tool"], "level": r["level"], "ns_per_item": round(net / n, 1) if net else None,
+                    "ns_per_item_raw": round(r["wall"] / n, 1) if r["wall"] else None,
+                    "ratio": round(ratio, 4) if ratio else None, "flags": flags}
+        z = next((r for r in rs if r["tool"].startswith("zipir-")), None)
+        ze = entry(z) if z else None
+        peers = []
+        for r in rs:
+            if r is z:
+                continue
+            e = entry(r)
+            if ze and ze["ns_per_item"] and e["ns_per_item"] and not ze["flags"] and not e["flags"]:
+                e["time"] = round(e["ns_per_item"] / ze["ns_per_item"], 4)
+                e["time_raw"] = round(e["ns_per_item_raw"] / ze["ns_per_item_raw"], 4)
+            peers.append(e)
+        out.append({"set": set_id, "items": size, "item_count": n, "op": r0["op"].removesuffix("-records"),
+                    "lane": ag.batch_lane(b) if r0["op"] == "compress-records" else "",
+                    "input": f"{r0['input_encoder']} {r0['input_level']}" if r0["op"] != "compress-records" else "",
+                    "zipir": ze, "peers": peers})
+    return out or None
+
+
+def items_summary(items, comp_even, decode):
+    """Small items per set, against the codec's comparator: compressing at even, the even comparator's time per item
+    over zipir's; decompressing, the fastest streaming decoder's (from the same codec's decode). Each is the median over
+    the set's item sizes and input levels, with p10 and p90; flagged pairs carry no time and are left out. Peers that
+    beat zipir on a set, by median, are listed with it."""
+    if not items:
+        return None
+    fast_dec = min((p for p in decode["peers"] if p["mode"] == "streaming" and p["time"]), key=lambda p: p["time"]["median"])["tool"] if decode else None
+    sets = sorted({it["set"] for it in items})
+    out = {"compress_comparator": comp_even, "decompress_comparator": fast_dec, "sets": []}
+    for s in sets:
+        row = {"set": s}
+        for op, tool, lane in (("compress", comp_even, "even"), ("decompress", fast_dec, None)):
+            ts = [p["time"] for it in items if it["set"] == s and it["op"] == op and (lane is None or it["lane"] == lane)
+                  for p in it["peers"] if p["tool"] == tool and "time" in p]
+            row[op] = stat(ts)
+        faster = defaultdict(list)
+        for it in items:
+            if it["set"] == s and it["op"] == "compress" and it["lane"] == "even":
+                for p in it["peers"]:
+                    if "time" in p:
+                        faster[p["tool"]].append(p["time"])
+        row["faster_peers"] = [{"tool": t, "time": stat(v)} for t, v in sorted(faster.items()) if ag.median(v) < 1]
+        out["sets"].append(row)
+    return out
+
+
+MEASURED = ("format", "part", "op", "tool", "level", "shape", "size", "input", "input_encoder", "input_level",
+            "plain_bytes", "input_bytes", "output_bytes", "rounds", "wall_median_ns", "wall_q1_ns", "wall_q3_ns",
+            "startup_wall_ns", "net_wall_ns", "cycles_median", "startup_cycles", "instructions_median", "peak_rss_bytes",
+            "startup_rss_bytes", "run", "batch")
+
+
+def measured_rows(rows):
+    """Every measured subject, one row each, as a reader opens them: what ran on what, and its medians as measured
+    (start-up twin beside it, net time = wall less start-up). No speed or position is derived here."""
+    def n(x):
+        return "" if x is None else f"{x:.0f}" if isinstance(x, float) else str(x)
+    out = []
+    for r in sorted(rows, key=lambda r: (r["fmt"], r["part"], r["op"], r["tool"], str(r["level"]), r["shape"], r["size"], r["input"], r["batch"])):
+        net = r["wall"] - r["twin_wall"] if r["wall"] is not None and r["twin_wall"] is not None else None
+        out.append([r["fmt"], r["part"], r["op"], r["tool"], r["level"], r["shape"], r["size"], r["input"], r["input_encoder"],
+                    r["input_level"], n(r["plain_bytes"]), n(r["input_bytes"]), n(r["out_bytes"]), n(r["n"]), n(r["wall"]),
+                    n(r["wall_q1"]), n(r["wall_q3"]), n(r["twin_wall"]), n(net), n(r["cycles"]), n(r["twin_cycles"]),
+                    n(r["instr"]), n(r["rss"]), n(r["twin_rss"]), r["run"], r["batch"]])
+    return out
+
+
+def build_report(run):
+    db = store.connect(readonly=True)
+    rows = ag.run_rows(db, run)
+    if not rows:
+        raise SystemExit(f"the store holds no rows of run {run}")
+    lanes = ag.lane_table()
+    items_of = items_index()
+    zipir_keys = sorted({r["fp"] for r in rows if r["tool"].startswith("zipir-") and "#adapters-" not in r["fp"]})
+    shapes = sorted({r["shape"] for r in rows if r["part"] == "lanes" and r["op"] == "compress"})
+    loads = [r["load"] for r in rows if r["load"] is not None]
+    rounds = [r["n"] for r in rows if r["part"] == "lanes" and r["n"]]
+    ghz = [r["cycles"] / r["wall"] for r in rows if r["cycles"] and r["wall"]]
+    codecs = []
+    for fmt in ag.FORMATS:
+        comp = ag.run_comparators(rows, fmt, lanes)
+        if not comp:
+            print(f"warning: {fmt} left out of the report: no streaming peer was timed at its fast and dense lanes",
+                  file=sys.stderr)
+            continue
+        pos = ag.same_batch_positions(rows, fmt, comp, lanes)
+        codecs.append({
+            "id": fmt, "name": ag.TITLE[fmt],
+            "comparators": {k: {**v, "label": label(v["tool"], v["level"])} for k, v in comp.items()},
+            "presets": {p: preset_block(pos[p], p, comp, lanes) for p in ag.PRESETS},
+            "decode": decode_block(rows, fmt, lanes), "memory": memory_block(rows, fmt),
+            "frontier": frontier_block(rows, fmt), "scaling": scaling_block(rows, fmt), "items": items_block(rows, fmt, items_of)})
+        codecs[-1]["items_summary"] = items_summary(codecs[-1]["items"], comp["curve"]["tool"], codecs[-1]["decode"])
+    meta = {"run": run, "zipir_build": zipir_keys, "cpu": store.host().rsplit("@", 1)[0], "machine": platform.machine(),
+            "date": run[:15], "basis": "net wall time, every ratio inside one batch",
+            "shapes": shapes, "compressible": [s for s in shapes if s not in ag.INCOMPRESSIBLE],
+            "incompressible": [s for s in shapes if s in ag.INCOMPRESSIBLE], "batch_spread": batch_spread(rows),
+            "round_spread": round_spread(rows),
+            "load_average": {"min": round(min(loads), 1), "max": round(max(loads), 1)} if loads else None,
+            "rounds": ({"min": min(rounds), "max": max(rounds), "share_at_min": round(sum(n == min(rounds) for n in rounds) / len(rounds), 3)}
+                       if rounds else None),
+            "ghz_median": round(ag.median(ghz), 3) if ghz else None}
+    return {"meta": meta, "tools": {t: ag.short(t) for t in sorted({r["tool"] for r in rows})}, "codecs": codecs}, measured_rows(rows)
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--run", required=True), ap.add_argument("--out")
+    a = ap.parse_args()
+    report, rows = build_report(a.run)
+    out = Path(a.out) if a.out else DATA / "results" / a.run / "report" / "report.json"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(json.dumps(report, indent=1, sort_keys=False) + "\n")
+    tsv = out.with_name("measurements.tsv")
+    tsv.write_text("\t".join(MEASURED) + "\n" + "".join("\t".join(map(str, r)) + "\n" for r in rows))
+    print(f"{out}: {len(report['codecs'])} codecs, {len(report['meta']['shapes'])} shapes; {tsv.name}: {len(rows):,} measured rows")
+
+
+if __name__ == "__main__":
+    main()

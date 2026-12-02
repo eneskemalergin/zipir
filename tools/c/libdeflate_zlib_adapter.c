@@ -2,6 +2,7 @@
 #include <inttypes.h>
 #include <limits.h>
 #include <stdbool.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -288,6 +289,213 @@ done:
     return status;
 }
 
+/* Record files hold items, each a little-endian u32 length followed by that many bytes. Item indexes count from 0. */
+struct bytes {
+    unsigned char *data;
+    size_t length;
+    size_t capacity;
+};
+
+static int bytes_reserve(struct bytes *buffer, size_t capacity) {
+    size_t grown = buffer->capacity == 0 ? INPUT_GROWTH : buffer->capacity;
+    unsigned char *next;
+    if (buffer->data != NULL && capacity <= buffer->capacity) return 0;
+    while (grown < capacity) {
+        if (grown > SIZE_MAX / 2) return 1;
+        grown *= 2;
+    }
+    next = realloc(buffer->data, grown);
+    if (next == NULL) return 1;
+    buffer->data = next;
+    buffer->capacity = grown;
+    return 0;
+}
+
+/* Returns 1 with the next item in ITEM, 0 at the end of the file, and -1 after a malformed or unreadable record. */
+static int read_record(FILE *input, struct bytes *item, size_t index) {
+    unsigned char header[4];
+    size_t got = fread(header, 1, sizeof(header), input);
+    uint32_t size;
+
+    if (ferror(input)) {
+        fprintf(stderr, NAME ": item %zu: input read failed\n", index);
+        return -1;
+    }
+    if (got == 0) return 0;
+    if (got != sizeof(header)) {
+        fprintf(stderr, NAME ": item %zu: truncated record length\n", index);
+        return -1;
+    }
+    size = (uint32_t)header[0] | (uint32_t)header[1] << 8 | (uint32_t)header[2] << 16 | (uint32_t)header[3] << 24;
+    item->length = 0;
+    if (bytes_reserve(item, 0) != 0) {
+        fprintf(stderr, NAME ": item %zu: allocation failed\n", index);
+        return -1;
+    }
+    while (item->length < size) {
+        size_t want = size - item->length;
+        size_t read_count;
+        if (want > INPUT_GROWTH) want = INPUT_GROWTH;
+        if (bytes_reserve(item, item->length + want) != 0) {
+            fprintf(stderr, NAME ": item %zu: allocation failed\n", index);
+            return -1;
+        }
+        read_count = fread(item->data + item->length, 1, want, input);
+        item->length += read_count;
+        if (read_count < want) {
+            if (ferror(input)) {
+                fprintf(stderr, NAME ": item %zu: input read failed\n", index);
+                return -1;
+            }
+            fprintf(stderr, NAME ": item %zu: truncated record body\n", index);
+            return -1;
+        }
+    }
+    return 1;
+}
+
+static int write_record(FILE *output, const unsigned char *data, size_t length, size_t index) {
+    unsigned char header[4];
+    if (length > UINT32_MAX) {
+        fprintf(stderr, NAME ": item %zu: record longer than 4 GiB\n", index);
+        return 1;
+    }
+    header[0] = (unsigned char)(length & 0xff);
+    header[1] = (unsigned char)((length >> 8) & 0xff);
+    header[2] = (unsigned char)((length >> 16) & 0xff);
+    header[3] = (unsigned char)((length >> 24) & 0xff);
+    if (fwrite(header, 1, sizeof(header), output) != sizeof(header) ||
+        (length != 0 && fwrite(data, 1, length, output) != length)) {
+        fprintf(stderr, NAME ": item %zu: output write failed\n", index);
+        return 1;
+    }
+    return 0;
+}
+
+/* One compressor serves every item; each item is compressed as a whole, with the same level as compress_buffer. */
+static int records_compress(FILE *input, FILE *output, int level) {
+    struct libdeflate_compressor *compressor = libdeflate_alloc_compressor(level);
+    struct bytes item = { NULL, 0, 0 };
+    struct bytes encoded = { NULL, 0, 0 };
+    size_t index = 0;
+    int status = 0;
+    int read_status;
+
+    if (compressor == NULL) {
+        fprintf(stderr, NAME ": compressor allocation failed for level %d\n", level);
+        return 1;
+    }
+    for (;;) {
+        size_t bound;
+        size_t written;
+
+        read_status = read_record(input, &item, index);
+        if (read_status == 0) break;
+        if (read_status < 0) {
+            status = 1;
+            break;
+        }
+        bound = COMPRESS_BOUND(compressor, item.length);
+        if (bytes_reserve(&encoded, bound) != 0) {
+            fprintf(stderr, NAME ": item %zu: output allocation failed\n", index);
+            status = 1;
+            break;
+        }
+        written = COMPRESS(compressor, item.data, item.length, encoded.data, bound);
+        if (written == 0) {
+            fprintf(stderr, NAME ": item %zu: compression failed\n", index);
+            status = 1;
+            break;
+        }
+        if (write_record(output, encoded.data, written, index) != 0) {
+            status = 1;
+            break;
+        }
+        index++;
+    }
+
+    libdeflate_free_compressor(compressor);
+    free(item.data);
+    free(encoded.data);
+    return status;
+}
+
+/*
+ * The decoded size is not in the stream, so each item is tried in a buffer that doubles on
+ * LIBDEFLATE_INSUFFICIENT_SPACE. The buffer is kept between items, so a larger one is reused.
+ */
+static int decode_record(struct libdeflate_decompressor *decompressor, const struct bytes *item,
+                         struct bytes *plain, size_t index) {
+    size_t capacity;
+
+    if (initial_output_capacity(item->length, &capacity) != 0 || bytes_reserve(plain, capacity) != 0) {
+        fprintf(stderr, NAME ": item %zu: output allocation failed\n", index);
+        return 1;
+    }
+    for (;;) {
+        size_t actual_input = 0;
+        size_t actual_output = 0;
+        enum libdeflate_result result = DECOMPRESS_EX(
+            decompressor,
+            item->data,
+            item->length,
+            plain->data,
+            plain->capacity,
+            &actual_input,
+            &actual_output
+        );
+
+        if (result == LIBDEFLATE_SUCCESS) {
+            if (actual_input != item->length) {
+                fprintf(stderr, NAME ": item %zu: trailing " FORMAT_NAME " data\n", index);
+                return 1;
+            }
+            plain->length = actual_output;
+            return 0;
+        }
+        if (result != LIBDEFLATE_INSUFFICIENT_SPACE) {
+            fprintf(stderr, NAME ": item %zu: decompression failed: %d\n", index, result);
+            return 1;
+        }
+        if (plain->capacity > UINT32_MAX || bytes_reserve(plain, plain->capacity * 2) != 0) {
+            fprintf(stderr, NAME ": item %zu: output is too large\n", index);
+            return 1;
+        }
+    }
+}
+
+static int records_decompress(FILE *input, FILE *output) {
+    struct libdeflate_decompressor *decompressor = libdeflate_alloc_decompressor();
+    struct bytes item = { NULL, 0, 0 };
+    struct bytes plain = { NULL, 0, 0 };
+    size_t index = 0;
+    int status = 0;
+    int read_status;
+
+    if (decompressor == NULL) {
+        fprintf(stderr, NAME ": decompressor allocation failed\n");
+        return 1;
+    }
+    for (;;) {
+        read_status = read_record(input, &item, index);
+        if (read_status == 0) break;
+        if (read_status < 0 || decode_record(decompressor, &item, &plain, index) != 0) {
+            status = 1;
+            break;
+        }
+        if (write_record(output, plain.data, plain.length, index) != 0) {
+            status = 1;
+            break;
+        }
+        index++;
+    }
+
+    libdeflate_free_decompressor(decompressor);
+    free(item.data);
+    free(plain.data);
+    return status;
+}
+
 static int print_version(void) {
     printf(NAME " %s\n", LIBDEFLATE_VERSION_STRING);
     return 0;
@@ -321,6 +529,32 @@ int main(int argc, char **argv) {
         close_file(output, argv[5]);
         return status;
     }
+    if (argc == 6 && strcmp(argv[1], "compress-records") == 0 && strcmp(argv[2], "--level") == 0) {
+        char *end = NULL;
+        long level = strtol(argv[3], &end, 10);
+        if (end == argv[3] || *end != '\0' || level < 0 || level > 12) {
+            fprintf(stderr, NAME ": invalid level: %s\n", argv[3]);
+            return 2;
+        }
+        if (open_input(argv[4], &input) != 0 || open_output(argv[5], &output) != 0) {
+            if (input != NULL && !is_dash(argv[4])) fclose(input);
+            return 2;
+        }
+        status = records_compress(input, output, (int)level);
+        close_file(input, argv[4]);
+        close_file(output, argv[5]);
+        return status;
+    }
+    if (argc == 4 && strcmp(argv[1], "decompress-records") == 0) {
+        if (open_input(argv[2], &input) != 0 || open_output(argv[3], &output) != 0) {
+            if (input != NULL && !is_dash(argv[2])) fclose(input);
+            return 2;
+        }
+        status = records_decompress(input, output);
+        close_file(input, argv[2]);
+        close_file(output, argv[3]);
+        return status;
+    }
     if (argc == 4 && strcmp(argv[1], "decompress") == 0) {
         argv += 1;
     } else if (argc == 6 && strcmp(argv[1], "decompress") == 0 &&
@@ -335,7 +569,9 @@ int main(int argc, char **argv) {
         fprintf(stderr,
             "usage: " NAME " --version\n"
             "       " NAME " compress --level N IN OUT\n"
-            "       " NAME " decompress [--expected-output-bytes N] IN OUT\n");
+            "       " NAME " decompress [--expected-output-bytes N] IN OUT\n"
+            "       " NAME " compress-records --level N IN OUT\n"
+            "       " NAME " decompress-records IN OUT\n");
         return 2;
     }
 

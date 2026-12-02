@@ -18,6 +18,7 @@ LEVEL_SET="${LEVEL_SET:-lanes}"
 CATEGORY=all
 CLASSES="sanity small"
 WORK=""
+WORK_MADE=""
 
 # ---- pinned versions: exact, never a moving branch ----
 
@@ -89,11 +90,13 @@ require_linux_x64() {
 # may define cleanup_extra for its own state.
 make_work() {
     [[ -n "$WORK" ]] || WORK="$(mktemp -d "${TMPDIR:-/tmp}/zipir-$1.XXXXXX")"
+    WORK_MADE="$WORK"
 }
 
 on_exit() {
     if declare -F cleanup_extra >/dev/null; then cleanup_extra; fi
-    if [[ -n "$WORK" && -d "$WORK" && "$WORK" == /tmp/zipir-* ]]; then
+    # Only the directory make_work created, wherever TMPDIR put it.
+    if [[ -n "$WORK" && -d "$WORK" && "$WORK" == "${WORK_MADE:-}" && "${WORK##*/}" == zipir-* ]]; then
         if [[ "$KEEP_TOOL_WORK" == 1 ]]; then
             printf 'keep: %s\n' "$WORK"
         else
@@ -136,10 +139,12 @@ version_for() {
     esac
 }
 
+# The commit, and whether any file a tool build or a result depends on differs from it: zipir's sources and
+# build files, and tools/ (the adapters, the pinned versions, the peer table). Edits elsewhere do not mark a build.
 git_state() {
     local commit dirty=false
     commit="$(git -C "$ROOT_DIR" rev-parse HEAD 2>/dev/null || printf unknown)"
-    [[ -z "$(git -C "$ROOT_DIR" status --porcelain 2>/dev/null)" ]] || dirty=true
+    [[ -z "$(git -C "$ROOT_DIR" status --porcelain -- src build.zig build.zig.zon tools 2>/dev/null)" ]] || dirty=true
     printf 'commit\t%s\ndirty\t%s\n' "$commit" "$dirty"
 }
 
@@ -151,7 +156,7 @@ host_state() {
 # ---- peer table ----
 
 PEER_TOOLS=()
-declare -A P_FORMAT=() P_TIER=() P_LEVELS=() P_FAST=() P_EVEN=() P_DENSE=() P_DECODE=() P_CRC=() P_ISIZE=() P_CONCAT=()
+declare -A P_FORMAT=() P_TIER=() P_LEVELS=() P_FAST=() P_EVEN=() P_DENSE=() P_DECODE=() P_CRC=() P_ISIZE=() P_CONCAT=() P_RECORDS=()
 
 expand_levels() {
     local part level list=()
@@ -168,10 +173,11 @@ expand_levels() {
 }
 
 load_peers() {
-    local tool format tier levels fast even dense decode crc isize concat extra lane
-    while IFS=$'\t' read -r tool format tier levels fast even dense decode crc isize concat extra; do
+    local tool format tier levels fast even dense decode crc isize concat records extra lane
+    while IFS=$'\t' read -r tool format tier levels fast even dense decode crc isize concat records extra; do
         [[ -z "${tool:-}" || "$tool" == \#* || "$tool" == tool ]] && continue
-        [[ -n "${concat:-}" && -z "${extra:-}" ]] || die "peers.tsv: $tool needs 11 columns"
+        [[ -n "${records:-}" && -z "${extra:-}" ]] || die "peers.tsv: $tool needs 12 columns"
+        [[ "$records" =~ ^(yes|decode|no)$ ]] || die "peers.tsv: $tool records must be yes, decode, or no"
         [[ -z "${P_FORMAT[$tool]:-}" ]] || die "peers.tsv: duplicate row for $tool"
         [[ "$format" =~ ^(gzip|zlib|deflate|bgzf|zstd)$ ]] || die "peers.tsv: $tool format must be gzip, zlib, deflate, bgzf, or zstd"
         [[ "$tier" =~ ^(prime|extended|all)$ ]] || die "peers.tsv: $tool tier must be prime, extended, or all"
@@ -193,7 +199,7 @@ load_peers() {
         else
             [[ "$crc$isize$concat" == --- ]] || die "peers.tsv: $format tool $tool needs - for crc, isize, and concat"
         fi
-        P_CRC[$tool]="$crc" P_ISIZE[$tool]="$isize" P_CONCAT[$tool]="$concat"
+        P_CRC[$tool]="$crc" P_ISIZE[$tool]="$isize" P_CONCAT[$tool]="$concat" P_RECORDS[$tool]="$records"
     done <"$PEERS_TSV"
     [[ ${#PEER_TOOLS[@]} -gt 0 ]] || die "peers.tsv has no rows"
 }
@@ -510,7 +516,11 @@ tool_cmd() {
     local tool="$1" op="$2" level="$3" in="$4" expected="${5:-}" bin file=()
     bin="$(tool_path "$tool")"
     [[ "$in" == - ]] || file=("$in")
-    [[ "$op" == decompress || "${P_LEVELS[$tool]}" != - ]] || die "$tool is decode-only"
+    [[ "$op" == decompress* || "${P_LEVELS[$tool]}" != - ]] || die "$tool is decode-only"
+    case "$op:${P_RECORDS[$tool]}" in
+        compress-records:yes | decompress-records:yes | decompress-records:decode) ;;
+        *-records:*) die "$tool has no $op mode (peers.tsv records: ${P_RECORDS[$tool]})" ;;
+    esac
     CMD_STDOUT=1
     case "$tool:$op" in
         gnu-gzip:compress) CMD=("$bin" -n "-$level" -c -- "${file[@]}") ;;
@@ -534,6 +544,9 @@ tool_cmd() {
             [[ -z "$expected" ]] || CMD+=(--expected-output-bytes "$expected")
             CMD+=("$in")
             ;;
+        # A record file of items: every item compressed or decoded as its own stream (peers.tsv records).
+        *:compress-records) CMD_STDOUT=0 CMD=("$bin" compress-records --level "$level" "$in") ;;
+        *:decompress-records) CMD_STDOUT=0 CMD=("$bin" decompress-records "$in") ;;
         *:compress) CMD_STDOUT=0 CMD=("$bin" compress --level "$level" "$in") ;;
         *:decompress) CMD_STDOUT=0 CMD=("$bin" decompress "$in") ;;
     esac

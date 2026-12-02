@@ -1,6 +1,7 @@
 //! Streaming decompression adapter for `std.compress.zstd` (decoder only). The window buffer is the
 //! standard library's default window plus one block. Content checksums are not verified, because the
 //! standard library does not implement the check.
+//! In records mode each item is decoded as zstd frames into a record file of plaintexts.
 
 const std = @import("std");
 const builtin = @import("builtin");
@@ -26,6 +27,8 @@ pub fn main(init: std.process.Init.Minimal) !void {
         },
         .compress => return usage(),
         .decompress => |paths| try decompressPath(io, paths),
+        .compress_records => return usage(),
+        .decompress_records => |paths| try decompressRecords(io, paths),
     }
 }
 
@@ -56,5 +59,36 @@ fn decompressPath(io: Io, paths: adapter.Paths) !void {
         error.ReadFailed => return decoder.err orelse error.ReadFailed,
         else => |e| return e,
     };
+    try out_writer.interface.flush();
+}
+
+fn decompressRecords(io: Io, paths: adapter.Paths) !void {
+    const gpa = std.heap.page_allocator;
+    const data = try adapter.readAll(io, paths.in_path);
+    defer gpa.free(data);
+    const window = try gpa.alloc(u8, zstd.default_window_len + zstd.block_size_max);
+    defer gpa.free(window);
+    const out_file = try adapter.openOut(io, paths.out_path);
+    defer adapter.closeIfOwned(io, out_file, paths.out_path);
+    var out_buf: [adapter.IO_BUFFER_LEN]u8 = undefined;
+    var out_writer = out_file.writerStreaming(io, &out_buf);
+    var item_out: std.Io.Writer.Allocating = .init(gpa);
+    defer item_out.deinit();
+    var at: usize = 0;
+    var index: usize = 0;
+    while (adapter.nextItem(data, &at) catch |err| {
+        std.debug.print("std-zstd: item {d}: {s}\n", .{ index, @errorName(err) });
+        return err;
+    }) |item| : (index += 1) {
+        item_out.clearRetainingCapacity();
+        var source = std.Io.Reader.fixed(item);
+        var decoder: zstd.Decompress = .init(&source, window, .{});
+        _ = decoder.reader.streamRemaining(&item_out.writer) catch |err| {
+            const cause = if (err == error.ReadFailed) decoder.err orelse err else err;
+            std.debug.print("std-zstd: item {d}: {s}\n", .{ index, @errorName(cause) });
+            return cause;
+        };
+        try adapter.writeItem(&out_writer.interface, item_out.written());
+    }
     try out_writer.interface.flush();
 }

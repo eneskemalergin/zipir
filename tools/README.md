@@ -2,7 +2,7 @@
 
 Status: **Active** (last updated: 2026-11-30)
 
-These scripts build the peer codecs, fetch the test corpus, check every peer for correctness, and time peers against zipir. They are for maintainers: they produce the published numbers in [`bench/`](../bench/README.md), always on the pinned corpus and pinned peers. The zipir library and CLI do not use anything here.
+These scripts build the peer codecs, fetch the test corpus, check every peer for correctness, and time peers against zipir. They are for maintainers. The published numbers in [`bench/`](../bench/README.md) come from its own engine, which builds and checks these same pinned peers; `bench.sh` times one peer quickly while it is being added. The zipir library and CLI do not use anything here.
 
 Linux x86_64 only. Everything the tools produce is gitignored: peers under `tools/.local/` and `tools/bin/`, the corpus under `data/`.
 
@@ -16,12 +16,12 @@ tools/bench.sh --list       # show what bench would time, and run nothing
 tools/bench.sh              # matched timing, then the report
 ```
 
-The default everywhere is the _prime_ peers at their three _lane_ levels on the sanity and small files. That is the daily set. `--peers all --levels all --full` is the publication set: every peer, every level, every file. It takes hours, so run it only when you need publication numbers.
+The default everywhere is the _prime_ peers at their three _lane_ levels on the sanity and small files. That is the daily set. `--peers all --levels all --full` times every peer at every level on every file; it takes hours.
 
 ## Files
 
 - `common.sh`: sourced by every script. Pinned versions, paths, the peer table loader, peer and level selection, corpus rows, shared options, and `tool_cmd`, the one place that knows each tool's command line.
-- `peers.tsv`: one row per peer. Format, tier, levels, lanes, decode mode, and the gzip checks that block qualify.
+- `peers.tsv`: one row per peer. Format, tier, levels, lanes, decode mode, the gzip checks that block qualify, and whether the adapter takes records mode.
 - `corpus.tsv`: one row per category, class, format, and file (zstd has one row per level). A row is either a pinned download (size and SHA-256) or a recipe derived from the gzip row's plaintext.
 - `install.sh`: builds or links peers and oracles, and checks installs.
 - `corpus.sh`: fetches, derives, and verifies the corpus.
@@ -63,9 +63,9 @@ Versions are pinned in `common.sh`. Levels are on each tool's own scale.
 | `bgzip-zlib-ng`      | 1.24          | bgzf    | prime    | 0-7     | 1, 5, 7                       | streaming   | htslib `bgzip -@1`, static zlib-ng (compat)   |
 | `zflate-bgzf`        | 1.0.0         | bgzf    | prime    | 1-10    | 1, 6, 10                      | full-buffer | Rust zflate, 65,280-byte blocks               |
 | `zipir-zstd`         | this checkout | zstd    | prime    | 1, 5, 9 | 1, 5, 9                       | streaming   | this repository, Zig adapter                  |
-| `zstd-cli`           | 1.5.7         | zstd    | prime    | 1-11    | 1, 6, 11                      | streaming   | libzstd CLI, `-T1`, no zlib, lzma, or lz4    |
+| `zstd-cli`           | 1.5.7         | zstd    | extended | 1-11    | 1, 6, 11                      | streaming   | libzstd CLI, `-T1`, no zlib, lzma, or lz4    |
 | `libzstd`            | 1.5.7         | zstd    | prime    | 1-11    | 1, 6, 11                      | streaming   | libzstd C API, static, C adapter              |
-| `rust-zstd`          | 0.4.1         | zstd    | prime    | 1-11    | 1, 6, 11                      | streaming   | Rust crate, no `parallel` feature             |
+| `rust-zstd`          | 0.4.1         | zstd    | extended | 1-11    | 1, 6, 11                      | streaming   | Rust crate, no `parallel` feature             |
 | `structured-zstd`    | 0.4.3         | zstd    | prime    | 1-11    | 1, 6, 11                      | streaming   | Rust crate, run-time kernels                  |
 | `klauspost-zstd`     | 1.20.5        | zstd    | prime    | 1, 3, 6, 10    | 1, 6, 10               | streaming   | Go klauspost/compress, GOAMD64=v3             |
 | `zrip`               | 0.8.24        | zstd    | prime    | -7 to 4 | 1, 3, 4                       | streaming   | Rust crate, encoder levels -7 to 4           |
@@ -82,14 +82,14 @@ zflate is a pure-Rust codec on libdeflate's design, the one pasta's `ntools` use
 
 `bgzip` (no suffix) from htslib 1.24 is a format oracle, not a peer; the timed BGZF peers are `bgzip-libdeflate` and `bgzip-zlib-ng`. The oracle is built without libdeflate (`configure` links libdeflate silently when its headers exist), is never timed, and answers only format questions: `-t` integrity, `.gzi` indexes, block boundaries. Its compressed bytes depend on the linked zlib and are never compared with zipir's.
 
-The zstd peers are the libzstd 1.5.7 command line (`zstd-cli`) and its C API (`libzstd`), the Rust crates in `rust/zstd/` (rust-zstd, zefiro, structured-zstd, zrip), klauspost/compress in `go/klauspost-zstd/`, the Zig standard library decoder (`std-zstd`), and zipir's own `zipir-zstd`. Every zstd adapter follows the path CLI: `compress --level N IN OUT`, `decompress IN OUT`, and `-` for standard input or output. `zipir-zstd` takes zipir's presets 1, 5, and 9 as its levels, so it sits in the lanes that zstd levels 1, 3, and 9 share. `libzstd` requests no worker threads and writes a content checksum; `rust-zstd` and `klauspost-zstd` set the checksum explicitly, and `zrip` writes one by default. `structured-zstd` writes no content checksum (its frame header has the flag clear), so its output is four bytes per file shorter, and its frames carry no checksum for a decoder to verify. `zefiro` and `std-zstd` are decode-only, and the standard library's decoder does not check content checksums. `klauspost-zstd` maps each level to one of its four presets, so its levels are the ones that change preset. zrip has no level above 4, so its dense lane is 4, a provisional choice. `zstd-cli` is also the reference decoder that `qualify.sh` and `corpus.sh` use, so its own decode checks compare it with itself.
+The zstd peers are the libzstd 1.5.7 command line (`zstd-cli`) and its C API (`libzstd`), the Rust crates in `rust/zstd/` (rust-zstd, zefiro, structured-zstd, zrip), klauspost/compress in `go/klauspost-zstd/`, the Zig standard library decoder (`std-zstd`), and zipir's own `zipir-zstd`. The prime set times each engine once: `zstd-cli` and `rust-zstd` run libzstd 1.5.7's engine, as `libzstd` does, so they are `extended`. Every zstd adapter follows the path CLI: `compress --level N IN OUT`, `decompress IN OUT`, and `-` for standard input or output. `zipir-zstd` takes zipir's presets 1, 5, and 9 as its levels, so its fast, even, and dense lanes sit beside libzstd's 1, 6, and 11. `libzstd` requests no worker threads and writes a content checksum; `rust-zstd` and `klauspost-zstd` set the checksum explicitly, and `zrip` writes one by default. `structured-zstd` writes no content checksum (its frame header has the flag clear), so its output is four bytes per file shorter, and its frames carry no checksum for a decoder to verify. `zefiro` and `std-zstd` are decode-only, and the standard library's decoder does not check content checksums. `klauspost-zstd` maps each level to one of its four presets, so its levels are the ones that change preset. zrip has no level above 4, so its dense lane is 4, a provisional choice. `zstd-cli` is also the reference decoder that `qualify.sh` and `corpus.sh` use, so its own decode checks compare it with itself.
 
 ## Choosing peers and levels
 
 `--peers` picks tiers, and the tiers nest:
 
-- `prime` (default): the rows of `peers.tsv` with tier `prime`: zipir's own adapters, zlib-ng, ISA-L (`igzip`), the Zig standard library, the `bgzip` builds and zflate for BGZF, and the zstd peers. This is the development set.
-- `extended`: prime plus libdeflate, GNU gzip, host zlib, and zflate for zlib. Use it to check a claim more widely.
+- `prime` (default): the rows of `peers.tsv` with tier `prime`: zipir's own adapters, zlib-ng, ISA-L (`igzip`), the Zig standard library, the `bgzip` builds and zflate for BGZF, and the zstd peers other than `zstd-cli` and `rust-zstd`. This is the development set.
+- `extended`: prime plus libdeflate, GNU gzip, host zlib, zflate for zlib, and `zstd-cli` and `rust-zstd`, which run libzstd's engine again. Use it to check a claim more widely.
 - `all`: extended plus pigz and both flate2 backends.
 
 `--levels` picks compression levels:
@@ -101,7 +101,7 @@ Decode rows always run. A tool named on the command line runs whatever its tier.
 
 Lanes come from peer-only measurements, never from a zipir result. The lanes are named after zipir's presets, `fast`, `even`, and `dense`, which run in them as levels 1, 5, and 9. A peer's three lanes are the first level of its own scale, its middle, and its sweet spot: the last level that still buys 1% of size per doubling of time, measured by compressing every corpus shape once at every level. That gives zlib-ng 1, 5, 7; libdeflate and zflate 1, 6, 10; `bgzip -l` 1, 5, 8 with libdeflate and 1, 5, 7 with zlib-ng; the zstd tools 1, 6, 11; klauspost 1, 6, 10. igzip keeps 0, 1, and 2, its measured frontier (its level 3 helps some shapes and hurts others), and zrip's lanes are provisional.
 
-Levels above a sweet spot are not run, and reports say so. On the corpus shapes they buy under 1% of size for about twice the time: zlib-ng 8 and 9 (9 writes more than 8), libdeflate and zflate 11 and 12, `bgzip -l 9` (and 8 with zlib-ng), and zstd 12. zstd's levels 13 to 19 are left out for a second reason: they parse optimally with larger windows, a kind of encoder zipir does not have, so their numbers do not translate to its presets. klauspost's level 9 is left out because it writes the same bytes as its 6. The tools not yet measured this way (GNU gzip, pigz, the host zlib, flate2, Zig's standard library) keep the zlib scale's 1, 5, and 9.
+Levels above a sweet spot are not run, and reports say so. On the corpus shapes they buy under 1% of size for about twice the time: zlib-ng 8 and 9 (9 writes more than 8), libdeflate and zflate 11 and 12, `bgzip -l 9` (and 8 with zlib-ng), and zstd 12. zstd's levels 13 to 19 are left out for a second reason: on inputs over 256 KiB they use binary-tree match search (13 to 15) and then optimal parsing (16 and up), kinds of encoder zipir does not have, so their numbers do not translate to its presets. klauspost's level 9 is left out because it writes the same bytes as its 6. The tools not yet measured this way (GNU gzip, pigz, the host zlib, flate2, Zig's standard library) keep the zlib scale's 1, 5, and 9.
 
 ## Corpus
 
@@ -126,6 +126,8 @@ For each peer and corpus file, `qualify.sh` checks decoded bytes against GNU gzi
 
 zstd peers are checked against the decoded bytes of `zstd-cli -d` from the pinned libzstd 1.5.7. Every zstd decoder must decode each corpus file, and two frames back to back as one stream; on sanity files it also checks stdin input, truncation, trailing data, and a bad magic number. A flipped content checksum is recorded, not required, because the standard library's decoder does not verify checksums. Compressors must write output that the reference decodes to the input, and must round-trip it themselves, including an empty file.
 
+A tool whose `records` column is `yes` or `decode` is also checked in records mode, once, on a record file `records.py` cuts from the first sanity file (items of 0, 1, 100, and 4,096 bytes and the rest). With `yes`, each level's `compress-records` output must decode item by item with the reference to the same items and must round-trip through the tool's own `decompress-records`; with `decode`, the tool must decode items the reference compressed. The receipt's `records` line holds the result. Records mode is timed on well-formed items only, one stream each as the format's reference encoder writes it; on a malformed item the adapters differ (on an empty item some zstd decoders write nothing and exit 0, others fail; on an item of two zstd frames all but `libzstd` decode both), and qualify does not test it.
+
 Results go to `tools/.local/qualify/TOOL/checks.tsv` and `receipt.tsv`. The receipt records the qualified levels, classes, and category, and the binary's path, size, and mtime.
 
 ## Bench
@@ -134,7 +136,7 @@ Results go to `tools/.local/qualify/TOOL/checks.tsv` and `receipt.tsv`. The rece
 tools/bench.sh [--peers SET] [--levels SET] [--category C] [--class C[,C...] | --full] [--op OP] [--format F] [--rounds N] [--warmup N] [--force] [--list] [TOOL...]
 ```
 
-This is the matched method used for every comparison we report. For each corpus file and operation, all selected subjects run in one Zebrac batch: Zebrac runs every command once per round in a changing order, with 3 warmups and 25 rounds by default (`--warmup` and `--rounds` change them), pinned to one CPU with `taskset -c $BENCH_CPU` (default 4). A busy machine then slows every subject in the same rounds, so the ratios stay fair. The 1-minute load average before and after each batch is recorded.
+This is the matched method; the benchmark engine in `bench/lib/` times the same way. For each corpus file and operation, all selected subjects run in one Zebrac batch: Zebrac runs every command once per round in a changing order, with 3 warmups and 25 rounds by default (`--warmup` and `--rounds` change them), pinned to one CPU with `taskset -c $BENCH_CPU` (default 4). A busy machine then slows every subject in the same rounds, so the ratios stay fair. The 1-minute load average before and after each batch is recorded.
 
 The zipir tool of each format is always in the batch as the anchor. Before timing, `bench.sh` compresses once with each subject, records the bytes, and checks that the format's reference decoder (GNU gzip, Python zlib, or `zstd-cli -d`) decodes them to the input. A tool is timed only if its qualify receipt passed on the same binary and covers the levels, classes, and category being timed; `--full` timing needs `qualify.sh --full` first.
 
@@ -156,6 +158,6 @@ tools/report.py [--check] [RUN]
 
 1. Add a row to `peers.tsv`, with lanes from a peer-only frontier measurement.
 2. Pin its version in `common.sh` and add it to `version_for`.
-3. If it is not a path-CLI adapter (`NAME compress --level N IN OUT`, `NAME decompress IN OUT`), add its command line to `tool_cmd` in `common.sh`.
+3. If it is not a path-CLI adapter (`NAME compress --level N IN OUT`, `NAME decompress IN OUT`), add its command line to `tool_cmd` in `common.sh`. An adapter that times small items also takes `compress-records --level N IN OUT` and `decompress-records IN OUT`: each item is a u32 little-endian length and its bytes, every item is compressed as its own stream, and one compressor or decompressor context is reused across items. Set its `records` column to match.
 4. Add its build to `build_target` in `install.sh`, and its version probe or forbidden libraries to `check_target` if they differ from the default.
 5. Run `tools/install.sh NAME`, `tools/qualify.sh NAME`, and `tools/bench.sh NAME`.

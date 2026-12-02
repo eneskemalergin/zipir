@@ -17,6 +17,29 @@ fn decompress(input: &mut dyn BufRead, output: &mut dyn Write) -> io::Result<()>
     io::copy(&mut reader, output).map(|_| ())
 }
 
+fn compress_records(level: i32, input: &mut dyn BufRead, output: &mut dyn Write) -> io::Result<()> {
+    let mut encoder = zrip::FrameEncoder::new(Vec::new(), level).map_err(common::debug)?;
+    common::map_records(input, output, |item, frame| {
+        encoder.write_all(item)?;
+        *frame = encoder.reset(Vec::new())?;
+        Ok(())
+    })
+}
+
+fn decompress_records(input: &mut dyn BufRead, output: &mut dyn Write) -> io::Result<()> {
+    let mut context = zrip::DecompressContext::new();
+    common::map_records(input, output, |item, plain| {
+        context.decompress_into(item, plain).map(|_| ()).map_err(common::debug)
+    })
+}
+
 fn main() {
-    common::run("zrip", "0.8.24", Some(compress), decompress);
+    common::run(
+        "zrip",
+        "0.8.24",
+        Some(compress),
+        decompress,
+        Some(compress_records),
+        decompress_records,
+    );
 }

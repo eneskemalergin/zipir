@@ -1,6 +1,8 @@
 //! Streaming peer adapter for zipir's gzip, zlib, raw DEFLATE, BGZF, and zstd codecs. `--level N` names a preset by
 //! the lane it is compared in (1, 5, or 9); BGZF splits as the CLI does (whole blocks for binary input, lines for
 //! text).
+//! In records mode one compressor or decompressor serves every item, initialized again for each, as a program
+//! handling many small arrays does; BGZF has no records mode.
 
 const std = @import("std");
 const build_options = @import("build_options");
@@ -31,6 +33,8 @@ pub fn main(init: std.process.Init.Minimal) !void {
         .version => try printVersion(io),
         .compress => |paths| if (BGZF) try compressBgzf(io, paths) else try compressPath(FORMAT, io, paths),
         .decompress => |paths| if (BGZF) try decompressBgzf(io, paths) else try decompressPath(FORMAT, io, paths),
+        .compress_records => |paths| if (BGZF) return usage() else try compressRecords(FORMAT, io, paths),
+        .decompress_records => |paths| if (BGZF) return usage() else try decompressRecords(FORMAT, io, paths),
     }
 }
 
@@ -51,6 +55,8 @@ fn usage() error{InvalidArguments} {
         \\usage: {0s} --version
         \\       {0s} compress --level N IN OUT
         \\       {0s} decompress IN OUT
+        \\       {0s} compress-records --level N IN OUT
+        \\       {0s} decompress-records IN OUT
         \\
     , .{NAME});
     return error.InvalidArguments;
@@ -147,4 +153,66 @@ fn decompressBgzf(io: Io, paths: adapter.Paths) !void {
         error.WriteFailed => error.WriteFailed,
     };
     try out_writer.interface.flush();
+}
+
+fn compressRecords(comptime codec_format: zipir.Format, io: Io, paths: adapter.Paths) !void {
+    const preset = std.enums.fromInt(zipir.Preset, paths.level) orelse
+        return error.InvalidArguments;
+    const gpa = std.heap.page_allocator;
+    const data = try adapter.readAll(io, paths.in_path);
+    defer gpa.free(data);
+    const compressor = try gpa.create(zipir.Compressor(codec_format));
+    defer gpa.destroy(compressor);
+
+    const out_file = try adapter.openOut(io, paths.out_path);
+    defer adapter.closeIfOwned(io, out_file, paths.out_path);
+    var out_buf: [adapter.IO_BUFFER_LEN]u8 = undefined;
+    var out_writer = out_file.writerStreaming(io, &out_buf);
+
+    var item_out: std.Io.Writer.Allocating = .init(gpa);
+    defer item_out.deinit();
+    var at: usize = 0;
+    var index: usize = 0;
+    while (adapter.nextItem(data, &at) catch |err| return report(index, err)) |item| : (index += 1) {
+        item_out.clearRetainingCapacity();
+        compressor.init(&item_out.writer, .{ .preset = preset }) catch |err| return report(index, err);
+        compressor.writer.writeAll(item) catch |err| return report(index, err);
+        _ = compressor.finish() catch |err| return report(index, err);
+        try adapter.writeItem(&out_writer.interface, item_out.written());
+    }
+    try out_writer.interface.flush();
+}
+
+fn decompressRecords(comptime codec_format: zipir.Format, io: Io, paths: adapter.Paths) !void {
+    const gpa = std.heap.page_allocator;
+    const data = try adapter.readAll(io, paths.in_path);
+    defer gpa.free(data);
+    const decoder = try gpa.create(zipir.Decompressor(codec_format));
+    defer gpa.destroy(decoder);
+
+    const out_file = try adapter.openOut(io, paths.out_path);
+    defer adapter.closeIfOwned(io, out_file, paths.out_path);
+    var out_buf: [adapter.IO_BUFFER_LEN]u8 = undefined;
+    var out_writer = out_file.writerStreaming(io, &out_buf);
+
+    var item_out: std.Io.Writer.Allocating = .init(gpa);
+    defer item_out.deinit();
+    var at: usize = 0;
+    var index: usize = 0;
+    while (adapter.nextItem(data, &at) catch |err| return report(index, err)) |item| : (index += 1) {
+        item_out.clearRetainingCapacity();
+        var source = std.Io.Reader.fixed(item);
+        decoder.init(&source, .{});
+        _ = decoder.reader.streamRemaining(&item_out.writer) catch |err| return report(index, switch (err) {
+            error.ReadFailed => decoder.err.?,
+            error.WriteFailed => error.WriteFailed,
+        });
+        try adapter.writeItem(&out_writer.interface, item_out.written());
+    }
+    try out_writer.interface.flush();
+}
+
+fn report(index: usize, err: anyerror) anyerror {
+    std.debug.print("{s}: item {d}: {s}\n", .{ NAME, index, @errorName(err) });
+    return err;
 }
