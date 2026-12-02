@@ -465,6 +465,59 @@ test "[edge] - [zstd round trip]: a frame is at most its input plus its fixed by
     }
 }
 
+fn fillReads(section: []u8, genome: []const u8, r: std.Random) void {
+    var at: usize = 0;
+    var read: usize = 0;
+    while (at < section.len) : (read += 1) {
+        var line: [240]u8 = undefined;
+        var n = (std.fmt.bufPrint(&line, "@run7.{d} lane 3\n", .{read}) catch unreachable).len;
+        const from = r.uintLessThan(usize, genome.len - 100);
+        for (genome[from..][0..100]) |base| {
+            line[n] = if (r.uintLessThan(u8, 100) == 0) "ACGT"[r.uintLessThan(usize, 4)] else base;
+            n += 1;
+        }
+        @memcpy(line[n..][0..3], "\n+\n");
+        n += 3;
+        for (0..100) |_| {
+            line[n] = "FFFFFF:,#"[r.uintLessThan(usize, 9)];
+            n += 1;
+        }
+        line[n] = '\n';
+        n += 1;
+        const take = @min(n, section.len - at);
+        @memcpy(section[at..][0..take], line[0..take]);
+        at += take;
+    }
+}
+
+test "[property] - [zstd round trip]: short reads, records after them, and reads again round-trip at dense with the same frame from a reused compressor" {
+    const allocator = std.testing.allocator;
+    const reads = support.pick(usize, 4 << 20, 6 << 20, 14 << 20);
+    const records = support.pick(usize, 0, 10 << 20, 26 << 20);
+    const more = support.pick(usize, 0, 4 << 20, 6 << 20);
+    const plain = try allocator.alloc(u8, reads + records + more);
+    defer allocator.free(plain);
+    var rng = std.Random.DefaultPrng.init(4);
+    const r = rng.random();
+    var genome: [60_000]u8 = undefined;
+    for (&genome) |*base| base.* = "ACGT"[r.uintLessThan(usize, 4)];
+    fillReads(plain[0..reads], &genome, r);
+    fillLines(plain[reads..][0..records], 33, r);
+    fillReads(plain[reads + records ..], &genome, r);
+    const encoder = try allocator.create(zstd.Compressor);
+    defer allocator.destroy(encoder);
+    const first = try encodeOne(allocator, encoder, .dense, plain);
+    defer allocator.free(first);
+    try expectSlice(first, plain);
+    try expectReader(first, plain, 4096, 70_000);
+    const again = try encodeOne(allocator, encoder, .dense, plain);
+    defer allocator.free(again);
+    try std.testing.expectEqualSlices(u8, first, again);
+    const even = try encodeOne(allocator, encoder, .even, plain);
+    defer allocator.free(even);
+    try std.testing.expect(first.len < even.len);
+}
+
 test "[property] - [zstd round trip]: a reused compressor gives the same bytes as a fresh one around a small frame" {
     const allocator = std.testing.allocator;
     const plain = try makePlain(allocator, 260_000);

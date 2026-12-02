@@ -493,9 +493,14 @@ const Kept = struct {
 const FastFinder = match.Fast(14, 6);
 const DoubleFinder = match.Double(17, 16, 6);
 const LazyFinder = match.Lazy(15, 6);
+const LongKeyFinder = match.Lazy(15, 7);
 const SMALL_ROOM = @sizeOf(DoubleFinder);
 const KEPT_AT = std.mem.alignForward(usize, SMALL_ROOM, @alignOf(Kept));
 const TABLES_SIZE = @max(@sizeOf(FastFinder), @sizeOf(DoubleFinder), @sizeOf(LazyFinder), KEPT_AT + @sizeOf(Kept));
+
+comptime {
+    std.debug.assert(@sizeOf(LongKeyFinder) == @sizeOf(LazyFinder) and @offsetOf(LongKeyFinder, "long_key") == @offsetOf(LazyFinder, "long_key"));
+}
 const TABLES_ALIGN = @max(@alignOf(FastFinder), @alignOf(DoubleFinder), @alignOf(LazyFinder), @alignOf(Kept));
 
 pub const Compressor = struct {
@@ -649,9 +654,21 @@ pub const Compressor = struct {
                 const L = match.Lazy(log - 4, mm);
                 const t = self.finder(L);
                 t.clear();
-                return t.compress(false, h, 0, n, store);
+                return t.compress(false, false, h, 0, n, store);
             },
         }
+    }
+
+    fn denseParse(self: *Compressor, two: bool, h: *const match.History, start: u32, n: u32, store: *match.Store) u32 {
+        const state = self.whole(LazyFinder);
+        const tally = state.tallying();
+        if (state.long_key) return if (tally) self.rowParse(LongKeyFinder, true, two, h, start, n, store) else self.rowParse(LongKeyFinder, false, two, h, start, n, store);
+        return if (tally) self.rowParse(LazyFinder, true, two, h, start, n, store) else self.rowParse(LazyFinder, false, two, h, start, n, store);
+    }
+
+    fn rowParse(self: *Compressor, comptime Finder: type, comptime tally: bool, two: bool, h: *const match.History, start: u32, n: u32, store: *match.Store) u32 {
+        const t = self.whole(Finder);
+        return if (two) t.compress(true, tally, h, start, start + n, store) else t.compress(false, tally, h, start, start + n, store);
     }
 
     fn doubleFinder(self: *Compressor, comptime long_log: u32, comptime short_log: u32, comptime mm: u32, h: *const match.History, n: u32, store: *match.Store) u32 {
@@ -755,8 +772,9 @@ pub const Compressor = struct {
                 const anchor = if (small) self.compressSmall(&h, n, &store) else switch (self.preset) {
                     .fast => if (two) self.whole(FastFinder).compress(true, &h, start, start + n, &store) else self.whole(FastFinder).compress(false, &h, start, start + n, &store),
                     .even => if (two) self.whole(DoubleFinder).compress(true, &h, start, start + n, &store) else self.whole(DoubleFinder).compress(false, &h, start, start + n, &store),
-                    .dense => if (two) self.whole(LazyFinder).compress(true, &h, start, start + n, &store) else self.whole(LazyFinder).compress(false, &h, start, start + n, &store),
+                    .dense => self.denseParse(two, &h, start, n, &store),
                 };
+                if (self.preset == .dense and !small) self.whole(LazyFinder).blockDone(self.seqs[0..store.n]);
                 const tail = h.prefix(anchor)[0 .. start + n - anchor];
                 @memcpy(self.lits[store.lit_len..][0..tail.len], tail);
                 store.lit_len += tail.len;

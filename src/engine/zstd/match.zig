@@ -6,7 +6,10 @@
 //! history's low bound is treated as empty. From 8192 rows up, `Lazy` keeps rows of sixteen 32-bit entries, one
 //! cache line each: an 11-bit tag over the low `POSITION_BITS` of an index, so a candidate is a distance of under
 //! 2 MiB and is accepted only by comparing its bytes; smaller tables keep one-byte tags beside whole indices.
-//! `Store.lits` and the ring each need 32 bytes of slack: literals are copied 16 bytes at a time.
+//! `Store.lits` and the ring each need 32 bytes of slack: literals are copied 16 bytes at a time. A caller running
+//! `Lazy` under two key lengths shares one table: on 8 blocks of every 64 a search counts the row entries with its
+//! tag, and `blockDone` flips `long_key` and empties the rows: on over 7 with repeat offsets under a tenth of the
+//! sequences, or over 10; off under `back_line`, 4.4 until a flip off is undone by the next count, then lower.
 
 const std = @import("std");
 const encode = @import("encode.zig");
@@ -524,6 +527,12 @@ pub fn Lazy(comptime row_log: u32, comptime min_match: u32) type {
         const SKIP = 384;
         const KEEP_START = 96;
         const KEEP_END = 32;
+        const TALLY_FROM = 16;
+        const TALLY_BLOCKS = 8;
+        const TALLY_PERIOD = 64;
+        const BACK_LINE = 44;
+        const BACK_FLOOR = 20;
+        const NO_PROBE = 255;
         const WIDE = row_log >= 13;
         const TAG_BITS = if (WIDE) 11 else 8;
         const TAG_MASK = (1 << TAG_BITS) - 1;
@@ -535,8 +544,20 @@ pub fn Lazy(comptime row_log: u32, comptime min_match: u32) type {
         skipping: bool,
         cache: [8]u32,
         cache_from: u32,
+        blocks: u32,
+        searches: u32,
+        same_tag: u32,
+        sequences: u32,
+        repeats: u32,
+        long_key: bool,
+        back_line: u8,
+        probe: u8,
 
         pub fn clear(self: *Self) void {
+            self.blocks = 0;
+            self.long_key = false;
+            self.back_line = BACK_LINE;
+            self.probe = NO_PROBE;
             if (WIDE) {
                 copy.zero(std.mem.asBytes(&self.rows));
             } else {
@@ -630,7 +651,7 @@ pub fn Lazy(comptime row_log: u32, comptime min_match: u32) type {
             return ip + got == end;
         }
 
-        inline fn search(self: *Self, comptime two: bool, h: *const History, ip: u32, end: u32, lo: u32, best_len: *u32, best_off: *u32) void {
+        inline fn search(self: *Self, comptime two: bool, comptime tally: bool, h: *const History, ip: u32, end: u32, lo: u32, best_len: *u32, best_off: *u32) void {
             if (self.skipping) self.next = ip else self.update(h, ip);
             const v = self.take(h, ip);
             var len = best_len.*;
@@ -641,6 +662,10 @@ pub fn Lazy(comptime row_log: u32, comptime min_match: u32) type {
                 const hits: u16 = @as(u16, @bitCast(tags == @as(@Vector(16, u32), @splat(v & TAG_MASK)))) & 0xFFFE;
                 const head: u4 = @truncate(row[0]);
                 var bits = std.math.rotr(u16, hits, head);
+                if (tally) {
+                    self.searches += 1;
+                    self.same_tag += @popCount(bits);
+                }
                 while (bits != 0) {
                     const k: u4 = @intCast(@ctz(bits));
                     bits &= bits - 1;
@@ -670,7 +695,42 @@ pub fn Lazy(comptime row_log: u32, comptime min_match: u32) type {
             self.next = ip + 1;
         }
 
-        pub fn compress(self: *Self, comptime two: bool, history: *const History, start: u32, end: u32, store: *Store) u32 {
+        pub fn tallying(self: *const Self) bool {
+            const at = self.blocks % TALLY_PERIOD;
+            return at >= TALLY_FROM and at < TALLY_FROM + TALLY_BLOCKS;
+        }
+
+        pub fn blockDone(self: *Self, seqs: []const encode.Sequence) void {
+            if (self.tallying()) {
+                const at = self.blocks % TALLY_PERIOD;
+                if (at == TALLY_FROM) {
+                    self.sequences = 0;
+                    self.repeats = 0;
+                }
+                self.sequences += @intCast(seqs.len);
+                for (seqs) |q| self.repeats += @intFromBool(q.off_base <= 3);
+                if (at + 1 == TALLY_FROM + TALLY_BLOCKS) {
+                    const tags: u64 = self.same_tag;
+                    const searches: u64 = self.searches;
+                    var turn: bool = undefined;
+                    if (self.long_key) {
+                        turn = tags * 10 < searches * self.back_line;
+                        if (turn) self.probe = @intCast(tags * 10 / searches);
+                    } else {
+                        turn = tags > 7 * searches and (@as(u64, self.repeats) * 10 < self.sequences or tags > 10 * searches);
+                        if (turn and self.probe != NO_PROBE) self.back_line = if (self.back_line == BACK_FLOOR) 0 else @max(BACK_FLOOR, self.probe * 4 / 5);
+                        self.probe = NO_PROBE;
+                    }
+                    if (turn) {
+                        self.long_key = !self.long_key;
+                        if (WIDE) copy.zero(std.mem.asBytes(&self.rows));
+                    }
+                }
+            }
+            self.blocks +%= 1;
+        }
+
+        pub fn compress(self: *Self, comptime two: bool, comptime tally: bool, history: *const History, start: u32, end: u32, store: *Store) u32 {
             const local = history.*;
             const h = &local;
             var anchor = start;
@@ -683,6 +743,10 @@ pub fn Lazy(comptime row_log: u32, comptime min_match: u32) type {
             var rep2 = store.rep[1];
             if (rep1 > ip -| lo) rep1 = 0;
             if (rep2 > ip -| lo) rep2 = 0;
+            if (tally and self.blocks % TALLY_PERIOD == TALLY_FROM) {
+                self.searches = 0;
+                self.same_tag = 0;
+            }
             if (self.next < h.prefix_lo or self.next > start) self.next = start;
             self.skipping = false;
             self.cache_from = std.math.maxInt(u32) - 8;
@@ -699,7 +763,7 @@ pub fn Lazy(comptime row_log: u32, comptime min_match: u32) type {
                 {
                     var l2: u32 = 3;
                     var o2: u32 = 0;
-                    self.search(two, h, ip, end, lo, &l2, &o2);
+                    self.search(two, tally, h, ip, end, lo, &l2, &o2);
                     if (l2 > len and o2 != 0) {
                         len = l2;
                         off = o2;
@@ -732,7 +796,7 @@ pub fn Lazy(comptime row_log: u32, comptime min_match: u32) type {
                     }
                     var l2: u32 = 3;
                     var o2: u32 = 0;
-                    self.search(two, h, ip, end, lo, &l2, &o2);
+                    self.search(two, tally, h, ip, end, lo, &l2, &o2);
                     if (l2 >= 4 and o2 != 0) {
                         const gain2: i32 = @as(i32, @intCast(l2 * 4)) - @as(i32, @intCast(highbit(o2 + 3)));
                         const gain1: i32 = @as(i32, @intCast(len * 4)) - @as(i32, @intCast(highbit(if (is_rep) 1 else off + 3))) + tail_bonus;
