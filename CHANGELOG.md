@@ -4,14 +4,14 @@ Changes by version, newest first. Before 1.0, a minor version may change the API
 
 ## [Unreleased]
 
-zipir reads and writes zstd (RFC 8878), in the library and the command, without libzstd. gzip, zlib, raw DEFLATE, BGZF, and tar keep 0.4.0's bytes, errors, API, and workspace sizes.
+zipir reads and writes zstd (RFC 8878), in the library and the command, without libzstd. gzip, zlib, raw DEFLATE, BGZF, and tar keep 0.4.0's bytes, errors, API, and workspace sizes. The [benchmark report](bench/linux-x86-avx2/README.md) measures this release against the tools each preset is compared with.
 
 ### Added
 
 - `zipir.zstd`, zstd decoding and encoding:
-  - `zstd.Decompressor`, a `std.Io.Reader` with the zlib reader's options (`max_output_bytes`, `trailing_data`). It reads frames whose window is at most 8 MiB, which covers every level of the `zstd` command up to 19 without `--long`; a larger window is `WindowTooLarge`. Its workspace is 8,808,832 bytes, of which a frame uses only its own window and two blocks. Concatenated and skippable frames are read, the content checksum and the content size are checked whenever a frame carries them, and a frame that names a dictionary is `DictionaryUnsupported`.
+  - `zstd.Decompressor`, a `std.Io.Reader` with the zlib reader's options (`max_output_bytes`, `trailing_data`), from an 8,808,832-byte workspace. It reads frames whose window is at most 8 MiB, which covers every level of the `zstd` command up to 19 without `--long`; a larger window is `WindowTooLarge`, and a frame that names a dictionary is `DictionaryUnsupported`. Concatenated and skippable frames are read, and a frame's content checksum and content size are checked whenever the frame carries them.
   - `zstd.SliceDecoder`, which decodes every frame of a slice into your buffer, with any window, from a 26,624-byte workspace.
-  - `zstd.Compressor`, a `std.Io.Writer` with the `fast`, `even`, and `dense` presets, using windows of 512 KiB, 2 MiB, and 2 MiB; its workspace is 5,013,952 bytes for every preset. `even` and `dense` cut a block into parts where the statistics of its literals and sequences change, so each part of mixed content gets tables of its own. `dense` matches on 7-byte keys instead of 6 where its table rows fill up with one key, as they do on sequencing reads, which makes such data smaller and faster to write and to read back. When a stream is shorter than 128 KiB, the frame records its size, so a reader can size its output from the header. Its frames are not byte-identical to libzstd's, and a later version may change them.
+  - `zstd.Compressor`, a `std.Io.Writer` with the `fast`, `even`, and `dense` presets, using windows of 512 KiB, 2 MiB, and 2 MiB, from a 5,013,952-byte workspace for every preset. A stream shorter than 128 KiB records its size in the frame header, so a reader can size its output. Its frames are not byte-identical to libzstd's, and a later version may change them.
 - The command: `--format zstd` for `compress`, `decompress`, `test`, `tar list`, `tar test`, and `tar create`; `--format auto` also detects zstd.
 - `NOTICE` adds libzstd's BSD license, for the zstd code that follows libzstd 1.5.7.
 
@@ -22,7 +22,7 @@ zipir reads and writes zstd (RFC 8878), in the library and the command, without 
 
 ### Fixed
 
-- When a command fails part way, what it already produced reaches standard output before the error: `decompress` writes the bytes it decoded before a damaged trailer or a limit, and `tar list` prints the entries it read whole before a cut, as GNU tar does. Before, up to 4 KiB of that output was dropped.
+- When a command fails part way, what it already produced reaches standard output before the error: `decompress` writes the bytes it decoded before a damaged trailer or a limit, and `tar list` prints the entries it read whole before a cut, as GNU tar does. Up to 4 KiB of that output used to be dropped.
 
 ## [0.4.0] - 2026-11-29
 
