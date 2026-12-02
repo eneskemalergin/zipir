@@ -22,7 +22,7 @@ const USAGE =
     \\
     \\compress writes gzip to stdout unless --format says otherwise; --even is the default preset,
     \\--fast trades size for speed, and --dense speed for size.
-    \\BGZF blocks end at text lines, as bgzip's do, unless the input has NUL bytes or --binary is given.
+    \\BGZF blocks end at text lines, as bgzip's do, unless the first 64 KiB hold a NUL byte or --binary is given.
     \\decompress writes to stdout; test verifies and discards output.
     \\--format auto, the default for decompress and test, detects gzip, BGZF, zlib, and zstd;
     \\raw DEFLATE has no signature and needs --format deflate; --format gzip reads BGZF as plain gzip.

@@ -358,6 +358,32 @@ test "[property] - [bgzf decompressor]: tell gives each byte's virtual offset th
     }
 }
 
+test "[property] - [bgzf decompressor]: between data blocks tell names the next block with data, and after the last one the end block" {
+    var bytes: [512]u8 = undefined;
+    const first = try block(&bytes, "first part\n", "", 0);
+    var len = first.len;
+    @memcpy(bytes[len..][0..EOF.len], EOF);
+    len += EOF.len;
+    const second_at = len;
+    const second = try block(bytes[len..], "second part\n", "", 0);
+    len += second.len;
+    const end_at = len;
+    @memcpy(bytes[len..][0..EOF.len], EOF);
+    len += EOF.len;
+    const reader = try std.testing.allocator.create(bgzf.Decompressor);
+    defer std.testing.allocator.destroy(reader);
+    var input = std.Io.Reader.fixed(bytes[0..len]);
+    reader.init(&input, .{});
+    var out: [12]u8 = undefined;
+    try reader.reader.readSliceAll(out[0..2]);
+    try std.testing.expectEqual(bgzf.VirtualOffset{ .coffset = 0, .uoffset = 2 }, try reader.tell());
+    try reader.reader.readSliceAll(out[0..9]);
+    try std.testing.expectEqual(bgzf.VirtualOffset{ .coffset = @intCast(second_at), .uoffset = 0 }, try reader.tell());
+    try reader.reader.readSliceAll(out[0..12]);
+    try std.testing.expectEqual(bgzf.VirtualOffset{ .coffset = @intCast(end_at), .uoffset = 0 }, try reader.tell());
+    try std.testing.expectError(error.EndOfStream, reader.reader.takeByte());
+}
+
 test "[failure] - [bgzf decompressor]: tell reports a position the block log dropped as unavailable" {
     const stream = try std.testing.allocator.alloc(u8, 200 * 64 + EOF.len);
     defer std.testing.allocator.free(stream);

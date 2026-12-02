@@ -33,9 +33,9 @@ I kept reaching for compression in my other projects. Zig's standard library alr
 
 The library has no external dependencies, does not create threads, and does not allocate during codec operations. The goal is not to replace every compression library. The goal is to make the common bounded streaming path pleasant to use and straightforward to measure.
 
-- **gzip, zlib, raw DEFLATE, and zstd**, compressed and decompressed, with three presets that mean the same in every format: `fast` puts speed first, `even` (the default) is fast enough for everyday use and compresses about as the middle levels of other tools do, and `dense` writes the smallest output.
+- **gzip, zlib, raw DEFLATE, and zstd**, compressed and decompressed, with three presets that mean the same in every format: `fast` puts speed first, `even` (the default) is fast enough for everyday use and aims to compress about as the middle levels of other tools do, and `dense` aims for the smallest output, with speed second ([Presets](https://github.com/eneskemalergin/zipir/wiki/Presets)).
 - **BGZF**, the blocked gzip of bioinformatics: blocks that end at text lines as `bgzip`'s do, `.gzi` indexes, seeking by virtual or uncompressed offset, and the virtual offset of the next byte for BAM indexes.
-- **tar** archives (ustar, pax, GNU), read and written through any of the formats above.
+- **tar** archives (ustar, pax, GNU), read and written through gzip, zlib, BGZF, zstd or plain in the command, and through any reader and writer in the library.
 - A library of `std.Io` readers and writers over workspaces you own, decoders for whole zlib, raw DEFLATE, and zstd streams held in memory, and a `zipir` command for all of it.
 
 <p align="center">

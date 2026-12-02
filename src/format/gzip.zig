@@ -4,7 +4,7 @@
 //! is used. On `ReadFailed`, `err` holds the reason; after the end, the input stands just after the last member. The
 //! output depends only on the bytes written, and a contiguous request of up to 32 KiB always fits; `writer.flush()`
 //! is a full flush; `finish` writes the final block and the trailer and returns the plain byte count. ISIZE is
-//! checked before CRC-32, as gzip does. The header and trailer helpers are shared with BGZF.
+//! checked before CRC-32 (GNU gzip reports a bad CRC-32 first). The header and trailer helpers are shared with BGZF.
 
 const std = @import("std");
 const decode = @import("../engine/decode.zig");
