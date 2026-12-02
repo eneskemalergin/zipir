@@ -219,3 +219,30 @@ def same_batch_positions(rows, fmt, comp, lanes):
             shapes.append(row)
         out[preset] = shapes
     return out
+
+
+def pairs_positions(rows, fmt, comp, lanes):
+    """Per preset, every shape's position read inside its pairs batch (zipir's presets beside its comparators, timed
+    together in a zipir-only run): time and size against the comparator's level for the preset, and for even and dense
+    the comparator's bytes at zipir's speed from all its levels in that batch. Returns {preset: [per-shape dicts]}."""
+    by = defaultdict(dict)
+    for r in rows:
+        if r["fmt"] == fmt and r["op"] == "compress" and r["part"] == "pairs":
+            by[r["batch"]][(r["tool"], r["level"])] = r
+    zt = f"zipir-{fmt}"
+    out = {p: [] for p in PRESETS}
+    for b, m in sorted(by.items()):
+        shape = next(iter(m.values()))["shape"]
+        for preset in PRESETS:
+            c = comp["fast"] if preset == "fast" else comp["curve"]
+            z, cr = m.get((zt, ZIPIR_LEVEL[preset])), m.get((c["tool"], lanes[c["tool"]][preset]))
+            if not z or not cr or not net_wall(z) or not net_wall(cr):
+                continue
+            row = {"shape": shape, "incompressible": shape in INCOMPRESSIBLE, "time": net_wall(cr) / net_wall(z),
+                   "size": cr["out_bytes"] / z["out_bytes"], "noise": max(iqr_share(z) or 0, iqr_share(cr) or 0), "batch": b}
+            if preset != "fast":
+                pts = [(net_wall(L) / net_wall(z), L["out_bytes"] / z["out_bytes"]) for (tool, lv), L in m.items()
+                       if tool == comp["curve"]["tool"] and net_wall(L)]
+                row["equal_speed"], row["where"], _ = size_at_one(pts)
+            out[preset].append(row)
+    return out

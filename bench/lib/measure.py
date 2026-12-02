@@ -109,9 +109,9 @@ PLANS = {
         "ladder": ["fastq-synthetic", "mzml", "source-tree"], "ladder_from": 1 << 20, "ladder_to": 64 << 20,
     },
     "dev": {
-        "about": "every shape at 4 MiB, prime peers at their lanes",
+        "about": "every shape at 4 MiB, prime peers at their lanes, and zipir beside its comparators in one batch per input",
         "tier": "prime", "size": "view-4M", "warmup": 1, "target": 1.5, "rounds_min": 3, "rounds_max": 15,
-        "shapes": "all", "curves": [], "ladder": [], "ladder_from": 1 << 20,
+        "shapes": "all", "curves": [], "ladder": [], "ladder_from": 1 << 20, "pairs": True,
     },
     "publish": {
         "about": "the publication set: public core shapes at their cut, prime peers (each engine once) at their lanes "
@@ -130,6 +130,12 @@ PLANS = {
         "curve_levels": "between", "ladder": ["bam"], "ladder_peers": "anchor",
         "ladder_formats": ["gzip", "bgzf", "zstd"], "ladder_rounds_max": 6, "ladder_from": 1 << 20, "ladder_to": 16 << 20,
         "items": ["fastq-public-pieces", "bam-pieces"], "items_formats": ["zlib", "deflate", "zstd"], "items_cap": "1M",
+    },
+    "pairs-check": {
+        "about": "a zipir-only run on three core shapes at their cut: zipir beside its comparators in one batch per input, "
+                 "every other peer from the store",
+        "tier": "prime", "size": "cut", "warmup": 1, "target": 3.0, "rounds_min": 3, "rounds_max": 10,
+        "shapes": ["fastq-public", "bam", "text-english"], "curves": [], "ladder": [], "ladder_from": 1 << 20, "pairs": True,
     },
     "bench": {
         "about": "public core shapes at their cut, every core ladder, curves on every core shape",
@@ -303,6 +309,67 @@ def compressor_levels(peer, lane_names, which):
     return [(peer["lanes"][n], n) for n in lane_names if peer["lanes"][n] not in ("-", "")]
 
 
+def plan_comparators(peers):
+    """format -> (fast comparator tool, its fast level): by aggregate.run_comparators's rule on the newest publish run
+    in the store, so a plan times beside zipir the tools its positions are read against. The curve comparator is the
+    anchor (encoders.tsv) in every codec. With no publish run stored, the anchor stands in for the fast one too."""
+    import aggregate
+    import store
+    anchors = anchor_map(set(peers))
+    out = {f: (a, peers[a]["lanes"]["fast"]) for f, a in anchors.items() if a in peers}
+    db = store.connect(readonly=True)
+    run = db.execute("select run from sample where run like '%-publish-%' order by run desc limit 1").fetchone()
+    if run:
+        rows = aggregate.run_rows(db, run[0])
+        lanes = aggregate.lane_table()
+        for f in list(out):
+            comp = aggregate.run_comparators(rows, f, lanes)
+            if comp and comp["fast"]["tool"] in peers:
+                out[f] = (comp["fast"]["tool"], comp["fast"]["level"])
+    return out
+
+
+def plan_decoders(peers):
+    """format -> the fastest streaming decoder, zipir's decode comparator: by the report's rule (the lowest median net
+    time over zipir's, decoders in the same batch) on the newest publish run in the store; none without one."""
+    import aggregate
+    import store
+    db = store.connect(readonly=True)
+    run = db.execute("select run from sample where run like '%-publish-%' order by run desc limit 1").fetchone()
+    if not run:
+        return {}
+    lanes = aggregate.lane_table()
+    by = {}
+    for r in aggregate.run_rows(db, run[0]):
+        if r["op"] == "decompress" and r["part"] == "lanes" and r["shape"] not in aggregate.INCOMPRESSIBLE:
+            by.setdefault(r["batch"], []).append(r)
+    ratios = {}
+    for rs in by.values():
+        z = next((r for r in rs if r["tool"].startswith("zipir-")), None)
+        if not z or not aggregate.net_wall(z):
+            continue
+        for r in rs:
+            if r is not z and aggregate.net_wall(r) and lanes.get(r["tool"], {}).get("decode") == "streaming" and r["tool"] in peers:
+                ratios.setdefault((r["fmt"], r["tool"]), []).append(aggregate.net_wall(r) / aggregate.net_wall(z))
+    out = {}
+    for (fmt, tool), v in ratios.items():
+        m = aggregate.median(v)
+        if fmt not in out or m < out[fmt][1]:
+            out[fmt] = (tool, m)
+    return {f: t for f, (t, _) in out.items()}
+
+
+def comparator_subjects(part, fmt, peers, lane_names, plain, anchor, fast):
+    """The comparators of zipir's positions on one input, for one batch: the anchor (every codec's curve comparator)
+    at its lanes and the level between each pair of lanes, and the fast comparator at its fast level."""
+    p = peers[anchor]
+    levels = compressor_levels(p, lane_names, "lanes") + between_levels(p, lane_names)
+    subs = [Subject(part, anchor, "compress", lv, lane, p, plain, plain, fmt) for lv, lane in levels]
+    if fast and fast[0] in peers and not any(s.tool == fast[0] and s.level == fast[1] for s in subs):
+        subs.append(Subject(part, fast[0], "compress", fast[1], "fast", peers[fast[0]], plain, plain, fmt))
+    return subs
+
+
 def plan_subjects(spec):
     """Groups of subjects, each group one batch before speed splitting: (part, key, [Subject])."""
     index = load_index()
@@ -339,6 +406,19 @@ def plan_subjects(spec):
                     for t, p in sorted(peers.items()) if p["format"] == fmt]
             groups.append((part, f"decompress.{fmt}.{shape}.{plain['size']}.{r['encoder']}-{r['level']}", subs))
 
+    comps = plan_comparators(peers) if spec.get("pairs") or spec.get("curves") else {}
+    if spec.get("pairs"):
+        # one batch per input holding zipir's presets and its comparators, timed together on every run, so every
+        # position of a zipir-only run is read inside one batch; every other peer is read from the store
+        for shape in pick_shapes(spec, index, "shapes"):
+            plain = plaintext_of(index, shape, spec["size"])
+            for fmt in formats:
+                z = [(t, p) for t, p in compressors(fmt) if t.startswith("zipir-")]
+                if not z or fmt not in comps:
+                    continue
+                subs = [Subject("pairs", t, "compress", lv, lane, p, plain, plain, fmt) for t, p in z for lv, lane in compressor_levels(p, lane_names, "lanes")]
+                subs += comparator_subjects("pairs", fmt, peers, lane_names, plain, anchors.get(fmt), comps[fmt])
+                groups.append(("pairs", f"compress.{fmt}.{shape}.{plain['size']}", subs))
     for shape in pick_shapes(spec, index, "shapes"):
         plain = plaintext_of(index, shape, spec["size"])
         for fmt in formats:
@@ -354,6 +434,11 @@ def plan_subjects(spec):
             for t, p in compressors(fmt):
                 for lv, lane in compressor_levels(p, lane_names, "lanes" if t.startswith("zipir-") else spec.get("curve_levels", "all")):
                     subs.append(Subject("curve", t, "compress", lv, lane, p, plain, plain, fmt))
+            # the comparators at every level they are read at, so equal speed is read inside this one batch
+            if fmt in comps and anchors.get(fmt) in peers:
+                have = {(s.tool, s.level) for s in subs}
+                subs += [s for s in comparator_subjects("curve", fmt, peers, lane_names, plain, anchors[fmt], comps[fmt])
+                         if (s.tool, s.level) not in have]
             groups.append(("curve", f"compress.{fmt}.{shape}.{plain['size']}", subs))
     ladder_formats = spec.get("ladder_formats", formats)
     lanes_at_cut = set(pick_shapes(spec, index, "shapes")) if spec["size"] == "cut" else set()
@@ -512,18 +597,24 @@ def drop_stored(groups, zipir, n_sentinels, write=True):
     # every batch that still times zipir keeps its anchor, the format's reference encoder at the batch's
     # level (or its decoder): speeds across runs are ratios to the anchor inside one batch, chained
     anchor_of = anchor_map({s.tool for s in keyed})
+    # a zipir decode batch also keeps the fastest streaming decoder, zipir's decode comparator, so its position is
+    # read inside the batch
+    decoder_of = plan_decoders({s.tool for s in keyed})
     out, merged, planned = [], {}, set()
     for part, key, subs in groups:
         # a subject the plan already holds (zipir's curve levels are its lane subjects) is timed once
         # zipir stays in its curve batches although its lanes time the same subjects: it is their anchor
-        fresh = [s for s in subs if (s.key not in held or s.key in keep_keys)
-                 and (s.key not in planned or (part == "curve" and s.tool.startswith("zipir-")))]
+        # a pairs batch is timed whole on every run: its positions are read inside it, never against the store
+        fresh = (list(subs) if part == "pairs" else
+                 [s for s in subs if (s.key not in held or s.key in keep_keys)
+                  and (s.key not in planned or (part == "curve" and s.tool.startswith("zipir-")))])
         planned.update(s.key for s in fresh)
         if not fresh:
             continue
         timed_zipir = any(s.tool.startswith("zipir-") for s in fresh)
         # (ladders compare a tool with itself over sizes, in cycles, and need no anchor)
-        anchors = [s for s in subs if timed_zipir and part != "ladder" and s.tool == anchor_of.get(s.fmt) and s not in fresh]
+        anchors = [s for s in subs if timed_zipir and part != "ladder" and s not in fresh
+                   and (s.tool == anchor_of.get(s.fmt) or (s.op == "decompress" and s.tool == decoder_of.get(s.fmt)))]
         left = fresh + anchors
         if all(s.tool.startswith("zipir-") or s in anchors for s in fresh) and part != "curve":
             mk = (part, left[0].op, left[0].fmt, left[0].inp["path"])
@@ -537,7 +628,9 @@ def drop_stored(groups, zipir, n_sentinels, write=True):
         out.append((part, key, left))
     # one anchor per batch is enough (every member of a batch reads the same input): keep its middle lane
     for i, (part, key, subs) in enumerate(out):
-        anchors = [x for x in subs if x.tool == anchor_of.get(x.fmt) and (x.key in held and x.key not in keep_keys)]
+        if part == "pairs":
+            continue  # the anchor is a comparator there, at every level it is read at
+        anchors = [x for x in subs if x.tool == anchor_of.get(x.fmt) and x.op == "compress" and (x.key in held and x.key not in keep_keys)]
         if len(anchors) > 1:
             keep = next((x for x in anchors if x.lane == build.load_peers()[1][1]), anchors[0])
             out[i] = (part, key, [x for x in subs if x not in anchors or x is keep])
