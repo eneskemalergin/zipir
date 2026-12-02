@@ -58,6 +58,7 @@ fn run(io: std.Io, process_args: std.process.Args) !u8 {
     defer allocator.free(args);
     var output_buffer: [4096]u8 = undefined;
     var stdout = std.Io.File.stdout().writer(io, &output_buffer);
+    errdefer stdout.interface.flush() catch {};
     if (args.len <= 1 or (args.len == 2 and std.mem.eql(u8, args[1], "--version"))) {
         try stdout.interface.print("zipir {d}.{d}.{d}\n", .{
             zipir.version.major, zipir.version.minor, zipir.version.patch,

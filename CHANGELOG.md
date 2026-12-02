@@ -20,6 +20,10 @@ zipir reads and writes zstd (RFC 8878), in the library and the command, without 
 - `zipir.Format` has a fourth value, `.zstd`: a `switch` over it needs a `.zstd` prong.
 - The x86-64 release binaries are built for the x86-64-v3 instruction set (AVX2, BMI2, FMA) instead of the oldest x86-64 CPU. On an older CPU the Linux binary prints one line and exits with status 2; build from source there. The library still builds for any x86-64 CPU and picks its kernels at run time.
 
+### Fixed
+
+- When a command fails part way, what it already produced reaches standard output before the error: `decompress` writes the bytes it decoded before a damaged trailer or a limit, and `tar list` prints the entries it read whole before a cut, as GNU tar does. Before, up to 4 KiB of that output was dropped.
+
 ## [0.4.0] - 2026-11-29
 
 0.4.0 makes `even` compression take about 20% to 33% less CPU time and `dense` about 25% to 60% less, and gzip decoding of FASTQ 15% to 19% less. It is a minor release because compressed output changes: BGZF files at every preset, and gzip, zlib, and raw DEFLATE streams at `even` and `dense`, differ from 0.3.2's, so tests that compare compressed bytes need new expected files. `fast` writes the same gzip, zlib, and raw DEFLATE bytes as 0.3.2. Decoded bytes, errors, and the API do not change. Sizes below compare exact output with 0.3.2's on the files of the benchmark report (Silesia, not compressed in earlier reports, excepted); times are CPU time on the same files, and on generated streams for the two lines about small streams.

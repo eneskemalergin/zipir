@@ -21,7 +21,7 @@ test "[cli] - [gzip]: command status and byte streams preserve source files" {
         .{ &.{ executable, "decompress", "--", "-input with spaces.gz" }, @as(u8, 0), "A", "" },
         .{ &.{ executable, "test", "--", "-input with spaces.gz" }, @as(u8, 0), "", "" },
         .{ &.{ executable, "decompress", "--max-output-bytes", "0", "--", "-input with spaces.gz" }, @as(u8, 1), "", "zipir: OutputLimitExceeded\n" },
-        .{ &.{ executable, "decompress", "truncated.gz" }, @as(u8, 1), "", "zipir: Truncated\n" },
+        .{ &.{ executable, "decompress", "truncated.gz" }, @as(u8, 1), "A", "zipir: Truncated\n" },
         .{ &.{ executable, "decompress", "missing.gz" }, @as(u8, 1), "", "zipir: FileNotFound\n" },
         .{ &.{ executable, "compress", "--", "-plain with spaces" }, @as(u8, 0), compressed, "" },
         .{ &.{ executable, "compress", "--level", "1", "--", "-plain with spaces" }, @as(u8, 0), compressed, "" },
@@ -223,6 +223,46 @@ test "[cli] - [bgzf]: compress, EOF policy, and index follow bgzip's behavior" {
         try std.testing.expectEqual(std.process.Child.Term{ .exited = 2 }, bad.term);
         try std.testing.expectEqualStrings(help.stdout, bad.stderr);
     }
+}
+
+test "[cli] - [failure]: what a command decoded or listed before an error reaches standard output" {
+    const io = std.testing.io;
+    const allocator = std.testing.allocator;
+    const executable = try std.Io.Dir.cwd().realPathFileAlloc(io, options.executable, allocator);
+    defer allocator.free(executable);
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const text = "one line of text that zipir decodes before it reads the trailer\n";
+    try tmp.dir.writeFile(io, .{ .sub_path = "text", .data = text });
+    const packed_result = try std.process.run(allocator, io, .{ .argv = &.{ executable, "compress", "text" }, .cwd = .{ .dir = tmp.dir } });
+    defer allocator.free(packed_result.stdout);
+    defer allocator.free(packed_result.stderr);
+    const damaged = try allocator.dupe(u8, packed_result.stdout);
+    defer allocator.free(damaged);
+    damaged[damaged.len - 8] ^= 1;
+    try tmp.dir.writeFile(io, .{ .sub_path = "damaged.gz", .data = damaged });
+    const decoded = try std.process.run(allocator, io, .{ .argv = &.{ executable, "decompress", "damaged.gz" }, .cwd = .{ .dir = tmp.dir } });
+    defer allocator.free(decoded.stdout);
+    defer allocator.free(decoded.stderr);
+    try std.testing.expectEqual(std.process.Child.Term{ .exited = 1 }, decoded.term);
+    try std.testing.expectEqualStrings(text, decoded.stdout);
+    try std.testing.expectEqualStrings("zipir: CrcMismatch\n", decoded.stderr);
+
+    try tmp.dir.createDirPath(io, "d");
+    try tmp.dir.writeFile(io, .{ .sub_path = "d/a.txt", .data = "one\n" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "d/b.txt", .data = "two\n" });
+    const archive = try std.process.run(allocator, io, .{ .argv = &.{ executable, "tar", "create", "--format", "none", "d/a.txt", "d/b.txt" }, .cwd = .{ .dir = tmp.dir } });
+    defer allocator.free(archive.stdout);
+    defer allocator.free(archive.stderr);
+    try std.testing.expectEqual(std.process.Child.Term{ .exited = 0 }, archive.term);
+    try tmp.dir.writeFile(io, .{ .sub_path = "cut.tar", .data = archive.stdout[0..1100] });
+    const listed = try std.process.run(allocator, io, .{ .argv = &.{ executable, "tar", "list", "cut.tar" }, .cwd = .{ .dir = tmp.dir } });
+    defer allocator.free(listed.stdout);
+    defer allocator.free(listed.stderr);
+    try std.testing.expectEqual(std.process.Child.Term{ .exited = 1 }, listed.term);
+    try std.testing.expect(std.mem.endsWith(u8, listed.stdout, " d/a.txt\n"));
+    try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, listed.stdout, "\n"));
+    try std.testing.expectEqualStrings("zipir: Truncated\n", listed.stderr);
 }
 
 test "[cli] - [tar]: create, list, and test agree in every format, with the end-block policy and path checks" {
