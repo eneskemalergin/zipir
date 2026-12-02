@@ -63,7 +63,7 @@ gzip, zlib, BGZF and zstd all start with bytes that say what they are.
 
 - `--format gzip` reads BGZF as ordinary gzip, since every BGZF block is a gzip member.
 - Concatenated gzip members decode as one stream, and so do concatenated zstd frames, with any skippable frames between them skipped.
-- A zstd frame whose window is over 8 MiB, which `zstd --long` and the `--ultra` levels write on large inputs, is `WindowTooLarge` ([Formats and limits](Formats-and-Limits#zstd)).
+- A zstd frame whose window is over 8 MiB, which `zstd --long` and the `--ultra` levels write on large inputs, is `WindowTooLarge` ([Formats and limits](Formats-and-Limits#zstd)). The command adds a line saying so and naming `zstd -d`, or `zstd.SliceDecoder` in a program, which take any window.
 - `--max-output-bytes N` fails once the decoded output would pass `N` bytes, so a small file cannot expand without bound. What was decoded up to the limit has already been written:
 
 ```console

@@ -39,6 +39,11 @@ const USAGE =
     \\
 ;
 
+var zstd_window_refused = false;
+
+const WINDOW_HINT = "zipir: the frame needs a window over 8 MiB, as zstd --long and --ultra write; " ++
+    "decompress it with zstd -d, or in a program with zipir.zstd.SliceDecoder, which takes any window\n";
+
 pub fn main(init: std.process.Init.Minimal) void {
     var threaded: std.Io.Threaded = .init_single_threaded;
     const io = threaded.io();
@@ -46,6 +51,7 @@ pub fn main(init: std.process.Init.Minimal) void {
         var buffer: [256]u8 = undefined;
         var stderr = std.Io.File.stderr().writer(io, &buffer);
         stderr.interface.print("zipir: {s}\n", .{@errorName(err)}) catch {};
+        if (zstd_window_refused) stderr.interface.writeAll(WINDOW_HINT) catch {};
         stderr.interface.flush() catch {};
         break :failed @as(u8, 1);
     };
@@ -174,7 +180,7 @@ fn run(io: std.Io, process_args: std.process.Args) !u8 {
             inline else => |known| {
                 const decoder = try createWorkspace(zipir.Decompressor(known));
                 defer destroyWorkspace(decoder);
-                try decompressAll(decoder, &reader.interface, writer, .{ .max_output_bytes = max_output_bytes });
+                try decodeAll(known, decoder, &reader.interface, writer, .{ .max_output_bytes = max_output_bytes });
             },
         }
         try writer.flush();
@@ -399,13 +405,20 @@ fn tarCommand(io: std.Io, allocator: std.mem.Allocator, args: []const [:0]const 
     return 0;
 }
 
+fn decodeAll(comptime format: zipir.Format, decoder: anytype, reader: *std.Io.Reader, writer: *std.Io.Writer, options: std.meta.Child(@TypeOf(decoder)).DecompressOptions) !void {
+    decompressAll(decoder, reader, writer, options) catch |err| {
+        if (format == .zstd and err == error.WindowTooLarge) zstd_window_refused = true;
+        return err;
+    };
+}
+
 fn readArchive(io: std.Io, allocator: std.mem.Allocator, reader: *std.Io.Reader, input: Input, archive: *std.Io.Writer, verify: bool) !void {
     switch (input) {
         .codec => |codec| switch (codec) {
             inline else => |known| {
                 const decoder = try createWorkspace(zipir.Decompressor(known));
                 defer destroyWorkspace(decoder);
-                try decompressAll(decoder, reader, archive, .{});
+                try decodeAll(known, decoder, reader, archive, .{});
             },
         },
         .bgzf => try decompressBgzf(io, allocator, reader, archive, std.math.maxInt(u64), verify),
