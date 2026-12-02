@@ -1,5 +1,7 @@
 # Command line
 
+`zipir` is one command for streams, BGZF indexes and tar archives: it compresses, decompresses and tests streams, writes `.gzi` indexes for BGZF files, and lists, tests and creates tar archives.
+
 ```text
 zipir compress [--format gzip|zlib|deflate|zstd|bgzf] [--binary] [--fast|--even|--dense] [--] [FILE|-]
 zipir decompress [--format auto|gzip|zlib|deflate|zstd] [--max-output-bytes N] [--] [FILE|-]
@@ -11,46 +13,139 @@ zipir --version
 zipir --help
 ```
 
-`FILE` defaults to standard input, and `-` names it explicitly. Output goes to standard output. Input files are never changed.
+`FILE` defaults to standard input, and `-` names it explicitly, except for `bgzf index`, which needs a file. Output goes to standard output, except the `.gzi` that `bgzf index` writes beside its input, and input files are never changed. The examples on this page share one file, `notes.txt`:
+
+<!-- file: notes.txt -->
+```text
+Raw DEFLATE has no header, so nothing can recognize it.
+gzip, zlib, BGZF and zstd all start with bytes that say what they are.
+```
 
 ## compress
 
-Writes one gzip member at the `even` preset unless options say otherwise.
+`compress` writes one gzip member at the `even` preset unless options say otherwise.
 
 - `--format` chooses `gzip`, `zlib`, `deflate` (raw DEFLATE, no header or check), `zstd`, or `bgzf`.
-- `--fast`, `--even`, and `--dense` choose the preset. `--level 1`, `--level 5`, and `--level 9` are accepted as their older spellings.
-- `--binary` cuts BGZF blocks at full size; with any other format it is a usage error. Without it, BGZF blocks end at text lines, as `bgzip`'s do, unless the input contains a NUL byte.
-
-The presets mean the same in every format. `fast` puts speed first and compresses the least of the three. `even` is fast enough for everyday use and writes about what the middle levels of the format's other tools write. `dense` writes the smallest output zipir can, and speed comes second. [Benchmarking](Benchmarking) has the report that places each preset beside other tools' levels.
-
-The same input and preset give the same bytes on every CPU and build of one version; a later version may write different bytes that decode to the same input.
+- `--fast`, `--even`, and `--dense` choose the preset; `--level 1`, `--level 5`, and `--level 9` are older spellings of the same three. [Presets](Presets) says what each one promises, what it is compared with, and when its output bytes may change.
+- `--binary` cuts BGZF blocks at full size, 65,280 bytes of input each; with any other format it is a usage error. Without it, BGZF blocks end at text lines, as `bgzip`'s do, unless the first 64 KiB of input hold a NUL byte.
 
 ## decompress and test
 
-`decompress` writes the decoded bytes; `test` checks the whole stream and discards them.
+`decompress` writes the decoded bytes; `test` checks the whole stream and discards them. Both find the format themselves unless `--format` names it, by looking at the first bytes in this order:
 
-- `--format auto` (the default) detects gzip by its magic bytes, BGZF by its first member's `BC` subfield, zlib by a valid two-byte header, and zstd by its frame or skippable-frame magic. zstd frames with windows up to 8 MiB are decoded; a larger window is `WindowTooLarge`. Raw DEFLATE has no signature and needs `--format deflate`. `--format gzip` reads BGZF as ordinary gzip.
+```mermaid
+flowchart LR
+    in[first bytes<br/>of the input] -- "1. 1f 8b, and a BC subfield<br/>in the first header" --> bgzf([BGZF])
+    in -- "2. 1f 8b" --> gzip([gzip])
+    in -- "3. a zlib header:<br/>CM 8, CINFO up to 7,<br/>divisible by 31" --> zlib([zlib])
+    in -- "4. the zstd frame magic or<br/>a skippable-frame magic" --> zstd([zstd])
+    in -- "5. none of these" --> unknown([exit 2: unknown<br/>input format])
+    classDef ok fill:#116329,stroke:#4ac26b,color:#ffffff
+    classDef fail fill:#a40e26,stroke:#ff8182,color:#ffffff
+    class bgzf,gzip,zlib,zstd ok
+    class unknown fail
+    linkStyle default stroke:#8b949e
+```
+
+<p align="center"><sub><b>Figure 1.</b> How <code>--format auto</code> picks a decoder: the checks run in their numbered order, and the first that matches decides. Raw DEFLATE has no signature, so it never reaches a green outcome; empty input counts as gzip, which reports it <code>Truncated</code>.</sub></p>
+
+```console
+$ zipir compress --format deflate notes.txt > notes.deflate
+$ zipir decompress notes.deflate
+zipir: unknown input format; use --format
+$ echo $?
+2
+$ zipir decompress --format deflate notes.deflate
+Raw DEFLATE has no header, so nothing can recognize it.
+gzip, zlib, BGZF and zstd all start with bytes that say what they are.
+```
+
+- `--format gzip` reads BGZF as ordinary gzip, since every BGZF block is a gzip member.
 - Concatenated gzip members decode as one stream, and so do concatenated zstd frames, with any skippable frames between them skipped.
-- `--max-output-bytes N` fails once the decoded output would pass `N` bytes.
-- BGZF input without its 28-byte EOF marker is a warning for `decompress` and an error for `test`.
+- A zstd frame whose window is over 8 MiB, which `zstd --long` and the `--ultra` levels write on large inputs, is `WindowTooLarge` ([Formats and limits](Formats-and-Limits#zstd)).
+- `--max-output-bytes N` fails once the decoded output would pass `N` bytes, so a small file cannot expand without bound. What was decoded up to the limit has already been written:
 
-Output can be partial when decoding fails part way; check the exit status.
+```console
+$ seq 1 100000 > count.txt
+$ zipir compress count.txt > count.txt.gz
+$ zipir decompress --max-output-bytes 300000 count.txt.gz > part.txt
+zipir: OutputLimitExceeded
+$ echo $?
+1
+$ wc -c part.txt
+300000 part.txt
+```
+
+Output can be partial whenever decoding fails part way, and a nonzero status says so. A file cut exactly between two gzip members or zstd frames is itself a valid stream and exits 0; BGZF is the format that notices, through its EOF marker, below.
+
+A BGZF file ends with a 28-byte empty block, the EOF marker. Without it, `decompress` still writes everything and warns, while `test` fails, because a missing marker is how a cut-short download looks:
+
+```console
+$ seq 1 1000 > numbers.txt
+$ zipir compress --format bgzf numbers.txt > numbers.txt.gz
+$ head -c -28 numbers.txt.gz > cut.txt.gz
+$ zipir decompress cut.txt.gz | tail -n 1
+zipir: warning: EOF marker is absent. The input may be truncated
+1000
+$ zipir test cut.txt.gz
+zipir: MissingEofMarker
+$ echo $?
+1
+```
 
 ## bgzf index
 
-`zipir bgzf index FILE` writes `FILE.gzi`, the index `bgzip -r` writes: one entry per block that holds data, except the first. It refuses to replace an existing `.gzi`.
+`zipir bgzf index FILE` writes `FILE.gzi`, the index `bgzip -r` writes: one entry per block that holds data, except the first. It refuses to replace an existing index:
+
+```console
+$ zipir bgzf index numbers.txt.gz
+$ zipir bgzf index numbers.txt.gz
+zipir: PathAlreadyExists
+$ echo $?
+1
+```
+
+[Formats and limits](Formats-and-Limits#bgzf) draws a file's blocks and the entries its index holds.
 
 ## tar
 
-- `tar list` prints one line per entry: mode, size, time in UTC, and name, as GNU `tar -tv --full-time` does without the owner column.
+- `tar list` prints one line per entry: mode, size, time, and name, the columns of GNU `tar -tv --full-time` without the owner, with the time in UTC.
 - `tar test` checks every header and the end-of-archive blocks and prints nothing.
-- For both, `--format auto` also detects a plain archive (`none`). An archive without its end blocks is a warning for `list` and an error for `test`.
-- `tar create` archives each `PATH` and, for directories, their contents in byte order of names. Paths must be relative and must not contain `..`. Symlinks are stored as links, never followed; hardlinked files are stored whole. Every entry gets owner 0 and time 0, so the same tree gives the same archive. Other file types are skipped with a warning.
+- For both, `--format auto` also detects a plain archive (`none`). An archive whose entries are whole but whose end blocks are missing is a warning for `list` and an error for `test`. An archive cut inside an entry is `Truncated` for both, and `list` first prints the entries it read up to the cut.
+- `tar create` archives each `PATH` and, for directories, their contents in byte order of names. Paths must be relative and must not have a `..` component. Symlinks are stored as links, never followed; hardlinked files are stored whole. Every entry gets owner 0 and time 0, so the same names, contents and modes give the same archive. Other file types are skipped with a warning.
+
+```console
+$ mkdir docs
+$ cp notes.txt numbers.txt docs/
+$ zipir tar create --format none docs > docs.tar
+$ head -c -1024 docs.tar > no-end.tar
+$ zipir tar list no-end.tar
+drwxr-xr-x 0 1970-01-01 00:00:00 docs/
+-rw-r--r-- 127 1970-01-01 00:00:00 docs/notes.txt
+-rw-r--r-- 3893 1970-01-01 00:00:00 docs/numbers.txt
+zipir: warning: end-of-archive blocks are absent. The archive may be truncated
+$ zipir tar test no-end.tar
+zipir: MissingEndMarker
+$ echo $?
+1
+$ head -c 2048 docs.tar > cut.tar
+$ zipir tar list cut.tar
+drwxr-xr-x 0 1970-01-01 00:00:00 docs/
+-rw-r--r-- 127 1970-01-01 00:00:00 docs/notes.txt
+-rw-r--r-- 3893 1970-01-01 00:00:00 docs/numbers.txt
+zipir: Truncated
+$ echo $?
+1
+```
 
 zipir does not extract archives.
 
 ## Exit status
 
 - `0`: success, including the warnings above.
-- `1`: the input is corrupt, truncated, or has trailing data, or a file could not be read or written. Standard error names the reason, for example `zipir: CrcMismatch`.
+- `1`: the input or a file failed. Standard error names the reason, for example `zipir: CrcMismatch`:
+  - the input is corrupt, truncated, or has trailing data;
+  - a file could not be read or written;
+  - a `tar create` path is absolute or has a `..` component (`UnsafePath`);
+  - the input has 0 or 1 bytes, which is read as gzip and is `Truncated`.
 - `2`: the arguments are wrong, or `--format auto` could not recognize the input. An x86-64 release binary also exits with `2`, and says so, on a CPU without the x86-64-v3 instruction set.

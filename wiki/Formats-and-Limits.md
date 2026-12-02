@@ -1,6 +1,6 @@
 # Formats and limits
 
-Decompression treats every input as untrusted: it checks each field before using it, bounds its own work and output, and reports a named error instead of reading or writing out of bounds. Compression within one version writes the same bytes for the same input and preset on every CPU and build; a later version may write different bytes that decode to the same input.
+Decompression treats every input as untrusted: it checks each field before using it, bounds its own work and output, and reports a named error instead of reading or writing out of bounds.
 
 ## DEFLATE, in every format
 
@@ -8,9 +8,27 @@ Decompression treats every input as untrusted: it checks each field before using
 
 ## gzip
 
+A gzip member is a 10-byte header, a DEFLATE stream, and an 8-byte trailer that checks it. Six bytes of text make a 26-byte member:
+
+```console
+$ printf 'zipir\n' > word.txt
+$ zipir compress word.txt | od -An -tx1
+ 1f 8b 08 00 00 00 00 00 00 ff ab ca 2c c8 2c e2
+ 02 00 61 38 bc 5e 06 00 00 00
+```
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/gzip-member-dark.png">
+    <source media="(prefers-color-scheme: light)" srcset="assets/gzip-member-light.png">
+    <img alt="The 26 bytes of a gzip member holding zipir and a newline: a 10-byte header in blue, 8 bytes of DEFLATE data in grey, and the CRC-32 and ISIZE trailer in violet." src="assets/gzip-member-light.png">
+  </picture>
+</p>
+<p align="center"><sub><b>Figure 1.</b> The member above, byte by byte. The trailer is what <code>test</code> checks: a CRC-32 of the decoded bytes and their length, <code>5ebc3861</code> and 6, both little-endian.</sub></p>
+
 - Concatenated members decode as one stream; empty input is `Truncated`.
 - Each member's header is checked: the magic bytes, method 8 (`UnsupportedMethod`), no reserved flags (`ReservedFlag`), and the header CRC when present (`HeaderCrcMismatch`). The optional fields after the fixed ten bytes are bounded by `max_header_bytes` (`HeaderTooLong`).
-- The trailer's ISIZE is checked before its CRC-32, as gzip does: a member whose length and checksum are both wrong reports `IsizeMismatch`.
+- The trailer's ISIZE is checked before its CRC-32: a member whose length and checksum are both wrong reports `IsizeMismatch`, where GNU gzip names the CRC error first.
 - Bytes after the last member are `TrailingData`, unless `trailing_data = .leave` leaves them in the input.
 - The compressor writes one member with MTIME 0 and OS 255 (unknown).
 
@@ -25,6 +43,31 @@ Decompression treats every input as untrusted: it checks each field before using
 
 ## BGZF
 
+A BGZF file is a series of gzip members of at most 64 KiB of data each, so any block can be decoded on its own once its start is known. Its `.gzi` index records those starts:
+
+```console
+$ seq 1 40000 > numbers.txt
+$ zipir compress --format bgzf numbers.txt > numbers.txt.gz
+$ zipir bgzf index numbers.txt.gz
+$ od -An -tu8 -N8 numbers.txt.gz.gzi
+                    3
+$ od -An -tu8 -w16 -j8 numbers.txt.gz.gzi
+                28275                65280
+                50600               130560
+                72902               195840
+```
+
+The index is its entry count, 3, then one pair per entry: where a block starts in the compressed file (its coffset), and where its data starts in the plain one (its uoffset). Block 0 starts at 0 in both, so it has no entry.
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/bgzf-index-dark.png">
+    <source media="(prefers-color-scheme: light)" srcset="assets/bgzf-index-light.png">
+    <img alt="The four data blocks of numbers.txt.gz on a compressed-offset axis above the same four blocks on an uncompressed-offset axis, with the three index entries marked, and byte 100,000 traced to block 1 and its virtual offset." src="assets/bgzf-index-light.png">
+  </picture>
+</p>
+<p align="center"><sub><b>Figure 2.</b> A virtual offset names a byte as the compressed start of its block shifted left 16 bits, joined with the byte's position inside the block. To reach byte 100,000, a reader takes the last index entry at or before it, block 1, and decodes only that block.</sub></p>
+
 - Every block is a gzip member whose `BC` extra subfield records its size. A block's bytes become readable only after its size fields, CRC-32, and ISIZE pass, and every block is capped at 65536 decoded bytes whatever its ISIZE claims (`BlockTooLarge`).
 - A file ends with the 28-byte EOF marker. Its absence is allowed unless `require_eof_marker` is set (`MissingEofMarker`).
 - `.gzi` indexes follow htslib: one entry per block that holds data, except the first. `IndexReader` rejects entries that do not increase strictly or point past the file (`BadIndex`).
@@ -32,16 +75,35 @@ Decompression treats every input as untrusted: it checks each field before using
 
 ## zstd
 
-- Frames follow RFC 8878; decoded bytes equal `zstd -d` from libzstd 1.5.7. Concatenated frames decode as one stream and skippable frames are skipped; anything else after a frame is `TrailingData` under `.reject`.
+A zstd frame is a header, a run of blocks of at most 128 KiB of content each, and an optional 4-byte checksum, which zipir always writes. Data that does not compress shows the frame's fixed cost plainly:
+
+```console
+$ head -c 300000 /dev/urandom > noise.bin
+$ for preset in fast even dense; do zipir compress --format zstd --$preset noise.bin | wc -c; done
+300019
+300019
+300019
+```
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/zstd-frame-dark.png">
+    <source media="(prefers-color-scheme: light)" srcset="assets/zstd-frame-light.png">
+    <img alt="A zstd frame of 300,019 bytes: a 6-byte header, three blocks each behind a 3-byte header holding 131,072, 131,072 and 37,856 raw bytes, and a 4-byte checksum." src="assets/zstd-frame-light.png">
+  </picture>
+</p>
+<p align="center"><sub><b>Figure 3.</b> The 19 bytes over the input are the frame header, a 3-byte header for each of the three blocks, and the checksum; the bound below allows a larger header, one that records the content size, and one more block.</sub></p>
+
+- Frames follow RFC 8878; decoded bytes equal `zstd -d` from libzstd 1.5.7. Concatenated frames decode as one stream and skippable frames are skipped; bytes after the last frame that start no frame are `TrailingData` under `.reject`, and a frame cut off after its 4-byte magic is `Truncated`.
 - The reader's window cap is 8 MiB, in the library and the command: a frame declaring a larger window is `WindowTooLarge` at its header. The slice decoder takes any window, since its history is your buffer.
 - A frame with a nonzero dictionary ID is `DictionaryUnsupported`; dictionaries are not supported.
 - The content checksum, when present, and the content size, when declared, are always checked (`ChecksumMismatch`, `ContentSizeMismatch`). Block sizes and decoded block sizes over `min(window, 128 KiB)` are `BadBlock`; a match reaching before the frame start or past the window is `BadOffset`.
-- Where libzstd 1.5.7's streaming decoder accepts a frame its own one-shot decoder rejects (a zero-size block, or a content size that disagrees after an empty last block), zipir rejects it in both modes.
+- Where libzstd 1.5.7's streaming decoder accepts a frame its own one-shot decoder rejects (a zero-size compressed block, or a content size that disagrees after an empty last block), zipir rejects it in both modes.
 - A frame zipir writes grows past its input only by fixed bytes: at most 13 for the frame and 3 for each block, where every 128 KiB of input is one block and one more can end the frame. 2 MiB of random bytes becomes 2 MiB and 61 bytes at every preset. `even` and `dense` may write a block as up to 16 parts of 3 bytes each, and cut one only where they estimate the parts come out smaller.
 
 ## tar
 
-- Reads ustar, pax (`path`, `linkpath`, `size`), GNU long names and link targets, GNU base-256 numbers, and pre-POSIX archives, whose directories are regular-file entries ending in `/`.
+- Reads ustar, pax (`path`, `linkpath`, `size`), GNU long names and link targets, GNU base-256 numbers, and pre-POSIX archives, which store directories as regular-file entries ending in `/` and are read back as directories.
 - The archive ends at its first zero block, as GNU tar reads it; later bytes are ignored. A missing end is reported by `Summary.end_marker`.
 - Names and link targets are bounded by the caller's `Names` buffers (`NameTooLong`).
 - Writes ustar, with a GNU long-name header for a name or link target that does not fit ustar's fields and a base-256 size of 8 GiB or more. Names longer than `MAX_NAME` (4095 bytes) are `NameTooLong`.
@@ -49,10 +111,10 @@ Decompression treats every input as untrusted: it checks each field before using
 
 ## When decoded bytes become readable
 
-gzip, zlib, and raw DEFLATE hand out decoded bytes before the check that ends their stream or member, and a failed check is reported by a later read. Bytes read before an error are therefore unverified: trust them only once the reader reports the end of the stream. zlib's `inflate` and Go's `compress/gzip` work the same way. No bounded decoder can hold back a whole member until its check, so output that precedes a damaged member cannot be withheld; the command's exit status is what reports it.
+gzip and zlib hand out decoded bytes before the check that ends their stream or member, and a failed check is reported by a later read; raw DEFLATE has no check at all. Bytes read before an error are therefore unverified: trust them only once the reader reports the end of the stream. zlib's `inflate` and Go's `compress/gzip` work the same way. A gzip member can be any length, so a decoder with bounded memory cannot hold all of it back until its check: the bytes before a failed check reach the caller, and the error, or the command's exit status, is what reports them.
 
-BGZF is the exception: `bgzf.Decompressor` makes a block readable only after its CRC-32 and ISIZE pass, so a damaged block's bytes are never read. zstd sits between: a block is readable once the whole block has decoded, so a damaged block's bytes are never read, but the frame's checksum is checked after its last block, as gzip's is. Read BGZF input with it when unverified bytes must never reach the caller.
+BGZF is the exception: `bgzf.Decompressor` makes a block readable only after its CRC-32 and ISIZE pass, so a damaged block's bytes are never read. zstd sits between: a block is readable once the whole block has decoded, so damage that breaks a block's structure stops the stream before any of that block's bytes are read, but damage that still decodes (a changed literal byte) is caught only by the frame's checksum after its last block, as gzip's is. Read BGZF input with it when unverified bytes must never reach the caller.
 
 ## Memory
 
-Each workspace has a fixed size that does not grow with input, output, header fields, or block count; the exact sizes are in the [API reference](API#workspace-sizes). The `zipir` command is designed to stay below 2 MB of peak memory on every DEFLATE-family path; a zstd frame adds its window, as any zstd decoder must hold it; the [benchmark report](https://github.com/eneskemalergin/zipir/blob/main/bench/linux-x86-avx2/README.md) shows the measured peaks.
+Each workspace has a fixed size that does not grow with input, output, header fields, or block count; the exact sizes are in the [API reference](API#workspace-sizes). The `zipir` command is designed to stay below 2 MiB of peak memory on every DEFLATE-family path; a zstd frame adds its window, as any zstd decoder must hold it; the [benchmark report](https://github.com/eneskemalergin/zipir/blob/main/bench/linux-x86-avx2/README.md) shows the measured peaks.

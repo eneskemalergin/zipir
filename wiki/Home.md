@@ -1,12 +1,26 @@
 # zipir
 
-zipir is a streaming compression library and command for Zig 0.16.0: gzip, zlib, raw DEFLATE, BGZF, and zstd, compressed and decompressed, plus tar archives read and written through any of them.
+zipir is a streaming compression library and command for Zig 0.16.0: gzip, zlib, raw DEFLATE, BGZF, and zstd, compressed and decompressed, plus tar archives read and written through gzip, zlib, BGZF and zstd, or plain.
 
-Every decompressor is a `std.Io.Reader` and every compressor a `std.Io.Writer`. Each works in a fixed workspace the caller owns, allocates nothing, and starts no threads, so memory does not grow with input size and a program can run as many streams in parallel as it wants.
+Every `Decompressor` reads through a `std.Io.Reader` and every `Compressor` writes through a `std.Io.Writer`, their `reader` and `writer` fields. Each works in a fixed workspace the caller owns, allocates nothing, and starts no threads, so memory does not grow with input size, and a program can run as many streams in parallel as its memory allows, each in its own workspace.
+
+## At a glance
+
+| Format      | Read | Write | Whole stream in memory | Random access |
+| ----------- | :--: | :---: | ---------------------- | ------------- |
+| gzip        | yes  |  yes  | `Decompressor` on a fixed reader | no |
+| zlib        | yes  |  yes  | `SliceDecoder`         | no            |
+| raw DEFLATE | yes  |  yes  | `SliceDecoder`         | no            |
+| BGZF        | yes  |  yes  | `BlockDecoder`, a block | `.gzi` index |
+| zstd        | yes  |  yes  | `SliceDecoder`         | no            |
+| tar         | list, test | create | no              | no            |
+
+In the command, tar travels inside gzip, zlib, BGZF or zstd, or plain; in the library, inside any reader and writer. Every compressor has the same three [presets](Presets), `fast`, `even` and `dense`.
 
 ## Start here
 
-- [Getting started](Getting-Started): build the command, run it, and run the tests.
+- [Getting started](Getting-Started): build the command and walk one file through every format.
+- [Presets](Presets): what `fast`, `even` and `dense` promise, and what each is compared with.
 - [Command line](Command-Line): every command, `--format auto`, BGZF indexes, tar, and exit statuses.
 - [Library guide](Library-Guide): add zipir as a dependency, then read and write every format.
 - [API reference](API): every public name, option, and error.
@@ -22,5 +36,5 @@ Every decompressor is a `std.Io.Reader` and every compressor a `std.Io.Writer`. 
 
 - Read and write LZ4 (planned for 0.6.0) and Snappy (planned for 0.7.0).
 - Write BGZF blocks as small as libdeflate's at the same speed.
-- Recover the few percent that gzip, zlib, and raw DEFLATE compression gave up for the writer interface in 0.2.0.
+- Recover the few percent of speed that gzip, zlib, and raw DEFLATE compression gave up for the writer interface in 0.2.0.
 - Extend the benchmark report: large files, more peers, and one command that reruns it.

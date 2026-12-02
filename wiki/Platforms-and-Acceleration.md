@@ -12,13 +12,29 @@ Windows is not supported. I would like to support it properly, but keeping nativ
 
 The DEFLATE and zstd engines are portable Zig on every system. Two checksum kernels and the decode loop have faster paths:
 
-| Kernel              | x86-64                          | ARM64                                              |
-| ------------------- | ------------------------------- | -------------------------------------------------- |
-| CRC-32 (gzip, BGZF) | PCLMUL fold, chosen at run time | ARMv8 CRC instruction when the build target has it |
-| Adler-32 (zlib)     | AVX2, chosen at run time        | portable                                           |
-| DEFLATE decode loop | BMI2 copy, chosen at run time   | built for the target                               |
+| Kernel              | x86-64            | ARM64                       |
+| ------------------- | ----------------- | --------------------------- |
+| CRC-32 (gzip, BGZF) | PCLMUL fold       | ARMv8 CRC, when the target has it |
+| Adler-32 (zlib)     | AVX2              | portable                    |
+| DEFLATE decode loop | BMI2 build        | portable                    |
 
-On x86-64, zipir asks the CPU once which features it has and picks each kernel from the answer, so one binary is fast on a new CPU and still correct on an old one. On ARM64 the choice is made when the program is built: a build for a CPU with the CRC extension, such as any Apple silicon Mac, uses the instruction; a build for the generic ARM64 baseline uses the portable path. Every accelerated kernel keeps a portable twin, and tests check each against an independent reference.
+```mermaid
+flowchart LR
+    k[a kernel<br/>is called] -- "-Dkernel-backend=portable" --> port([portable twin])
+    k -- "x86-64, the build target<br/>has the feature" --> built([fast kernel,<br/>compiled in])
+    k -- "x86-64, the build target<br/>lacks the feature" --> cpu[CPUID, asked once<br/>per process]
+    cpu -- "the CPU has it" --> run([fast kernel,<br/>chosen at run time])
+    cpu -- "the CPU lacks it" --> port
+    k -- "ARM64 CRC-32, the build<br/>target has CRC" --> built
+    k -- "ARM64, anything else" --> port
+    classDef ok fill:#116329,stroke:#4ac26b,color:#ffffff
+    class port,built,run ok
+    linkStyle default stroke:#8b949e
+```
+
+<p align="center"><sub><b>Figure 1.</b> How each kernel is chosen. On x86-64 a build for the oldest CPU still reaches the fast kernels, through one CPU check per process; on ARM64 only the build target decides, and only CRC-32 has a fast kernel there.</sub></p>
+
+On x86-64, a kernel whose feature the build target already has is compiled in; otherwise zipir asks the CPU once which features it has and picks each kernel from the answer, so one binary is fast on a new CPU and still correct on an old one. On ARM64 the choice is made when the program is built: a build for a CPU with the CRC extension, such as any Apple silicon Mac, uses the instruction; a build for the generic ARM64 baseline uses the portable path. Every accelerated kernel keeps a portable twin, and tests check each against an independent reference.
 
 Acceleration is x86-64 first: every speed number I publish is from Linux x86-64 with AVX2.
 
@@ -32,4 +48,4 @@ Acceleration is x86-64 first: every speed number I publish is from Linux x86-64 
 
 ## Threads and memory
 
-zipir starts no threads and allocates nothing while it compresses or decompresses. Each stream lives in one fixed workspace, so a program can run as many streams in parallel as it has cores, each on its own workspace.
+The library starts no threads and allocates nothing while it compresses or decompresses; the command allocates the workspaces its job needs before it starts. Each stream lives in one fixed workspace, so a program can run as many streams in parallel as it has cores and memory for, each on its own workspace.

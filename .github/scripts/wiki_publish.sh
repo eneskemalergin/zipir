@@ -35,6 +35,16 @@ while IFS= read -r -d '' page; do
     [[ -e "$wiki_dir/$name" ]] || git -C "$wiki_repo" rm --quiet -- "$name"
 done < <(find "$wiki_repo" -mindepth 1 -maxdepth 1 -type f -name '*.md' -print0)
 cp -- "$wiki_dir"/*.md "$wiki_repo/"
+if [[ -d "$wiki_repo/assets" ]]; then
+    while IFS= read -r -d '' image; do
+        name=${image#"$wiki_repo"/}
+        [[ -e "$wiki_dir/$name" ]] || git -C "$wiki_repo" rm --quiet -- "$name"
+    done < <(find "$wiki_repo/assets" -mindepth 1 -maxdepth 1 -type f -print0)
+fi
+if [[ -d "$wiki_dir/assets" ]]; then
+    mkdir -p "$wiki_repo/assets"
+    cp -- "$wiki_dir"/assets/*.png "$wiki_repo/assets/"
+fi
 
 git -C "$wiki_repo" add --all
 if git -C "$wiki_repo" diff --cached --quiet --exit-code; then

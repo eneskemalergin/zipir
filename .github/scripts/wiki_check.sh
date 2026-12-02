@@ -18,9 +18,31 @@ my @entries = sort grep { $_ ne q{.} && $_ ne q{..} } readdir($dh);
 closedir($dh);
 
 my %pages;
+my %assets;
 my $failed = 0;
 for my $entry (@entries) {
     my $path = File::Spec->catfile($root, $entry);
+    if ($entry eq 'assets' && -d $path && !-l $path) {
+        opendir(my $ah, $path) or die "cannot open $path: $!\n";
+        my @images = sort grep { $_ ne q{.} && $_ ne q{..} } readdir($ah);
+        closedir($ah);
+        my %have = map { $_ => 1 } @images;
+        for my $image (@images) {
+            my $file = File::Spec->catfile($path, $image);
+            if (!-f $file || -l $file || $image !~ /\A[a-z0-9][a-z0-9-]*-(?:light|dark)\.png\z/) {
+                print STDERR "wiki assets hold NAME-light.png and NAME-dark.png files only: $file\n";
+                $failed = 1;
+                next;
+            }
+            (my $partner = $image) =~ s/-(light|dark)\.png\z/'-' . ($1 eq 'light' ? 'dark' : 'light') . '.png'/e;
+            if (!$have{$partner}) {
+                print STDERR "wiki image has no partner $partner: $file\n";
+                $failed = 1;
+            }
+            $assets{$image} = 1;
+        }
+        next;
+    }
     if (!-f $path || -l $path) {
         print STDERR "wiki entries must be regular top-level files: $path\n";
         $failed = 1;
@@ -64,6 +86,13 @@ for my $entry (@entries) {
     local $/;
     my $text = <$fh>;
     close($fh);
+
+    while ($text =~ /(?:src|srcset)="assets\/([^"]+)"/g) {
+        if (!$assets{$1}) {
+            print STDERR "$path shows a missing wiki image: assets/$1\n";
+            $failed = 1;
+        }
+    }
 
     while ($text =~ /(?<!!)\[[^\]]+\]\(([^)]+)\)/g) {
         my $target = $1;

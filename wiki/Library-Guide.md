@@ -1,13 +1,14 @@
 # Library guide
 
-zipir's module is named `zipir`. Every decompressor is a `std.Io.Reader` over any input reader, and every compressor a `std.Io.Writer` into any output writer. You own each workspace, set it up in place with `init`, and reuse it; zipir allocates nothing and starts no threads.
+Every zipir decompressor is a `std.Io.Reader` over any input reader, and every compressor a `std.Io.Writer` into any output writer, so zipir fits between whatever reader and writer a Zig program already has. The module is named `zipir`. You own each workspace, set it up in place with `init`, and reuse it; zipir allocates nothing and starts no threads.
 
 ## Add zipir as a dependency
 
-Fetch the release's source package into your project. It holds only the build files, the source, the tests, and the license:
+Fetch the release's source package into your project. It holds the build files, the source, the tests, the README, and the license and notices:
 
-```sh
-zig fetch --save=zipir https://github.com/eneskemalergin/zipir/releases/download/v0.4.0/zipir-0.4.0-source.tar.gz
+<!-- run: skip fetches from the network into the project's build.zig.zon -->
+```console
+$ zig fetch --save=zipir https://github.com/eneskemalergin/zipir/releases/download/v0.4.0/zipir-0.4.0-source.tar.gz
 ```
 
 Zig records the package and its hash in your `build.zig.zon`. Fetch the archive, never a live checkout or `.`: a fetch copies what it is given into Zig's package cache.
@@ -25,15 +26,31 @@ To build against a local checkout without editing `build.zig.zon`, run `zig buil
 
 ## Workspaces
 
-A workspace is large, so allocate it once and reuse it:
-
-- about 175 KB for a gzip, zlib, raw DEFLATE, or BGZF decompressor;
-- 11 KB for a zlib or raw DEFLATE `SliceDecoder`, and 77 KB for a `bgzf.BlockDecoder`;
-- 429 KB for a gzip, zlib, or raw DEFLATE compressor;
-- 658 KB for a BGZF compressor, which stages two blocks of input to cut blocks as `bgzip` does;
-- 8.8 MB for a zstd decompressor, 27 KB for a zstd `SliceDecoder`, and 5 MB for a zstd compressor. A zstd workspace is touched only as far as a frame or preset needs, so the part a stream does not use costs address space, not memory.
+A workspace is large, from 11 KB for a slice decoder to 8.8 MB for a zstd decompressor, so allocate it once and reuse it; the [API reference](API#workspace-sizes) has each size. A zstd workspace is touched only as far as a frame or preset needs, so the part a stream does not use costs address space, not memory.
 
 `init` sets a workspace up in place and resets it, also after an error. The reader or writer lives inside it, so the workspace must not move while it is in use.
+
+## Which type to use
+
+What decides is where the compressed bytes are and how much of them a call sees:
+
+```mermaid
+flowchart LR
+    q1[where are the<br/>compressed bytes?] -- "a file or a pipe" --> q2[read in order,<br/>or jump?]
+    q2 -- "in order" --> dec([format.Decompressor])
+    q2 -- "jump, a BGZF file" --> seek([bgzf.Decompressor<br/>with seek])
+    q1 -- "whole, in memory" --> q3[which format?]
+    q3 -- "zlib, raw DEFLATE,<br/>zstd" --> slice([format.SliceDecoder])
+    q3 -- "one BGZF block" --> block([bgzf.BlockDecoder])
+    q3 -- "gzip, or a<br/>whole BGZF file" --> fixed([format.Decompressor<br/>over a fixed reader])
+    classDef ok fill:#116329,stroke:#4ac26b,color:#ffffff
+    class dec,seek,slice,block,fixed ok
+    linkStyle default stroke:#8b949e
+```
+
+<p align="center"><sub><b>Figure 1.</b> Reading; <code>format</code> stands for <code>gzip</code>, <code>zlib</code>, <code>deflate</code>, <code>zstd</code> or <code>bgzf</code>. A slice decoder needs the whole stream and a buffer for all of its output, and in return keeps only tables (11 KB, or 27 KB for zstd). gzip has no slice decoder, and a whole BGZF file is several blocks; their readers run over a fixed reader just as well.</sub></p>
+
+Writing has one type per format, `format.Compressor`, plus `bgzf.BlockEncoder` for BGZF blocks you cut and place yourself ([BGZF, indexes, and seeking](#bgzf-indexes-and-seeking)).
 
 ## Read a stream
 
@@ -79,7 +96,7 @@ try out.interface.flush();
 
 ## zlib and raw DEFLATE
 
-Every format namespace (`zipir.gzip`, `zipir.zlib`, `zipir.deflate`, `zipir.zstd`, `zipir.bgzf`) has the same `Decompressor`, `DecompressOptions`, `DecompressError`, `Compressor`, `CompressOptions`, and `CompressError`, so zlib and raw DEFLATE read and write exactly as above. `zipir.Decompressor(.zlib)` and `zipir.Compressor(.zlib)` name the same types when the format is a comptime value.
+`zipir.gzip`, `zipir.zlib`, `zipir.deflate`, and `zipir.zstd` have the same `Decompressor`, `DecompressOptions`, `DecompressError`, `Compressor`, `CompressOptions`, and `CompressError`, so zlib and raw DEFLATE read and write exactly as above; `zipir.bgzf` has the same names with options and results of its own ([BGZF, indexes, and seeking](#bgzf-indexes-and-seeking)). `zipir.Decompressor(.zlib)` and `zipir.Compressor(.zlib)` name the same types when the format is a comptime value.
 
 For many independent streams already in memory, such as the binary arrays of an mzML file, `SliceDecoder` decodes one complete zlib or raw DEFLATE stream straight into a buffer you own, with an 11 KB workspace and up to about 16.3 KiB of stack:
 
@@ -95,9 +112,9 @@ For zlib, `decode` checks the header and the Adler-32; for either format it reje
 
 ## zstd
 
-`zipir.zstd` reads and writes zstd frames (RFC 8878) through the same reader and writer as above. The `Decompressor` reads concatenated frames, skips skippable frames, and checks each frame's content checksum and content size when the frame carries them. It decodes frames whose window is at most 8 MiB, which covers every level of the `zstd` command up to 19 without `--long`; a larger window is `WindowTooLarge`.
+`zipir.zstd` reads and writes zstd frames (RFC 8878) through the same reader and writer as above. Its reader takes frames whose window is at most 8 MiB, which covers every level of the `zstd` command up to 19 without `--long`; [Formats and limits](Formats-and-Limits#zstd) has what it checks and rejects.
 
-The `Compressor` writes one frame with a content checksum; input that ends within its first 128 KiB is written as a single frame segment that records its size. Unlike the DEFLATE compressors, `encoder.writer.flush()` ends the current block without restarting the history, and it also flushes your output writer.
+The `Compressor` writes one frame with a content checksum; input shorter than 128 KiB is written as a single frame segment that records its size. Unlike the DEFLATE compressors, `encoder.writer.flush()` ends the current block without restarting the history, and it also flushes your output writer.
 
 For frames held whole in memory, `zstd.SliceDecoder` decodes every frame of a slice into a buffer you own. The buffer is also the history, so it takes frames of any window:
 
@@ -132,7 +149,7 @@ const line = try reader.reader.takeDelimiterExclusive('\n');
 
 The index storage is yours; when it is full, the compressor's writer fails and `writer.err` is `IndexFull`. `.split = .lines` gives exactly the block boundaries of `bgzip` 1.24 on text; `.fill` makes full blocks. `zipir.bgzf.IndexReader` reads a `.gzi` file back and rejects entries that do not increase strictly.
 
-`reader.tell()` gives the virtual offset of the next byte a read returns, the offset a BAM index records for each record: call it before reading a record, and `seek` to it later to come back. Between blocks it names the start of the next block with data, as htslib's `bgzf_tell` does. It answers from the last 16 blocks with data the decompressor decoded, so `PositionUnavailable` means a single peek held more than 16 of them.
+`reader.tell()` gives the virtual offset of the next byte a read returns, the offset a BAM index records for each record: call it before reading a record, and `seek` to it later to come back. Between blocks it names the start of the next block with data; htslib's `bgzf_tell` names the next block even when it is empty, so the two differ where an empty block sits between data blocks. It answers from the last 16 blocks with data the decompressor decoded, so `PositionUnavailable` means a single peek held more than 16 of them.
 
 For work on single blocks, `zipir.bgzf.scan` walks block headers without decoding, `BlockDecoder` decodes one whole block, and `BlockSplitter` with `BlockEncoder` write blocks one at a time.
 

@@ -5,6 +5,7 @@
 **Use zipir**
 
 - [Getting started](Getting-Started)
+- [Presets](Presets)
 - [Command line](Command-Line)
 - [Library guide](Library-Guide)
 - [API reference](API)
