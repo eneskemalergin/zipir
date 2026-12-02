@@ -24,3 +24,4 @@ plan/
 
 # Benchmark figures: the report tracks the PNGs it shows; figures.py writes SVGs beside them for development.
 /bench/*/figures/*.svg
+/bench/*/report.json

@@ -22,6 +22,7 @@ measurements.tsv holds every row the run measured, one per subject and batch, wi
 import argparse
 import json
 import platform
+import re
 import sys
 from collections import defaultdict
 from pathlib import Path
@@ -165,7 +166,7 @@ def decode_block(rows, fmt, lanes):
     if not zmbs:
         return None
     peers = [{"tool": t, "mode": lanes.get(t, {}).get("decode", "streaming"),
-              "time": {**stat(v), "standing": standing(stat(v), stat(noise[t]))}, "noise": stat(noise[t]), "shapes": per_shape[t],
+              "time": {**stat(v), "standing": standing(stat(v), stat(noise[t]))}, "noise": stat(noise[t]), "shapes": sorted(per_shape[t], key=lambda s: (s["shape"], s["input"])),
               "rss": stat(peer_rss[t], 0), "rss_net": stat(peer_rss_net[t], 0)} for t, v in sorted(ratios.items())]
     stream = [q for q in peers if q["mode"] == "streaming"]
     fastest = min(stream, key=lambda q: q["time"]["median"]) if stream else None
@@ -233,7 +234,7 @@ def frontier_block(rows, fmt):
     return {"shapes": len(shapes),
             "median": [{"tool": t, "level": lv, "speed_vs_zipir_even": stat([p["speed_vs_zipir_even"] for p in v]),
                         "ratio": stat([p["ratio"] for p in v])} for (t, lv), v in sorted(full.items())],
-            "points": pts}
+            "points": sorted(pts, key=lambda p: (p["shape"], p["tool"], p["level"]))}
 
 
 def scaling_block(rows, fmt):
@@ -341,31 +342,76 @@ def items_summary(items, comp_even, decode):
 MEASURED = ("format", "part", "op", "tool", "level", "shape", "size", "input", "input_encoder", "input_level",
             "plain_bytes", "input_bytes", "output_bytes", "rounds", "wall_median_ns", "wall_q1_ns", "wall_q3_ns",
             "startup_wall_ns", "net_wall_ns", "cycles_median", "startup_cycles", "instructions_median", "peak_rss_bytes",
-            "startup_rss_bytes", "run", "batch")
+            "startup_rss_bytes", "run", "batch", "build", "load", "cpu", "items")
 
 
-def measured_rows(rows):
-    """Every measured subject, one row each, as a reader opens them: what ran on what, and its medians as measured
-    (start-up twin beside it, net time = wall less start-up). No speed or position is derived here."""
+def provenance_cpu(run):
+    """The CPU the run timed on, from its provenance (`host: MODEL; KERNEL`), never from the host building a report."""
+    for line in (DATA / "results" / run / "provenance.txt").read_text().splitlines():
+        if line.startswith("host: "):
+            return line[len("host: "):].split(";", 1)[0].strip()
+    raise SystemExit(f"{run}: no host line in its provenance")
+
+
+def measured_rows(rows, cpu, items_of):
+    """Every measured subject, one row each, as a reader opens them: what ran on what, its medians as measured
+    (start-up twin beside it, net time = wall less start-up), the build that ran it, the load before its batch, the
+    CPU, and for a record file its item count. No speed or position is derived here."""
     def n(x):
         return "" if x is None else f"{x:.0f}" if isinstance(x, float) else str(x)
     out = []
     for r in sorted(rows, key=lambda r: (r["fmt"], r["part"], r["op"], r["tool"], str(r["level"]), r["shape"], r["size"], r["input"], r["batch"])):
         net = r["wall"] - r["twin_wall"] if r["wall"] is not None and r["twin_wall"] is not None else None
+        items = items_of.get(r["input"], (None, None, None))[2] if r["op"].endswith("-records") else None
         out.append([r["fmt"], r["part"], r["op"], r["tool"], r["level"], r["shape"], r["size"], r["input"], r["input_encoder"],
                     r["input_level"], n(r["plain_bytes"]), n(r["input_bytes"]), n(r["out_bytes"]), n(r["n"]), n(r["wall"]),
                     n(r["wall_q1"]), n(r["wall_q3"]), n(r["twin_wall"]), n(net), n(r["cycles"]), n(r["twin_cycles"]),
-                    n(r["instr"]), n(r["rss"]), n(r["twin_rss"]), r["run"], r["batch"]])
+                    n(r["instr"]), n(r["rss"]), n(r["twin_rss"]), r["run"], r["batch"], r["fp"],
+                    "" if r["load"] is None else f"{r['load']:.2f}", cpu, "" if items is None else str(items)])
     return out
 
 
-def build_report(run):
-    db = store.connect(readonly=True)
-    rows = ag.run_rows(db, run)
-    if not rows:
-        raise SystemExit(f"the store holds no rows of run {run}")
+def read_measured(path):
+    """measurements.tsv back as rows in the store's names, the only input a report is built from."""
+    def num(x, f=float):
+        return f(x) if x != "" else None
+    rows = []
+    for r in corpus.read_tsv(path):
+        rows.append({"fp": r["build"], "tool": r["tool"], "op": r["op"], "level": r["level"], "input_sha": r["input"],
+                     "input": r["input"], "fmt": r["format"], "shape": r["shape"], "size": r["size"], "part": r["part"],
+                     "plain_bytes": num(r["plain_bytes"], int), "input_bytes": num(r["input_bytes"], int),
+                     "out_bytes": num(r["output_bytes"], int), "input_encoder": r["input_encoder"], "input_level": r["input_level"],
+                     "n": num(r["rounds"], int), "cycles": num(r["cycles_median"]), "instr": num(r["instructions_median"]),
+                     "wall": num(r["wall_median_ns"]), "wall_q1": num(r["wall_q1_ns"]), "wall_q3": num(r["wall_q3_ns"]),
+                     "rss": num(r["peak_rss_bytes"]), "twin_wall": num(r["startup_wall_ns"]), "twin_cycles": num(r["startup_cycles"]),
+                     "twin_rss": num(r["startup_rss_bytes"]), "run": r["run"], "batch": r["batch"], "load": num(r["load"]),
+                     "cpu": r["cpu"], "items": num(r["items"], int)})
+    return rows
+
+
+PUBLIC_PATH = re.compile(r"(?:/[\w.+-]+)+/([\w.+-]+)|\btmp/(?:[\w.+-]+/)*([\w.+-]+)")
+
+
+def run_lines(run):
+    """run.tsv: what a report page shows of the run beyond its measurements: how many of zipir's outputs decoded back
+    (checks.tsv, the empty start-up inputs left out) and the provenance lines, with every path cut to its last
+    component, the tools checkout named only by its commit and the plan's private lines left out."""
+    d = DATA / "results" / run
+    rows = [r for r in corpus.read_tsv(d / "checks.tsv") if r["tool"].startswith("zipir-") and not r["input"].startswith("empty")]
+    out = [("checks_zipir_ok", str(sum(r["ok"] == "yes" for r in rows))), ("checks_zipir_total", str(len(rows)))]
+    for line in (d / "provenance.txt").read_text().splitlines():
+        if line.startswith("plan:"):
+            continue
+        line = re.sub(r"^tools: .* at (\w+)$", r"tools: the checkout at \1", line)
+        out.append(("provenance", PUBLIC_PATH.sub(lambda m: m.group(1) or m.group(2), line)))
+    return out
+
+
+def build_report(rows):
+    """report.json from measurements.tsv's rows alone (read_measured)."""
+    run = rows[0]["run"]
     lanes = ag.lane_table()
-    items_of = items_index()
+    items_of = {r["input"]: (r["shape"], r["size"], r["items"]) for r in rows if r["items"]}
     zipir_keys = sorted({r["fp"] for r in rows if r["tool"].startswith("zipir-") and "#adapters-" not in r["fp"]})
     shapes = sorted({r["shape"] for r in rows if r["part"] == "lanes" and r["op"] == "compress"})
     loads = [r["load"] for r in rows if r["load"] is not None]
@@ -386,7 +432,7 @@ def build_report(run):
             "decode": decode_block(rows, fmt, lanes), "memory": memory_block(rows, fmt),
             "frontier": frontier_block(rows, fmt), "scaling": scaling_block(rows, fmt), "items": items_block(rows, fmt, items_of)})
         codecs[-1]["items_summary"] = items_summary(codecs[-1]["items"], comp["curve"]["tool"], codecs[-1]["decode"])
-    meta = {"run": run, "zipir_build": zipir_keys, "cpu": store.host().rsplit("@", 1)[0], "machine": platform.machine(),
+    meta = {"run": run, "zipir_build": zipir_keys, "cpu": rows[0]["cpu"], "machine": platform.machine(),
             "date": run[:15], "basis": "net wall time, every ratio inside one batch",
             "shapes": shapes, "compressible": [s for s in shapes if s not in ag.INCOMPRESSIBLE],
             "incompressible": [s for s in shapes if s in ag.INCOMPRESSIBLE], "batch_spread": batch_spread(rows),
@@ -398,20 +444,32 @@ def build_report(run):
     report = {"meta": meta, "tools": {t: ag.short(t) for t in sorted({r["tool"] for r in rows})}, "codecs": codecs}
     import report_readme
     report["findings"] = report_readme.findings(report)  # the README's words, so the page needs to compute none
-    return report, measured_rows(rows)
+    return report
 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--run", required=True), ap.add_argument("--out")
+    src = ap.add_mutually_exclusive_group(required=True)
+    src.add_argument("--run", help="write DIR's measurements.tsv and run.tsv from this run in the store, then report.json")
+    src.add_argument("--tsv", metavar="DIR", help="build DIR/report.json from DIR/measurements.tsv alone; no store")
+    ap.add_argument("--out", help="the report.json to write (default: DIR/report.json, or the run folder's report/)")
     a = ap.parse_args()
-    report, rows = build_report(a.run)
-    out = Path(a.out) if a.out else DATA / "results" / a.run / "report" / "report.json"
-    out.parent.mkdir(parents=True, exist_ok=True)
+    if a.run:
+        out = Path(a.out) if a.out else DATA / "results" / a.run / "report" / "report.json"
+        out.parent.mkdir(parents=True, exist_ok=True)
+        db = store.connect(readonly=True)
+        rows = ag.run_rows(db, a.run)
+        if not rows:
+            raise SystemExit(f"the store holds no rows of run {a.run}")
+        table = measured_rows(rows, provenance_cpu(a.run), items_index())
+        out.with_name("measurements.tsv").write_text("\t".join(MEASURED) + "\n" + "".join("\t".join(map(str, r)) + "\n" for r in table))
+        out.with_name("run.tsv").write_text("field\tvalue\n" + "".join(f"{k}\t{v}\n" for k, v in run_lines(a.run)))
+    else:
+        out = Path(a.out) if a.out else Path(a.tsv) / "report.json"
+    rows = read_measured(out.with_name("measurements.tsv") if a.run else Path(a.tsv) / "measurements.tsv")
+    report = build_report(rows)
     out.write_text(json.dumps(report, indent=1, sort_keys=False) + "\n")
-    tsv = out.with_name("measurements.tsv")
-    tsv.write_text("\t".join(MEASURED) + "\n" + "".join("\t".join(map(str, r)) + "\n" for r in rows))
-    print(f"{out}: {len(report['codecs'])} codecs, {len(report['meta']['shapes'])} shapes; {tsv.name}: {len(rows):,} measured rows")
+    print(f"{out}: {len(report['codecs'])} codecs, {len(report['meta']['shapes'])} shapes, from {len(rows):,} measured rows")
 
 
 if __name__ == "__main__":

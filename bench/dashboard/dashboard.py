@@ -4,12 +4,13 @@
     python3 -I bench/dashboard/dashboard.py REPORT.json [--run-dir DIR] [--public] --out PAGE
 
 REPORT.json is what bench/lib/report_data.py writes for a run, the same file the report's figures and
-table are drawn from, so the page and the report show the same numbers. --run-dir names the run's results
-folder (default: beside the report, ../ from report/report.json) for its provenance and round-trip checks.
+table are drawn from, so the page and the report show the same numbers. The run's round-trip checks and
+provenance come from run.tsv beside REPORT.json; without it, from --run-dir, the run's results folder
+(default: beside the report, ../ from report/report.json).
 --public is for a published page: it names the CPU and not the machine, cuts every local path in the
 provenance to its file name, and leaves out the plan lines. The report's page is made with:
 
-    python3 -I bench/dashboard/dashboard.py bench/linux-x86-avx2/report.json --run-dir RUNDIR --public \\
+    python3 -I bench/dashboard/dashboard.py bench/linux-x86-avx2/report.json --public \\
         --out bench/linux-x86-avx2/dashboard.html
 
 What the page shows, codec by codec, is each preset against one fixed comparator, named on the page:
@@ -324,14 +325,36 @@ def public(text):
     return re.sub(r"(?:/[\w.+-]+)+/([\w.+-]+)|\btmp/(?:[\w.+-]+/)*([\w.+-]+)", lambda m: m.group(1) or m.group(2), text)
 
 
-def receipt(report, run_dir, published):
-    meta = report["meta"]
-    lines = [("$", f"dashboard.py report.json  (run {meta['run']})")]
+def run_record(run_tsv, run_dir, published):
+    """The run's round-trip count and provenance: (ok, total, provenance text). From run.tsv beside the report, which
+    report_data.py writes already scrubbed for publishing, else from the run's folder; (None, None, "") with neither."""
+    if run_tsv and run_tsv.exists():
+        rows = read_tsv(run_tsv)
+        field = lambda k: next((r["value"] for r in rows if r["field"] == k), None)
+        ok, total = field("checks_zipir_ok"), field("checks_zipir_total")
+        return (int(ok) if ok else None, int(total) if total else None,
+                "\n".join(r["value"] for r in rows if r["field"] == "provenance"))
+    ok = total = None
     checks = run_dir / "checks.tsv" if run_dir else None
     if checks and checks.exists():
         rows = [r for r in read_tsv(checks) if r["tool"].startswith("zipir-") and not r["input"].startswith("empty")]
-        ok = sum(r["ok"] == "yes" for r in rows)
-        lines.append(("ok" if ok == len(rows) else "warn", f"{ok:,} of {len(rows):,} zipir outputs decoded back to their input"))
+        ok, total = sum(r["ok"] == "yes" for r in rows), len(rows)
+    prov = ""
+    p = run_dir / "provenance.txt" if run_dir else None
+    if p and p.exists():
+        prov = p.read_text()
+        if published:
+            prov = public("\n".join(re.sub(r"^tools: .* at (\w+)$", r"tools: the checkout at \1", line)
+                                    for line in prov.splitlines() if not line.startswith("plan:")))
+    return ok, total, prov
+
+
+def receipt(report, run_tsv, run_dir, published):
+    meta = report["meta"]
+    lines = [("$", f"dashboard.py report.json  (run {meta['run']})")]
+    ok, total, prov = run_record(run_tsv, run_dir, published)
+    if total is not None:
+        lines.append(("ok" if ok == total else "warn", f"{ok:,} of {total:,} zipir outputs decoded back to their input"))
     bs, la, rd = meta.get("batch_spread") or {}, meta.get("load_average") or {}, meta.get("rounds") or {}
     rs = meta.get("round_spread") or {}
     if rs:
@@ -344,13 +367,6 @@ def receipt(report, run_dir, published):
         lines.append(("..", f"rounds per batch {rd['min']} to {rd['max']}; load average {la.get('min', '?')} to {la.get('max', '?')}"))
     lines.append(("..", f"{len(meta.get('compressible') or [])} compressible shapes; {listing(meta.get('incompressible') or [])} apart"))
     lines.append(("..", meta.get("cpu", "")))
-    prov = ""
-    p = run_dir / "provenance.txt" if run_dir else None
-    if p and p.exists():
-        prov = p.read_text()
-        if published:
-            prov = public("\n".join(re.sub(r"^tools: .* at (\w+)$", r"tools: the checkout at \1", line)
-                                    for line in prov.splitlines() if not line.startswith("plan:")))
     return [{"tag": t, "text": x} for t, x in lines if x], prov
 
 
@@ -370,7 +386,7 @@ def h1(standing, report):
     return s[0].upper() + s[1:]
 
 
-def build_data(report, run_dir, published):
+def build_data(report, run_tsv, run_dir, published):
     formats = [c["id"] for c in report["codecs"]]
     standing = {c["id"]: {p: cell(report, c, p) for p in PRESETS} for c in report["codecs"]}
     views = {}
@@ -396,7 +412,7 @@ def build_data(report, run_dir, published):
         for shape, d in (v["decode"]["by_shape"].items() if v["decode"] else []):
             grid[shape][f"{f}:decode"] = {"norm": d["norm"], "mtext": d["mtext"], "text": d["text"]}
     meta = shape_meta(report, run_dir)
-    rc, prov = receipt(report, run_dir, published)
+    rc, prov = receipt(report, run_tsv, run_dir, published)
     m = report["meta"]
     return {"run": m["run"], "formats": formats, "title": {c["id"]: c["name"] for c in report["codecs"]}, "presets": PRESETS,
             "views": {"net": views}, "names": report["tools"], "shapes": meta, "grid": {"net": grid},
@@ -450,13 +466,13 @@ TEMPLATE = (HERE / "page.html.in").read_text() if (HERE / "page.html.in").exists
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("report", type=Path, help="the run's report.json (bench/lib/report_data.py)")
-    ap.add_argument("--run-dir", type=Path, help="the run's results folder, for provenance and checks (default: beside the report)")
+    ap.add_argument("--run-dir", type=Path, help="the run's results folder, for provenance and checks when no run.tsv sits beside the report (default: beside the report)")
     ap.add_argument("--public", action="store_true", help="for a published page: no machine name, local paths or plan lines")
     ap.add_argument("--out", type=Path, required=True, help="the page to write")
     a = ap.parse_args()
     report = json.loads(a.report.read_text())
     run_dir = a.run_dir or (a.report.resolve().parent.parent if a.report.resolve().parent.name == "report" else None)
-    data = build_data(report, run_dir, a.public)
+    data = build_data(report, a.report.resolve().parent / "run.tsv", run_dir, a.public)
     payload = json.dumps(compact(data), separators=(",", ":")).replace("</", "<\\/")
     fonts = font_face("Inter-latin.woff2", "Inter") + "\n" + font_face("JetBrainsMono-latin.woff2", "JetBrains Mono")
     page = (TEMPLATE.replace("__FONTS__", fonts).replace("__ICON__", icon()).replace("__WORDMARK__", icon("wordmark.svg"))

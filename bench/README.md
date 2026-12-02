@@ -10,7 +10,8 @@ One target is measured so far: `linux-x86-avx2`, an AMD Ryzen 9 3950X (Zen 2) ru
 - `figures/`: the PNGs the README shows, in light and dark.
 - `dashboard.html`: the same report as one page that works offline.
 - `measurements.tsv`: every measured row, one per tool, input and batch, with its median, quartiles, start-up time, cycles and peak memory. This is the evidence; the rest is drawn from it.
-- `report.json`: the numbers the README, figures and page are drawn from (positions, spreads, standings), so all three say the same thing.
+- `run.tsv`: how the run was checked and what ran it: how many of zipir's outputs decoded back, and the run's provenance (commit, engine hash, host, every input's SHA-256, every tool's binary).
+- `report.json`, not kept in the repository: the numbers the README, figures and page are drawn from (positions, spreads, standings), built from `measurements.tsv` by `report_data.py --tsv`, so all three say the same thing.
 
 ## Why the numbers hold
 
@@ -28,12 +29,13 @@ The inputs are pinned in [`corpus/`](corpus/), the peers are pinned and checked 
 python3 -I bench/lib/build.py build --tier dev,bench    # build the inputs and check every one
 python3 -I bench/lib/measure.py plan --plan publish     # what would be timed, and for how long
 python3 -I bench/lib/measure.py run --plan publish      # check every command, then time it
-python3 -I bench/lib/report_data.py --run RUN --out DIR/report.json
+python3 -I bench/lib/report_data.py --run RUN --out DIR/report.json   # DIR/measurements.tsv and run.tsv, then report.json
 python3 -I bench/lib/report_readme.py DIR
 python3 -I bench/figures/figures.py --png DIR/report.json DIR/figures
-python3 -I bench/dashboard/dashboard.py DIR/report.json --run-dir RESULTS/RUN \
-    --public --out DIR/dashboard.html
+python3 -I bench/dashboard/dashboard.py DIR/report.json --public --out DIR/dashboard.html
 ```
+
+A published report folder keeps `measurements.tsv` and `run.tsv`; `python3 -I bench/lib/report_data.py --tsv DIR` rebuilds its `report.json` from them alone, with no result store, and the README, figures and page follow from that.
 
 `build.py` cuts each input in [`corpus/shapes.tsv`](corpus/shapes.tsv) to its sizes, compresses it with the encoders in [`corpus/encoders.tsv`](corpus/encoders.tsv), and decodes every file back before it is used; [`corpus/sets.tsv`](corpus/sets.tsv) lists the sets of small items. `plan` prices a run from batch times measured earlier on this host and times nothing, so you know how long a run takes before it starts. `run` refuses a tree with uncommitted changes to the sources, the tools or the engine, any peer that was not built from the same sources and qualified by `tools/qualify.sh`, and any input missing from the catalogue. The last four commands write the report's data, its README, its figures and its page, all from one `report.json`; `--public` names the CPU rather than the machine and keeps only file names from local paths.
 
