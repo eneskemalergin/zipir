@@ -2,7 +2,7 @@
 
 Changes by version, newest first. Before 1.0, a minor version may change the API; every such change is listed here with what replaces it.
 
-## [Unreleased]
+## [0.5.0] - 2026-12-02
 
 zipir reads and writes zstd (RFC 8878), in the library and the command, without libzstd. gzip, zlib, raw DEFLATE, BGZF, and tar keep 0.4.0's bytes, errors, API, and workspace sizes. The [benchmark report](bench/linux-x86-avx2/README.md) measures this release against the tools each preset is compared with.
 
@@ -163,7 +163,8 @@ The first version under the name zipir (it began as z-flate). It was tagged but 
 - Streaming zlib decompression with RFC 1950 header checks, Adler-32 (an AVX2 kernel when the CPU has it), a trailing-data policy, and an output limit.
 - The `zipir compress`, `decompress`, and `test` commands for gzip.
 
-[Unreleased]: https://github.com/eneskemalergin/zipir/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/eneskemalergin/zipir/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/eneskemalergin/zipir/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/eneskemalergin/zipir/compare/v0.3.2...v0.4.0
 [0.3.2]: https://github.com/eneskemalergin/zipir/compare/v0.3.1...v0.3.2
 [0.3.1]: https://github.com/eneskemalergin/zipir/compare/v0.3.0...v0.3.1

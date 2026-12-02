@@ -35,6 +35,6 @@ In the command, tar travels inside gzip, zlib, BGZF or zstd, or plain; in the li
 ## What comes next
 
 - Read and write LZ4 (planned for 0.6.0) and Snappy (planned for 0.7.0).
-- Write BGZF blocks as small as libdeflate's at the same speed.
+- Smaller gzip, zlib, raw DEFLATE and BGZF output at the same or lower cost, with `dense` choosing between a match and its literals by their cost in bits (planned for 0.6.0).
+- Every supported system, Linux and macOS on x86-64 and ARM64, given the same long tests and published speed measurements that Linux x86-64 has today (planned for 0.8.0).
 - Recover the few percent of speed that gzip, zlib, and raw DEFLATE compression gave up for the writer interface in 0.2.0.
-- Extend the benchmark report: large files, more peers, and one command that reruns it.

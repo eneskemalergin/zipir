@@ -11,7 +11,7 @@ $ zig version
 ```console
 $ zig build -Doptimize=ReleaseFast
 $ ./zig-out/bin/zipir --version
-zipir 0.4.0
+zipir 0.5.0
 ```
 
 The build targets the CPU it runs on. For a binary that runs on any x86-64 and still picks the fast kernels at run time, add `-Dcpu=baseline`; [Platforms and acceleration](Platforms-and-Acceleration) explains the choice. The commands below assume `zipir` is on your `PATH`.
