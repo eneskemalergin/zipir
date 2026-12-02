@@ -646,13 +646,13 @@ def figure_presets(report, c, theme):
     trial = Svg(t, 0, "")
     probe = Plane(trial, area, dom, by, [(a, b_, r, (lambda x, y: None), d) for a, b_, r, _, d in style])
     stuck = label_all(probe, wanted)
-    def regions(stuck):
-        # the stuck points fall into clusters (points within 120 px of each other); each cluster is shown again, enlarged,
-        # in the loosest frame and shortest panel where every label in the frame finds a free place
+    def regions(stuck, one=False):
+        # the stuck points fall into clusters (points within 120 px of each other), or with `one`, a single cluster; each
+        # cluster is shown again, enlarged, in the loosest frame and shortest panel where every label in it finds a place
         groups = []
         for w_ in stuck:
             x, y = probe.at(w_[0])
-            near = [g for g in groups if any(math.hypot(x - gx, y - gy) < 120 for gx, gy, _ in g)]
+            near = groups if one else [g for g in groups if any(math.hypot(x - gx, y - gy) < 120 for gx, gy, _ in g)]
             merged = [(x, y, w_)] + [m for g in near for m in g]
             groups = [g for g in groups if g not in near] + [merged]
         insets = []
@@ -697,11 +697,8 @@ def figure_presets(report, c, theme):
                      and insets[i][0][2] < insets[j][0][3] and insets[j][0][2] < insets[i][0][3]), None)
         if not pair:
             break
-        a_, b_ = insets[pair[0]][0], insets[pair[1]][0]
         both = [w_ for w_ in stuck if any(inn(w_[0]) for _, _, inn in (insets[pair[0]], insets[pair[1]]))]
-        insets = [x_ for k, x_ in enumerate(insets) if k not in pair] + regions(both)[:1]
-        if len(regions(both)) > 1:
-            raise SystemExit(f"{c['id']} presets: overlapping enlarged regions do not merge")
+        insets = [x_ for k, x_ in enumerate(insets) if k not in pair] + regions(both, one=True)
     inside = lambda f: any(inn(f) for _, _, inn in insets)
 
     axes(area, dom)
@@ -904,60 +901,79 @@ def figure_memory(report, theme):
 # ---- per codec: scaling with input size ---------------------------------------------------------
 
 
+def scaling_lanes(c):
+    """The codec's compress ladders by preset: {preset: [series]}, presets in order. A series without a lane is even's,
+    the one lane a ladder had when only zipir even was timed beside a comparator."""
+    lanes = {}
+    for s in c.get("scaling") or []:
+        if s["op"] == "compress" and len(s["points"]) > 1:
+            lanes.setdefault(s.get("lane") or "even", []).append(s)
+    return {p: sorted(lanes[p], key=lambda s: s["shape"]) for p in PRESETS if p in lanes}
+
+
 def figure_scaling(report, c, theme):
-    """One full-width panel per shape: the anchor's time over zipir even's at each input size, and under each size,
-    zipir even's MB/s there."""
+    """A grid: a row per ladder shape, a column per preset, each cell that preset's comparator's time over zipir's at
+    each input size, timed in the same batch; under each size, zipir's own MB/s there. One log scale for the codec,
+    so the presets compare."""
     t = theme
-    series = [s for s in c.get("scaling") or [] if s["op"] == "compress" and len(s["points"]) > 1]
-    if not series:
+    lanes = scaling_lanes(c)
+    if not lanes:
         return None
-    anchor = series[0]["anchor_label"]
     svg = Svg(t, 0, "")
-    sizes = sorted({p["bytes"] for s in series for p in s["points"]})
-    vals = [p["anchor_time"] for s in series for p in s["points"] if p.get("anchor_time")]
-    lo, hi = pad_log(min(vals), max(vals), 0.2)
-    with_one = lo <= 1.0
-    ml, h = 58, 110
+    presets = list(lanes)
+    shapes = sorted({s["shape"] for ss in lanes.values() for s in ss})
+    sizes = sorted({p["bytes"] for ss in lanes.values() for s in ss for p in s["points"]})
+    vals = [p["anchor_time"] for ss in lanes.values() for s in ss for p in s["points"] if p.get("anchor_time")]
+    lo, hi = pad_log(min(vals), max(vals), 0.12)
     yticks = log_ticks(lo, hi)
     if len(yticks) < 3:  # a narrow range: evenly spaced ticks instead of 1, 2 and 5
         yticks = [v for v in lin_ticks(lo, hi, 4) if v > 0]
-    x0, x1 = ml, CW - 30
-    sx = log_scale(sizes[0], sizes[-1], x0 + 30, x1 - 30)
+    ml, gx, ph = 50, 26, 92
+    cw = (CW - ml - (len(presets) - 1) * gx) / len(presets)
     y = 0
-    for s in series:
-        mt = y + 34
-        sy = log_scale(lo, hi, mt + h, mt)
-        svg.text(0, y + 18, s["shape"], t.emph, weight=t.emph_weight)
-        mbs = {p["bytes"]: p["zipir_mbs"] for p in s["points"]}
-        for b in sizes:
-            svg.line(sx(b), mt, sx(b), mt + h, t.grid)
-            svg.text(sx(b), mt + h + 20, size_label(b), t.tick, anchor="middle")
-            if b in mbs:
-                svg.text(sx(b), mt + h + 42, f"{mbs[b]:.0f} MB/s", t.tick, anchor="middle")
-        for v in thin(yticks, sy, 24):
-            svg.line(x0, sy(v), x1, sy(v), t.grid)
-            svg.text(x0 - 8, sy(v) + 5, f"{v:g}x", t.tick, anchor="end")
-        svg.line(x0, mt + h, x1, mt + h, t.axis)
-        if with_one:
-            svg.line(x0, sy(1), x1, sy(1), t.series["zipir"]["colour"], 2, dash="5 4")
-        pts = [p for p in s["points"] if p.get("anchor_time")]
-        line = [(sx(p["bytes"]), sy(p["anchor_time"])) for p in pts]
-        st = t.series["comparator"]
-        svg.path(line, st["colour"], st["line"], st["opacity"])
-        for p, (px, py) in zip(pts, line):
-            svg.dot(px, py, "comparator", r=4)
-            svg.text(px, py - 11, times(p["anchor_time"]), t.label, anchor="middle")
-        missing = [b for b in sizes if b > pts[-1]["bytes"]]
-        if missing:
-            svg.text(x1, y + 18, f"the input ends at {size_label(pts[-1]['bytes'])}", t.tick, anchor="end")
-        y = mt + h + 62
-    y = legend(svg, y + 14, [("line", "comparator", f"{anchor}'s time / zipir even's")]
-               + ([("dash", "zipir", "zipir even (1x)")] if with_one else []))
-    svg.text(0, y + 16, "MB/s under a size: zipir even's own speed there", t.tick)
+    for i, p in enumerate(presets):  # each column headed by its preset and comparator
+        x0 = ml + i * (cw + gx)
+        svg.text(x0, y + 16, p, t.emph, weight=t.emph_weight)
+        svg.text(x0, y + 38, lanes[p][0]["anchor_label"].split(" (")[0], t.label)
+    y += 52
+    for shp in shapes:
+        svg.text(0, y + 18, shp, t.emph, weight=t.emph_weight)
+        mt = y + 46
+        for i, p in enumerate(presets):
+            x0 = ml + i * (cw + gx)
+            x1 = x0 + cw
+            sx = log_scale(sizes[0], sizes[-1], x0 + 26, x1 - 26)
+            sy = log_scale(lo, hi, mt + ph - 28, mt)  # 28 px over the axis keep a value under its point clear of it
+            for v in thin(yticks, sy, 24):
+                svg.line(x0, sy(v), x1, sy(v), t.grid)
+                if i == 0:
+                    svg.text(x0 - 8, sy(v) + 5, f"{v:g}x", t.tick, anchor="end")
+            svg.line(x0, mt + ph, x1, mt + ph, t.axis)
+            if lo <= 1 <= hi:
+                svg.line(x0, sy(1), x1, sy(1), t.series["zipir"]["colour"], 2, dash="5 4")
+            s = next((s for s in lanes[p] if s["shape"] == shp), None)
+            if not s:
+                svg.text(x0, mt + ph / 2, "not timed", t.tick)
+                continue
+            pts = [q_ for q_ in s["points"] if q_.get("anchor_time")]
+            line = [(sx(q_["bytes"]), sy(q_["anchor_time"])) for q_ in pts]
+            st = t.series["comparator"]
+            svg.path(line, st["colour"], st["line"], st["opacity"])
+            for q_, (px, py) in zip(pts, line):
+                svg.dot(px, py, "comparator", r=4)
+                # above its point, or below it where the point is under zipir's 1x line or near the top
+                above = q_["anchor_time"] >= 1 and py - 11 >= mt - 4
+                svg.text(px, py - 11 if above else py + 22, times(q_["anchor_time"]), t.label, anchor="middle")
+            for q_ in s["points"]:
+                svg.text(sx(q_["bytes"]), mt + ph + 20, size_label(q_["bytes"]).replace(" MiB", "M").replace(" GiB", "G"), t.tick, anchor="middle")
+                svg.text(sx(q_["bytes"]), mt + ph + 40, f"{q_['zipir_mbs']:.0f}", t.tick, anchor="middle")
+        y = mt + ph + 56
+    y = legend(svg, y + 8, [("line", "comparator", "the comparator named over each column, its time / zipir's"), ("dash", "zipir", "zipir (1x)")])
+    svg.text(0, y + 16, "Under each size (M is MiB): zipir's own MB/s in that preset", t.tick)
     svg.h = y + 22
-    svg.desc = f"{c['name']}: {anchor}'s compression time over zipir even's at growing input sizes, per shape: " + "; ".join(
-        f"{s['shape']} {times(s['points'][0]['anchor_time'])} at {size_label(s['points'][0]['bytes'])} to "
-        f"{times(s['points'][-1]['anchor_time'])} at {size_label(s['points'][-1]['bytes'])}" for s in series) + "."
+    svg.desc = f"{c['name']}: each preset's comparator's compression time over zipir's at growing input sizes, per shape: " + "; ".join(
+        f"{p} against {lanes[p][0]['anchor_label']}: " + ", ".join(
+            f"{s['shape']} {times(s['points'][0]['anchor_time'])} to {times(s['points'][-1]['anchor_time'])}" for s in lanes[p]) for p in presets) + "."
     return svg.done()
 
 

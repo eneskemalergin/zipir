@@ -243,6 +243,7 @@ def decode_view(report, c):
                        "word": "level" if level else ("faster" if x >= 0 else "slower"),
                        "context": f"with {bn}, inside the noise" if level else f"than {bn}, the fastest streaming peer",
                        "sub": "", "spread": f"{signed(b['p10'] - 1)} to {signed(b['p90'] - 1)}",
+                       "noise": (next((p for p in dv["peers"] if p["tool"] == best["tool"]), {}).get("noise") or {}).get("median"),
                        "shapes": sorted(({"shape": s, "v": d["ratio"] - 1, "norm": d["norm"], "mtext": d["mtext"], "text": d["text"]}
                                          for s, d in by_shape.items()), key=lambda r: r["v"])}
     return out
@@ -285,12 +286,19 @@ def memory_view(report, c):
 
 
 def scaling_view(report, c):
-    series = [s for s in c.get("scaling") or [] if s["op"] == "compress" and len(s["points"]) > 1]
-    if not series:
+    """The codec's compress ladders by preset, each against that preset's own comparator. A series without a lane is
+    even's, the one lane a ladder had when only zipir even was timed beside a comparator."""
+    lanes = {}
+    for s in c.get("scaling") or []:
+        if s["op"] == "compress" and len(s["points"]) > 1:
+            lanes.setdefault(s.get("lane") or "even", []).append(s)
+    if not lanes:
         return None
-    return {"anchor": series[0]["anchor_label"], "shapes": [s["shape"] for s in series],
-            "series": [{"shape": s["shape"], "points": [{"bytes": p["bytes"], "time": p["anchor_time"], "zipir_mbs": p["zipir_mbs"],
-                                                          "zipir_rss": p.get("zipir_rss")} for p in s["points"]]} for s in series]}
+    return {"lanes": {p: {"anchor": v[0]["anchor_label"], "shapes": [s["shape"] for s in v],
+                          "series": [{"shape": s["shape"], "points": [{"bytes": q["bytes"], "time": q["anchor_time"], "zipir_mbs": q["zipir_mbs"],
+                                                                         "zipir_rss": q.get("zipir_rss")} for q in s["points"]]}
+                                     for s in sorted(v, key=lambda s: s["shape"])]}
+                      for p, v in ((p, lanes[p]) for p in PRESETS if p in lanes)}}
 
 
 def frontier_view(report, c):

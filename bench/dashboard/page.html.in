@@ -507,7 +507,7 @@ function drawMatrix() {
       b.appendChild(h("div", "pname", p));  // shown on a narrow screen, where the column headers are out of sight
       const nm = h("div", "num", c.number); nm.appendChild(h("span", "w", c.word)); b.appendChild(nm);
       b.appendChild(h("div", "ctx", c.context));
-      b.appendChild(h("div", "spread", c.spread ? `${c.spread} over the shapes` : ""));
+      b.appendChild(h("div", "spread", (c.spread ? `${c.spread} over the shapes` : "") + (c.noise != null ? `; noise ±${nf(100 * c.noise, 1)}%` : "")));
       b.appendChild(h("div", "sub", c.sub || ""));
       b.appendChild(strip(c));
       b.setAttribute("aria-label", `${D.title[f]} ${p}: ${c.number} ${c.word} ${c.context}.${c.headline ? " " + c.headline : ""}`);
@@ -517,6 +517,7 @@ function drawMatrix() {
   }
   // what the cells' words mean, and what happens on data no codec compresses
   setText("matrix-note", `"level" means the median is within the pair's own noise of 1: the spread of the two tools' rounds inside one batch. `
+    + "Each pair has its own noise, so two near-equal figures can read differently: one level, one ahead. Each cell gives its pair's noise after its spread, and report.json holds it for every position. "
     + "Each strip is one square per compressible shape, sorted from furthest behind to furthest ahead.");
   const inc = $("incompressible"); inc.replaceChildren();
   const names = [...new Set(D.formats.flatMap(f => Object.values(V(f).incompressible || {}).flatMap(v => v.shapes.map(x => x.shape))))];
@@ -991,27 +992,34 @@ function drawItems() {
   tableOf(host, ["set", "compress", "decompress"], it.sets.map(st => [st.set, st.compress ? `${nf(st.compress.median, 2)}x` : "flagged", st.decompress ? `${nf(st.decompress.median, 2)}x` : "flagged"]));
 }
 function drawScaling() {
-  const s = V().scaling, host = $("scaling"); host.replaceChildren();
+  // the selected preset's ladder, against that preset's own comparator
+  const sc = V().scaling, s = sc && sc.lanes[S.preset], P = S.preset, host = $("scaling"); host.replaceChildren();
   if (!s || !s.series.length) {
-    setText("s-find", ""); setText("s-detail", `This run measured no size ladder for ${D.title[S.fmt]}.`);
+    setText("s-find", ""); setText("s-detail", sc ? `This run timed no size ladder for ${D.title[S.fmt]} ${P}; it did for ${list(Object.keys(sc.lanes))}. Select that preset in the matrix.`
+      : `This run measured no size ladder for ${D.title[S.fmt]}.`);
     $("s-legend").replaceChildren(); return;
   }
-  // one panel per shape: the comparator's time over zipir even's at each rung, zipir's own speed under each point
+  // one panel per shape: the comparator's time over zipir's at each rung, zipir's own speed under each point
   const end = s.series.map(sr => sr.points[sr.points.length - 1]);
-  setText("s-find", `${s.anchor} takes ${nf(Math.min(...end.map(p => p.time)), 2)}x to ${nf(Math.max(...end.map(p => p.time)), 2)}x zipir even's time at each shape's largest size`);
-  setText("s-detail", `Prefixes of each ladder shape, zipir even against ${s.anchor} in the same batch. A flat line keeps its standing whatever the input's size; above 1x, zipir is faster. Under each point, zipir's MB/s.`);
+  setText("s-find", `${s.anchor} takes ${nf(Math.min(...end.map(p => p.time)), 2)}x to ${nf(Math.max(...end.map(p => p.time)), 2)}x zipir ${P}'s time at each shape's largest size`);
+  setText("s-detail", `Prefixes of each ladder shape, zipir ${P} against ${s.anchor}, its comparator, in the same batch at every size. A flat line keeps its standing whatever the input's size; above 1x, zipir is faster. Under each size, zipir's MB/s there. Select another preset in the matrix for its ladder.`);
   const sizes = [...new Set(s.series.flatMap(sr => sr.points.map(p => p.bytes)))].sort((a, b) => a - b);
   const vals = s.series.flatMap(sr => sr.points.map(p => p.time));
   const [lo, hi] = ext(vals, true, 0.25), withOne = lo <= 1;
   // panels two abreast where the box holds two of at least 170 px, else one under the other
-  const w = boxW(host, 300), ph = 120, gx = 40, gy = 64, ml = 44, mt = 22, cols = w >= 2 * (170 + ml) + gx + 26 ? 2 : 1;
+  const w = boxW(host, 300), ph = 120, gx = 40, gy = 80, ml = 44, mt = 22, cols = w >= 2 * (170 + ml) + gx + 26 ? 2 : 1;
   const pw = (w - 26 - cols * ml - (cols - 1) * gx) / cols, rowsN = Math.ceil(s.series.length / cols), hgt = rowsN * (ph + gy) + 10;
   const svg = chart(host, w, hgt, `${D.title[S.fmt]}: ${s.anchor}'s time over zipir's at growing input sizes`);
   s.series.forEach((sr, i) => {
     const cx = (i % cols) * (pw + ml + gx) + ml, cy = Math.floor(i / cols) * (ph + gy) + mt;
-    const x = scale(sizes[0], sizes[sizes.length - 1], cx + 8, cx + pw - 8, true), y = scale(lo, hi, cy + ph, cy, true);
+    // the points clear of the tick labels on the left, and 24 px over the axis for a value under its point
+    const x = scale(sizes[0], sizes[sizes.length - 1], cx + 28, cx + pw - 24, true), y = scale(lo, hi, cy + ph - 24, cy, true);
     txt(svg, cx - ml, cy - 8, sr.shape, {}, "strong");
-    for (const b of sizes) { el("line", { x1: x(b), x2: x(b), y1: cy, y2: cy + ph }, svg, "stroke: var(--grid)"); txt(svg, x(b), cy + ph + 15, sizeLabel(b, true), { "text-anchor": "middle" }); }
+    const mbs = Object.fromEntries(sr.points.map(p => [p.bytes, p.zipir_mbs]));
+    for (const b of sizes) {
+      el("line", { x1: x(b), x2: x(b), y1: cy, y2: cy + ph }, svg, "stroke: var(--grid)"); txt(svg, x(b), cy + ph + 15, sizeLabel(b, true), { "text-anchor": "middle" });
+      if (mbs[b] != null) txt(svg, x(b), cy + ph + 31, nf(mbs[b]), { "text-anchor": "middle" });  // zipir's MB/s under its size
+    }
     for (const t of ticks(y, 3)) txt(svg, cx - 6, y(t) + 4, tl(t) + "x", { "text-anchor": "end" });
     el("line", { x1: cx, x2: cx + pw, y1: cy + ph, y2: cy + ph }, svg, "stroke: var(--rule)");
     if (withOne) el("line", { x1: cx, x2: cx + pw, y1: y(1), y2: y(1), "stroke-dasharray": "5 4" }, svg, "stroke: var(--signal); stroke-width: 2");
@@ -1020,15 +1028,14 @@ function drawScaling() {
       const g = el("g", {}, svg);
       el("circle", { cx: x(p.bytes), cy: y(p.time), r: 3.5 }, g, "fill: var(--cmp); stroke: var(--surface); stroke-width: 2");
       el("circle", { cx: x(p.bytes), cy: y(p.time), r: 11 }, g, "fill: transparent");
-      txt(svg, x(p.bytes), y(p.time) - 8, `${nf(p.time, 2)}x`, { "text-anchor": "middle" }, "lab halo");
-      const under = y(p.time) + 16 <= cy + ph - 4;  // zipir's MB/s under its point, or above the value when the axis is too close
-      txt(svg, x(p.bytes), under ? y(p.time) + 16 : y(p.time) - 21, nf(p.zipir_mbs), { "text-anchor": "middle" }, "halo");
-      hover(g, () => [`${nf(p.time, 2)}x zipir even's time`, `${sr.shape} at ${sizeLabel(p.bytes)}`, `zipir even ${nf(p.zipir_mbs)} MB/s`]);
+      // the value above its point, or below it where the point is under zipir's 1x line
+      txt(svg, x(p.bytes), p.time >= 1 ? y(p.time) - 9 : y(p.time) + 18, `${nf(p.time, 2)}x`, { "text-anchor": "middle" }, "lab halo");
+      hover(g, () => [`${nf(p.time, 2)}x zipir ${P}'s time`, `${sr.shape} at ${sizeLabel(p.bytes)}`, `zipir ${P} ${nf(p.zipir_mbs)} MB/s`]);
     }
     const last = sr.points[sr.points.length - 1].bytes, missing = sizes.filter(b => b > last);
     if (missing.length) txt(svg, cx + pw, cy - 8, `ends at ${sizeLabel(last, true)}`, { "text-anchor": "end" });  // beside the shape's name, clear of the points
   });
-  legend($("s-legend"), [["", "var(--cmp)", `${s.anchor}'s time / zipir even's`], ...(withOne ? [["dash", null, "zipir (1x)"]] : [])]);
+  legend($("s-legend"), [["", "var(--cmp)", `${s.anchor}'s time / zipir ${P}'s`], ...(withOne ? [["dash", null, "zipir (1x)"]] : [])]);
   if (!withOne) $("s-legend").appendChild(h("span", null, `zipir (1x) sits below every panel: ${s.anchor} is slower at every size.`));
   tableOf(host, ["shape", "size", `${s.anchor} / zipir`, "zipir MB/s"], s.series.flatMap(sr => sr.points.map(p => [sr.shape, sizeLabel(p.bytes), `${nf(p.time, 2)}x`, nf(p.zipir_mbs)])));
 }

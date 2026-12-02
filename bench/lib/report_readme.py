@@ -73,25 +73,30 @@ def findings(r):
     """The report's findings in reading order, the sentences this README lists and report.json stores."""
     S = sentences(r)
     return [s for s in (S["presets_deflate"], S["presets_bgzf"], S["presets_zstd"], S["fast"], S["decode"],
-                        S["memory"], S["scaling"], S["items"], S["incompressible"]) if s]
+                        S["memory"], S["scaling_fast"], S["scaling_even"], S["scaling_dense"], S["items"], S["incompressible"]) if s]
 
 
-def eq_words(blocks):
-    """Even's or dense's size at zipir's speed over one or more codecs: "8.6% to 11.1% more (ahead)"."""
-    st = {b["equal_speed"]["standing"] for b in blocks}
-    return f"{span([b['equal_speed']['median'] for b in blocks], more)} ({' and '.join(sorted(st))})"
+def eq_words(pairs):
+    """Even's or dense's size at zipir's speed over one or more (codec, preset) pairs: "8.6% to 11.1% more (ahead)", or
+    where the codecs' standings differ, each standing with its codecs: "(ahead in zlib, level in gzip and raw DEFLATE)"."""
+    by = {}
+    for c, b in pairs:
+        by.setdefault(b["equal_speed"]["standing"], []).append(c)
+    words = next(iter(by)) if len(by) == 1 else ", ".join(f"{st} in {names(cs)}" for st, cs in by.items())
+    return f"{span([b['equal_speed']['median'] for _, b in pairs], more)} ({words})"
 
 
 def preset_sentence(cs, lead):
     """Even and dense of a group of codecs that share a comparator, in one sentence: the comparator's time at its own
     levels, then the size it would write at zipir's speed, with its standing."""
-    ev = [c["presets"]["even"] for c in cs if c["presets"]["even"].get("equal_speed")]
-    de = [c["presets"]["dense"] for c in cs if c["presets"]["dense"].get("equal_speed")]
+    ev = [(c, c["presets"]["even"]) for c in cs if c["presets"]["even"].get("equal_speed")]
+    de = [(c, c["presets"]["dense"]) for c in cs if c["presets"]["dense"].get("equal_speed")]
     if not ev or not de:
         return ""
-    times = span([b["time"]["median"] for b in ev + de], x)
-    return (f"{lead}{ev[0]['comparator']['label']} and {de[0]['comparator']['label']} take {times} zipir's time against even and dense; "
-            f"at zipir's speed {short_label(ev[0]['comparator']['label'])} would write {eq_words(ev)} at even and {eq_words(de)} at dense.")
+    times = span([b["time"]["median"] for _, b in ev + de], x)
+    e0, d0 = ev[0][1], de[0][1]
+    return (f"{lead}{e0['comparator']['label']} and {d0['comparator']['label']} take {times} zipir's time against even and dense; "
+            f"at zipir's speed {short_label(e0['comparator']['label'])} would write {eq_words(ev)} at even and {eq_words(de)} at dense.")
 
 
 def sentences(r):
@@ -129,13 +134,13 @@ def sentences(r):
         zd = by["zstd"]["presets"]["dense"]
         S["memory"] += f"; in zstd, zipir dense peaks at {mib(zd['zipir']['rss']['median'])} and {zd['comparator']['label']} at {mib(zd['comparator_point']['rss']['median'])}"
     S["memory"] += "."
-    sc = []
-    for c in codecs:
-        pts = [p["anchor_time"] for s in (c["scaling"] or []) if s["op"] == "compress" for p in s["points"]]
-        if pts:
-            tool = next(s["anchor_label"] for s in c["scaling"] if s["op"] == "compress")
-            sc.append(f"{span(pts, x)} in {c['name']} ({tool})")
-    S["scaling"] = ("At every input size from 1 MiB up, the even comparator takes " + names([{"name": v} for v in sc]).replace(" in ", " zipir even's time in ", 1) + ".") if sc else ""
+    for p in PRESETS:  # one sentence per preset, each codec's ladder against that preset's own comparator
+        sc = []
+        for c in codecs:
+            lane = scaling_lanes(c).get(p)
+            if lane:
+                sc.append(f"{lane[0]['anchor_label']} {span([q['anchor_time'] for s in lane for q in s['points']], x)} in {c['name']}")
+        S[f"scaling_{p}"] = (f"At every input size from 1 MiB up, against {p}: " + names([{"name": v} for v in sc]).replace(" in ", f" zipir {p}'s time in ", 1) + ".") if sc else ""
     it = []
     for c in codecs:
         s = c.get("items_summary")
@@ -163,6 +168,34 @@ def picture(name, n, title, alt, legend):
             f'  <source media="(prefers-color-scheme: dark)" srcset="figures/{name}-dark.png">\n'
             f'  <source media="(prefers-color-scheme: light)" srcset="figures/{name}-light.png">\n'
             f'  <img src="figures/{name}-light.png" alt="{alt}" width="100%">\n</picture>\n\n{legend}\n')
+
+
+def scaling_lanes(c):
+    """The codec's compress ladders by preset: {preset: [series]}, presets in order. A series without a lane is even's,
+    the one lane a ladder had when only zipir even was timed beside a comparator."""
+    lanes = {}
+    for s in c.get("scaling") or []:
+        if s["op"] == "compress" and len(s["points"]) > 1:
+            lanes.setdefault(s.get("lane") or "even", []).append(s)
+    return {p: lanes[p] for p in PRESETS if p in lanes}
+
+
+def near_pair(codecs):
+    """An example from this run of two positions whose claims are within 0.2% of each other but read differently, as a
+    clause, or "" where there is none."""
+    pos = [(c["name"], p, b["equal_speed"] if p != "fast" else b["time"], b.get("noise") or {}) for c in codecs for p, b in c["presets"].items()
+           if (b.get("equal_speed") if p != "fast" else b.get("time"))]
+    best = None
+    for i, a in enumerate(pos):
+        for b in pos[i + 1:]:
+            d = abs(a[2]["median"] - b[2]["median"])
+            if a[2]["standing"] != b[2]["standing"] and d < 0.002 and (best is None or d < best[0]):
+                best = (d, a, b)
+    if not best:
+        return ""
+    _, a, b = best
+    one = lambda v: f"{v[0]} {v[1]} at {x(v[2]['median'], 3)} reads {v[2]['standing']} (noise ±{100 * v[3].get('median', 0):.1f}%)"
+    return f": here {one(a)} and {one(b)}"
 
 
 def numword(k):
@@ -209,7 +242,7 @@ def readme(r, here):
                      rows, right=("zipir MB/s", "Median", "p10", "p90", "Time", "Memory")))
     out.append("fast and decode: the comparator's time over zipir's; even and dense: its size at zipir's speed.\n")
     out.append("- Every multiple is the comparator's figure over zipir's: above 1x, zipir is ahead. Median, p10 and p90 are the claim's over the compressible shapes; Time is the comparator's time at its own level.")
-    out.append("- Standing is the claim's: level when its median is within the pair's within-batch noise of 1x.")
+    out.append("- Standing is the claim's: level when its median lies within that pair's own measured noise (the median spread of the two tools' rounds inside one batch), so two near-equal figures can read differently when their pairs' noise differs" + near_pair(codecs) + ". The dashboard and `report.json` give the noise for every position.")
     out.append("- Memory is the whole process's peak, its program and libraries included: about 0.6 MiB for statically linked zipir on an empty input, 1.6 to 2.7 MiB for the dynamically linked peers.\n")
 
     out.append("## How the numbers are taken\n")
@@ -281,17 +314,19 @@ def readme(r, here):
 
     # Scaling
     out.append("## Scaling with input size\n")
-    out.append(f"Prefixes of {numword(len(ladder))} inputs from 1 MiB up, each size one batch holding zipir even and the codec's even comparator, so the claim is the comparator's time over zipir's at each size; the fast and dense presets were timed without a comparator here.\n")
+    timed = [p for p in PRESETS if any(p in scaling_lanes(c) for c in codecs)]
+    out.append(f"Prefixes of {numword(len(ladder))} inputs from 1 MiB up. At each size, each preset ({names([{'name': p} for p in timed])}) is timed in its own batch "
+               "beside its comparator, so the claim is that comparator's time over zipir's at each size"
+               + (f"; {names([{'name': p} for p in PRESETS if p not in timed])} {'was' if len(timed) == 2 else 'were'} timed without a comparator here" if len(timed) < 3 else "") + ".\n")
     for c in codecs:
-        sc = [s for s in (c["scaling"] or []) if s["op"] == "compress"]
-        if not sc:
+        lanes = scaling_lanes(c)
+        if not lanes:
             continue
-        pts = [p["anchor_time"] for s in sc for p in s["points"]]
-        anchor = sc[0]["anchor_label"]
-        out.append(picture(f"scaling-{c['id']}", n, f"{c['name']}: {anchor} against zipir even as the input grows",
-                           f"One panel per shape: {anchor}'s time over zipir even's at each input size, {span(pts, x)} over every shape and size.",
-                           f"{anchor} takes {span(pts, x)} zipir even's time over every shape and size; a flat line keeps its standing whatever the input's size. "
-                           "Under each size, zipir even's own speed there."))
+        each = "; ".join(f"{p} against {v[0]['anchor_label']}, {span([q['anchor_time'] for s in v for q in s['points']], x)}" for p, v in lanes.items())
+        out.append(picture(f"scaling-{c['id']}", n, f"{c['name']}: each preset against its comparator as the input grows",
+                           f"A grid of a row per shape and a column per preset, each the comparator's time over zipir's at each input size: {each}.",
+                           f"Each column is one preset against the comparator named over it, the comparator's time over zipir's at each size: {each}. "
+                           "A flat line keeps its standing whatever the input's size; under each size, zipir's own MB/s in that preset."))
         n += 1
 
     # Items
