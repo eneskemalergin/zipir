@@ -494,12 +494,17 @@ const FastFinder = match.Fast(14, 6);
 const DoubleFinder = match.Double(17, 16, 6);
 const LazyFinder = match.Lazy(15, 6);
 const LongKeyFinder = match.Lazy(15, 7);
+const ShortKeyFinder = match.Lazy(15, 5);
+const SHORT_CHECK_PERIOD = 64;
+const SHORT_MIN_MATCHES = 64;
+const SHORT_FIRST_CHECKS = 8;
 const SMALL_ROOM = @sizeOf(DoubleFinder);
 const KEPT_AT = std.mem.alignForward(usize, SMALL_ROOM, @alignOf(Kept));
 const TABLES_SIZE = @max(@sizeOf(FastFinder), @sizeOf(DoubleFinder), @sizeOf(LazyFinder), KEPT_AT + @sizeOf(Kept));
 
 comptime {
     std.debug.assert(@sizeOf(LongKeyFinder) == @sizeOf(LazyFinder) and @offsetOf(LongKeyFinder, "long_key") == @offsetOf(LazyFinder, "long_key"));
+    std.debug.assert(@sizeOf(ShortKeyFinder) == @sizeOf(LazyFinder) and @offsetOf(ShortKeyFinder, "long_key") == @offsetOf(LazyFinder, "long_key"));
 }
 const TABLES_ALIGN = @max(@alignOf(FastFinder), @alignOf(DoubleFinder), @alignOf(LazyFinder), @alignOf(Kept));
 
@@ -526,6 +531,8 @@ pub const Compressor = struct {
     block_start: u32,
     carried: u32,
     carrying: bool,
+    short_key: bool,
+    blocks: u32,
     tables: [TABLES_SIZE]u8 align(TABLES_ALIGN),
     split: zenc.Split,
     seqs: [SEQ_MAX]zenc.Sequence,
@@ -560,6 +567,8 @@ pub const Compressor = struct {
         self.block_start = 0;
         self.carried = 0;
         self.carrying = false;
+        self.short_key = false;
+        self.blocks = 0;
         self.writer = .{ .vtable = &vtable, .buffer = self.ring[0..BLOCK_MAX], .end = 0 };
     }
 
@@ -657,6 +666,23 @@ pub const Compressor = struct {
                 return t.compress(false, false, h, 0, n, store);
             },
         }
+    }
+
+    fn keyedParse(self: *Compressor, two: bool, h: *const match.History, start: u32, n: u32, store: *match.Store) u32 {
+        return if (self.short_key) self.rowParse(ShortKeyFinder, false, two, h, start, n, store) else self.denseParse(two, h, start, n, store);
+    }
+
+    fn turnKey(self: *Compressor, seqs: []const zenc.Sequence) bool {
+        if (self.blocks >= SHORT_FIRST_CHECKS and self.blocks % SHORT_CHECK_PERIOD != 0) return false;
+        if (self.whole(LazyFinder).long_key) return false;
+        const matches: u64 = seqs.len;
+        var short: u64 = 0;
+        for (seqs) |q| short += @intFromBool(q.ml_base <= 3);
+        const turn = if (self.short_key) short * 10 < matches * 7 else matches >= SHORT_MIN_MATCHES and short * 10 >= matches * 9;
+        if (!turn) return false;
+        self.short_key = !self.short_key;
+        self.whole(LazyFinder).clear();
+        return true;
     }
 
     fn denseParse(self: *Compressor, two: bool, h: *const match.History, start: u32, n: u32, store: *match.Store) u32 {
@@ -769,12 +795,17 @@ pub const Compressor = struct {
             } else {
                 var store: match.Store = .{ .seqs = &self.seqs, .lits = &self.lits, .rep = self.rep };
                 const two = self.ext_lo < self.prefix_lo;
-                const anchor = if (small) self.compressSmall(&h, n, &store) else switch (self.preset) {
+                var anchor = if (small) self.compressSmall(&h, n, &store) else switch (self.preset) {
                     .fast => if (two) self.whole(FastFinder).compress(true, &h, start, start + n, &store) else self.whole(FastFinder).compress(false, &h, start, start + n, &store),
                     .even => if (two) self.whole(DoubleFinder).compress(true, &h, start, start + n, &store) else self.whole(DoubleFinder).compress(false, &h, start, start + n, &store),
-                    .dense => self.denseParse(two, &h, start, n, &store),
+                    .dense => self.keyedParse(two, &h, start, n, &store),
                 };
-                if (self.preset == .dense and !small) self.whole(LazyFinder).blockDone(self.seqs[0..store.n]);
+                if (!small and self.preset == .dense and self.turnKey(self.seqs[0..store.n])) {
+                    store = .{ .seqs = &self.seqs, .lits = &self.lits, .rep = self.rep };
+                    anchor = self.keyedParse(two, &h, start, n, &store);
+                }
+                if (self.preset == .dense and !small and !self.short_key) self.whole(LazyFinder).blockDone(self.seqs[0..store.n]);
+                if (!small) self.blocks +%= 1;
                 const tail = h.prefix(anchor)[0 .. start + n - anchor];
                 @memcpy(self.lits[store.lit_len..][0..tail.len], tail);
                 store.lit_len += tail.len;

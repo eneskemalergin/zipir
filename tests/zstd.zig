@@ -490,6 +490,23 @@ fn fillReads(section: []u8, genome: []const u8, r: std.Random) void {
     }
 }
 
+test "[property] - [zstd round trip]: on numbered lines dense takes the 5-byte key and writes under half of even, both frames round-trip" {
+    const allocator = std.testing.allocator;
+    var text: std.Io.Writer.Allocating = .init(allocator);
+    defer text.deinit();
+    for (1..60_001) |k| try text.writer.print("{d}\n", .{k});
+    const plain = text.written();
+    const encoder = try allocator.create(zstd.Compressor);
+    defer allocator.destroy(encoder);
+    const even = try encodeOne(allocator, encoder, .even, plain);
+    defer allocator.free(even);
+    const dense = try encodeOne(allocator, encoder, .dense, plain);
+    defer allocator.free(dense);
+    try expectSlice(even, plain);
+    try expectSlice(dense, plain);
+    try std.testing.expect(2 * dense.len < even.len);
+}
+
 test "[property] - [zstd round trip]: short reads, records after them, and reads again round-trip at dense with the same frame from a reused compressor" {
     const allocator = std.testing.allocator;
     const reads = support.pick(usize, 4 << 20, 6 << 20, 14 << 20);
