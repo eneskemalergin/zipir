@@ -1,30 +1,30 @@
 field	value
-checks_zipir_ok	1008
-checks_zipir_total	1008
-provenance	run: 20261202-054213-publish-2c706ef
-provenance	commit: 2c706ef (clean src, build.zig, tools)
-provenance	engine: sha256 987af75e845f19c2165968ffb9f50fb92210f39f38db4e039402364bd83ea2f8 over 11 files of bench/lib, bench/corpus; a copy is in engine/
+checks_zipir_ok	972
+checks_zipir_total	972
+provenance	run: 20261202-095321-publish-next-5ae58dc
+provenance	commit: 5ae58dc (clean src, build.zig, tools)
+provenance	engine: sha256 59bd9965502c1b15adaaf942d017d40ab8fb2044dbfaabf79c12975495a938c9 over 12 files of bench/lib, bench/corpus; a copy is in engine/
 provenance	host: AMD Ryzen 9 3950X 16-Core Processor; Linux 7.3.6-200.fc44.x86_64
-provenance	zebrac: zebrac 0.6.2; pinned CPU 6; 1 warm-up round; rounds scaled to 3.0 s a batch, 3 to 10
+provenance	zebrac: zebrac 0.6.2; pinned CPU 6; 1 warm-up round; rounds scaled to 3.0 s a batch, 5 to 10
 provenance	peers: tier prime, command lines from tools/common.sh zebrac_cmd
-provenance	zipir: zipir@2c706ef3c648 zipir (the zipir CLI, working tree 2c706ef3c648)
-provenance	zipir adapters: zipir@2c706ef3c648#adapters-2ee9975e (the records adapters, for small items)
-provenance	tool bgzip-libdeflate: bgzip-libdeflate 966488:1796214228662260129
-provenance	tool bgzip-zlib-ng: bgzip-zlib-ng 937760:1796214262531490114
-provenance	tool igzip: igzip 335552:1796214269970609226
-provenance	tool klauspost-zstd: klauspost-zstd 2516472:1796214270449414550
-provenance	tool libzstd: libzstd 1198864:1796214270952564945
-provenance	tool std-gzip: std-gzip 209776:1796214277107603670
-provenance	tool std-zlib: std-zlib 197392:1796214280844983256
-provenance	tool std-zstd: std-zstd 277712:1796214287423540819
-provenance	tool structured-zstd: structured-zstd 3619672:1796214287648983166
-provenance	tool zefiro: zefiro 556792:1796214287842589904
-provenance	tool zflate-bgzf: zflate-bgzf 573920:1796214295315097245
-provenance	tool zlib-ng: zlib-ng 101232:1796214310473142807
-provenance	tool zlib-ng-deflate: zlib-ng-deflate 88856:1796214326052993759
-provenance	tool zlib-ng-zlib: zlib-ng-zlib 88856:1796214340615650602
-provenance	tool zrip: zrip 781944:1796214340856484713
-provenance	tools: the checkout at 2c706ef3c648
+provenance	zipir: zipir@5ae58dc25343 zipir (the zipir CLI, working tree 5ae58dc25343)
+provenance	zipir adapters: zipir@5ae58dc25343#adapters-2ee9975e (the records adapters, for small items)
+provenance	tool bgzip-libdeflate: bgzip-libdeflate 966488:1796229615133511766
+provenance	tool bgzip-zlib-ng: bgzip-zlib-ng 937760:1796229647614701254
+provenance	tool igzip: igzip 335552:1796229653790071233
+provenance	tool klauspost-zstd: klauspost-zstd 2516472:1796229654214451588
+provenance	tool libzstd: libzstd 1198864:1796229654707197089
+provenance	tool std-gzip: std-gzip 209776:1796229654929692162
+provenance	tool std-zlib: std-zlib 197392:1796229655151096750
+provenance	tool std-zstd: std-zstd 277712:1796229655374992080
+provenance	tool structured-zstd: structured-zstd 3619672:1796229655695764046
+provenance	tool zefiro: zefiro 556792:1796229655858231504
+provenance	tool zflate-bgzf: zflate-bgzf 573920:1796229661551557775
+provenance	tool zlib-ng: zlib-ng 101232:1796229672439181705
+provenance	tool zlib-ng-deflate: zlib-ng-deflate 88856:1796229682943904794
+provenance	tool zlib-ng-zlib: zlib-ng-zlib 88856:1796229695853768439
+provenance	tool zrip: zrip 781944:1796229696025121041
+provenance	tools: the checkout at 5ae58dc25343
 provenance	input bd62698787c3d50731d6ad73608a1df3f81afc9d83364c1a5a47e287bd629269 2840981 enc16M.bgzip-libdeflate-1.gz
 provenance	input 5988124bd234c99c50735ed723b690e6b44a5967a3c8bd5efbd23d910d956a8f 2574776 enc16M.bgzip-libdeflate-5.gz
 provenance	input 46a7eebfbbe84a84b9bb8265899d5de98ed0b421d05a1095c4c6b86553afd129 2416184 enc16M.bgzip-libdeflate-8.gz
@@ -47,7 +47,6 @@ provenance	input 42064bcc77d75e47a97f850825b960dd7d860eb3e87856a22395f283fd2b165
 provenance	input 91997f809e015ef901dbe0759a443c6561d441b9379f3daefd8ab662c55486bb 2923677 enc16M.bgzip-libdeflate-5.gz
 provenance	input e97b2717dbcbbeb5d44722b9e16cfaf4004fa4ad806a7a406f015841b68d363c 2787601 enc16M.bgzip-libdeflate-8.gz
 provenance	input 766b015b548274c8e8f0453d5a5a64658d9843f493980ffba7d0d2e43677b94e 184358 enc1M.bgzip-libdeflate-5.gz
-provenance	input 32f03e60b73f0057860916417d2fa39acf4ee125840f980e3f42474c56ca57e2 46781639 enc256M.bgzip-libdeflate-5.gz
 provenance	input 2d5f21e85f15b33c0bc7fe5eacd4786fa6503fb0c63668139ea34efc07172b05 732611 enc4M.bgzip-libdeflate-5.gz
 provenance	input 8bdc0dce6274f4bc99c80faa7f82a5ee827e4a5aa5bf11720acc2ae004ca0744 11695747 enc64M.bgzip-libdeflate-5.gz
 provenance	input c50737d3b15b4a8af637c1249a15289f9063b8e19d990bddc05c32dbb3032376 15326866 enc16M.bgzip-libdeflate-1.gz
@@ -63,7 +62,6 @@ provenance	input 4273ce51e42e83679b45d91b421b66317547a15c1050185e245d725b8a4bfdf
 provenance	input f501cd875c6ad00a25c8a55411551518aa67947e1d8d38a65c56da3553d63930 5498588 enc16M.bgzip-libdeflate-5.gz
 provenance	input 75a5ea6ae973cbfde15c417a3e593d323e23654231a9251385374aca02ad069e 5455031 enc16M.bgzip-libdeflate-8.gz
 provenance	input 603ceebacd49149920f990c64d875795acfc90ac628372643e4a010f6aac875a 383024 enc1M.bgzip-libdeflate-5.gz
-provenance	input 4461a8d180c8dddfc1f1c85a0d36b710562ceabc33d2f19138fd0c923ddadffd 91043103 enc256M.bgzip-libdeflate-5.gz
 provenance	input ae801f3a2e710bba5c131b9cd4c18b5ace5801b276fcefd5bc7ea10c8fcf39fb 1533053 enc4M.bgzip-libdeflate-5.gz
 provenance	input 3ab83e6a2342f3af57c4f230762211f3366d1b263d0124a367c649e19e075bfb 22818076 enc64M.bgzip-libdeflate-5.gz
 provenance	input fcf80ab1a0b7a1efd7612107d83f1ddb1d3c602ede6bd426b922bb6ad6370ea5 7272195 enc16M.bgzip-libdeflate-1.gz
@@ -74,7 +72,6 @@ provenance	input f85cd083fa160341b1e37d6dde9cb246e0cd9cfd02b152eb3eaf0f1109d33bf
 provenance	input fb976c7a339b496d4ac0315d361a1b04080c03c8af80d767e270b9ec294ecc2b 3804386 enc16M.bgzip-libdeflate-5.gz
 provenance	input f0060c13fa87d17e792dbce7d030c147ca4b8a37244b875059f26d975336ed1e 3657959 enc16M.bgzip-libdeflate-8.gz
 provenance	input 166246921d9e04ea4da49f03ab9b71d6e01a09c37c4cc8c423a5f92fa1da5999 230519 enc1M.bgzip-libdeflate-5.gz
-provenance	input ecd20f8e6d0ea51daf3091043eed4d217c10168f556b27942851da211e977cde 55143718 enc256M.bgzip-libdeflate-5.gz
 provenance	input 412ed3d12562946eafbf504d2654acc79344d8ed9401eecc2dd9de77f540d93f 833468 enc4M.bgzip-libdeflate-5.gz
 provenance	input b3587b76b0d7938f89e722ea5e46d223c34b0148bdb5bcd3e58a2eb5749acee4 15180526 enc64M.bgzip-libdeflate-5.gz
 provenance	input e7718f5f26e248553b4a668d1ca08a99fababf6ff4d1e3a17b4140f4d90e8944 4347338 encall.bgzip-libdeflate-1.gz
@@ -218,7 +215,6 @@ provenance	input 6fb3118ad09e5afb514d107f66eb509798d521ac4c93d22d5763233de7987fe
 provenance	input 8b8c35a4fb6336c1ce5198693ada8b46219f621c8f059d1dcb3c082ee5a82192 2851612 enc16M.zlib-ng-5.gz
 provenance	input 0ad1e97733d0f3219c6a9584da12e89329029f5b55707c094e073efffb0e424a 2769637 enc16M.zlib-ng-7.gz
 provenance	input 8a0d37621468082e1b2d05974bcf8665e94d41123994fead8a41712c356339c7 180468 enc1M.zlib-ng-5.gz
-provenance	input b5af97f6100c5fb960fb8a7bd4305d94d02942aab078fa29a0d493010d9ce078 45618183 enc256M.zlib-ng-5.gz
 provenance	input 643b281685ab131cf2aa35049fbaa1c281ce769017d61e0748305cfb81c3e211 715407 enc4M.zlib-ng-5.gz
 provenance	input 58c924ff91a1cdb407cfb3b3ce2b5563e01689d32beab4df69622d2562048dd2 11406173 enc64M.zlib-ng-5.gz
 provenance	input 0a0d40675b6eb6314b7f9352f4adaa690152980757616c06df787326664136da 15408022 enc16M.igzip-1.gz
@@ -242,7 +238,6 @@ provenance	input db8a94bef63b4711d7d1d56d55e397ffc4e1384df7e3b130e7437ace2c3f1cd
 provenance	input 7d8671a72d3618778dd507a2a6e0e6ba14005ce2cd6e4b19683d1b240de15d65 5272331 enc16M.zlib-ng-5.gz
 provenance	input 96a3ab5a9cfc03cf52a7cd3495290122c9505ca504bddd2fe48d4f408862e84a 5205899 enc16M.zlib-ng-7.gz
 provenance	input 89a2ff2e46e0b5d5886f0abf64d30736166fcb04ef554b96b582db876c334c5d 370848 enc1M.zlib-ng-5.gz
-provenance	input 0642f3f2874ca69223e5fa47b2005dabcff9d958439c73c6f8e4001a80e02b0a 87376049 enc256M.zlib-ng-5.gz
 provenance	input bfa196e954a28eab43bc2e673b9cab94a63b7df93c3bed934c8b60c74584b09b 1478178 enc4M.zlib-ng-5.gz
 provenance	input da033b22259bdf13af7b4bfd0787fefc3a8ff8b1a08c793f6c6808916e5c99cd 21910633 enc64M.zlib-ng-5.gz
 provenance	input 2c47cb8547d62a2611a28ae7f4505474d603bfc709b78e45cd1582cdbe5a3132 7328385 enc16M.igzip-1.gz
@@ -260,7 +255,6 @@ provenance	input 311642fa7b6e5c586f4884df511eadf8c1368659fbc1441184be3825d2446f4
 provenance	input dfb0eb24496e5629f733f0a4a2f75bb66e80c3d61e60405e2f300d04d7d423e3 3617393 enc16M.zlib-ng-5.gz
 provenance	input 71632f0bd74adfe2b46625c8a954b95749b7ae725e3a1ca16c7b5c07affa4132 3572609 enc16M.zlib-ng-7.gz
 provenance	input 7d592e1d18e36431dc758822c42cde288659e61804c27371556c4f2411124e83 221631 enc1M.zlib-ng-5.gz
-provenance	input 2cfe43ed086843f20b3176ba909dffb2d16326493755b6b5b25f91bd62a42334 52193329 enc256M.zlib-ng-5.gz
 provenance	input 7d1bcdb9671290f518544f269c5f839c607bfe834036234d14360b69811a0ee8 789746 enc4M.zlib-ng-5.gz
 provenance	input 1afb2a00d881286b83f9a24780f64e141e5e7a450e01dd248d6706831e1e70b4 14379254 enc64M.zlib-ng-5.gz
 provenance	input 8b057a8ba717f2de4fb74b267aa9f5b6eb9a663a0aa7acd6af0144c1b448ceef 4506389 encall.igzip-1.gz
@@ -404,7 +398,6 @@ provenance	input 899bf92116b16acdafb0c77521520986f3b71281b2299f1a08475c0d022847e
 provenance	input 607d949e82913c2566478a275db33cf7c8b2e72ecb83bce84045d40bc2b576da 2993583 enc16M.zstd-cli-3.zst
 provenance	input cc4f7e4571454164ba5a826f1a9c0a307fe7a7e78d60e0bcf4094bfe03aeaa71 2826286 enc16M.zstd-cli-6.zst
 provenance	input 417b6d1b3cf8324a521f881d7494803c08e6b647caa1392b79ee533d120ebabd 176927 enc1M.zstd-cli-6.zst
-provenance	input 06bc637c529020e9dfdc218682a22dc692a1786c2195c6e7d6dff5bb8cb9ef69 45232962 enc256M.zstd-cli-6.zst
 provenance	input c4cd8d78ade97ec70e900a2b2951d0decc425636a8e6641c78446ba55bd27027 708113 enc4M.zstd-cli-6.zst
 provenance	input 3f8d3f4c8bca422dcb9290dac3225fd7fac4123a1da01794ab246c526dc257b3 11309750 enc64M.zstd-cli-6.zst
 provenance	input 11f5033366c4d9f5a88cd8b7b6b8a95e521d126eea63121d568e15fe0699d544 15444016 enc16M.zstd-cli-1.zst
@@ -424,7 +417,6 @@ provenance	input 5fd1e0f6abdf3b3c02f7ed6642ff7f06867d4b3341a02ddc0ae63c894e3d4ab
 provenance	input 3f3ed2ad53deeae6292ef712caf9e40286a46387019068d8f66740c3cd92dd53 5012677 enc16M.zstd-cli-3.zst
 provenance	input 24322493b7675a2ec1a89a0ae459703bfac1910144cdb998954e537e67f1ebc1 4881466 enc16M.zstd-cli-6.zst
 provenance	input 155367d767b800c1753722e6ac875566d0ff2adc43d937bcf37038f5ea7ee83d 348538 enc1M.zstd-cli-6.zst
-provenance	input 354581d8e7476fec2fdf1871335786aa515e92d3a328cee262bc561683551464 82056701 enc256M.zstd-cli-6.zst
 provenance	input 9f75d23966903e08fccde7ba431802b8c9388181097a009a26612a263006b919 1364465 enc4M.zstd-cli-6.zst
 provenance	input 3c683774558bd593090797d287d088778c19d66c18bf5f6879a227d7d8d18832 20367888 enc64M.zstd-cli-6.zst
 provenance	input 7764ae880ccbb8d0cf61297a43958dffb10a52b9cf29f3b26f26875ac6124d9f 6914295 enc16M.zstd-cli-1.zst
@@ -490,7 +482,6 @@ provenance	input f8cc0381a1cd7b326813eebb0a0a87064343d52de57e79eb3f643532a3f88d8
 provenance	input f8468c6c7b092f7404ca0d45e09f4acb38086b60d1a659c45d52b72a2b7f302e 3549454 enc16M.zstd-cli-3.zst
 provenance	input a2cb843e01784dbdeeb1f4f89ec18178dbd0a1209a148eeae76c3693f4f9bab0 3223730 enc16M.zstd-cli-6.zst
 provenance	input f8d5133a9f73f5f492a17eae95bf62031e7064f412cddb61d5444ffd3efc5132 205813 enc1M.zstd-cli-6.zst
-provenance	input 412f163f39539d6bb61e54afbca31b3ef88feb4dc84a40b615d33b4e97624aaf 43086202 enc256M.zstd-cli-6.zst
 provenance	input 7235bcd09851e225c5f79168d7a08349d00aba2a4376762cb39247b8e44cd825 691643 enc4M.zstd-cli-6.zst
 provenance	input e1451d3448a1ae1d8d754f7ceefa83684b2510de4b3486694a08aead003ce454 12374437 enc64M.zstd-cli-6.zst
 provenance	input 870439a968e672dff9905b3256ecd2213a16bec81afe46cac561bd3d8e6caed5 4262734 encall.zstd-cli-1.zst
@@ -512,16 +503,13 @@ provenance	input 60f027179302ca3ad87c58ac90b6be72ec23588aaa7a3b7fe8ecc0f11def3fa
 provenance	input 1e4a72ec8bb6f5db26fc129302d7ab99e8b1dc71334036bbc0a848c4c04f0537 16777216 plain/elf
 provenance	input ce9b44bc91fc47596aa13e63c4a606454a063d69fdf765884a751dafcd37bc99 16777216 plain/fastq-public
 provenance	input 2070a6d276a2dd5ec241c41777094f67d2f90432ff8323a047c1f3cb6096e81a 16777216 plain/fastq-synthetic
-provenance	input 58898335cad874d1feccabd1883ecd5902eca019511c7ea65d582f8a80a7b425 268435456 plain/fastq-synthetic.ladder
 provenance	input 044ff9fb99682f134981468ccfc9d4e2fab58f4e228fc5f5b87f506859423657 16777216 plain/float32-mzml
 provenance	input 7e7b2129d07eef50ccbe960f4595f07e8d17191b88896c5fb918a283b8e68d94 13992384 plain/float64-pride
 provenance	input 7de9fce1405dc44ae5e6813ed21cd5751e761bd4265655a005d39b9685d1c9ad 8474240 plain/image-xray
 provenance	input 7fa82ff25e0aedc944696a1802e96f2462dd8ce17a82348cc97d6edcdcc302dc 16777216 plain/mzml
-provenance	input 83fe9f7ab4898cd214b63c59bb9f2c18b2231751a9dd8dcf16dfc4e1535148bc 268435456 plain/mzml.ladder
 provenance	input d07e70eac7f4f467ec4c6735a98dcecaf7e1666c11e43e85bda6cd032b146064 16777216 plain/pride-xml
 provenance	input 1ee42cd93662bd43d53a1afe0b52e0717cc09516cfe0311b341965057daa4a70 16777216 plain/random
 provenance	input 5452a57995dceb7f0ced8125cf236397fef9e97864eabe34eb6c03e75c05ec81 16777216 plain/source-tree
-provenance	input a21a0f7397875c1aa79f62d9997f005eb2139c6070a55e5dc676543fd3f96a1c 268435456 plain/source-tree.ladder
 provenance	input b24c37886142e11d0ee687db6ab06f936207aa7f2ea1fd1d9a36763c7a507e6a 10192446 plain/text-english
 provenance	input a95522146550a6e7277923176713af1ce0a09d92fe88d33b8c6158474ad11160 11454638 plain/vcf
 provenance	input 0e82e54e695c1938e4193448022543845b33020c8be6bf3bf3ead2224903e08c 5345280 plain/xml
@@ -553,4 +541,3 @@ provenance	input 80205cdbb8c7f36a906c1731a2fa0494035c165533dbca7d1cf1ef2171a60e5
 provenance	input f6168dc59bf338867ace7ae0fcc6027dcf4ec1e9688f59d57321bce88df98494 1048576 views1M
 provenance	input 3e31dd9273fcc60f0661d3c85783f18cffa4f61103ac1d45edadf31e67682e2d 4194304 views4M
 provenance	input f6542c0fef7a2d335a1f204d282adf5b1886cfd4d0fed0df35279b5cb2d9c228 67108864 views64M
-provenance	commit mapping: measured at 2c706ef (kept as refssquash-bench-one-command); its build sources (src, build.zig, build.zig.zon, tools) equal dev's f69942b; the engine as run (sha256 987af75e...) differs from f69942b's (32a36907...) only in benchmeasure.py's preparation estimate, which no check or timing reads.
