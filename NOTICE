@@ -96,10 +96,23 @@ warranties, as the license states.
 
 JetBrains Mono (https://github.com/JetBrains/JetBrainsMono), assets/fonts/
 
-assets/fonts/JetBrainsMono-Regular.ttf and JetBrainsMono-Medium.ttf are built
-from JetBrains Mono 2.304, Copyright 2020 The JetBrains Mono Project Authors,
-licensed under the SIL Open Font License, Version 1.1, whose text is in
-assets/fonts/OFL.txt. Changes: the variable font is fixed at weights 400 and
-500 and cut to the characters zipir's figures use (assets/brand.py, --fonts).
-These files are licensed under the SIL Open Font License, not under the MIT
-License; they are not part of the Zig package.
+assets/fonts/JetBrainsMono-Regular.ttf, JetBrainsMono-Medium.ttf and
+JetBrainsMono-latin.woff2 are built from JetBrains Mono 2.304, Copyright 2020
+The JetBrains Mono Project Authors, licensed under the SIL Open Font License,
+Version 1.1, whose text is in assets/fonts/OFL.txt. Changes: for figures, the
+variable font is fixed at weights 400 and 500; for the benchmark dashboard, it
+stays variable and is saved as WOFF2; both are cut to the characters zipir's
+figures and pages use (assets/brand.py, --fonts and --web-fonts). These files
+are licensed under the SIL Open Font License, not under the MIT License; they
+are not part of the Zig package.
+
+---
+
+Inter (https://github.com/rsms/inter), assets/fonts/
+
+assets/fonts/Inter-latin.woff2 is built from Inter 4.1, Copyright (c) 2016 The
+Inter Project Authors, licensed under the SIL Open Font License, Version 1.1,
+whose text is in assets/fonts/OFL-Inter.txt. Changes: the variable font is cut
+to the characters the benchmark dashboard uses and saved as WOFF2
+(assets/brand.py, --web-fonts). This file is licensed under the SIL Open Font
+License, not under the MIT License; it is not part of the Zig package.

@@ -21,7 +21,8 @@ Every shape is computed from the constants below, so rebuilding gives the
 same files.
 
 Usage:
-  python brand.py --mono JETBRAINS_MONO --inter INTER [--address ADDR] [--sheet] [--fonts ARCHIVE] OUTDIR
+  python brand.py --mono JETBRAINS_MONO --inter INTER [--address ADDR] [--sheet]
+                  [--fonts ARCHIVE [--web-fonts INTER_ARCHIVE]] OUTDIR
 
 JETBRAINS_MONO and INTER are the variable fonts (TTF or WOFF2). Needs
 fontTools, brotli for WOFF2 input, and uharfbuzz. To make the PNG that a
@@ -599,48 +600,94 @@ def sheet(mono: Face, mono_r: Face, inter: Face, inter_label: Face) -> str:
 # release v2.304, SIL Open Font License 1.1, no reserved font name): the two weights figures use, as static
 # fonts cut to the characters figures need. The archive and the font inside it are pinned.
 FONT_ARCHIVE = "JetBrainsMono-2.304.zip"
+FONT_URL = "https://github.com/JetBrains/JetBrainsMono/releases/download/v2.304/JetBrainsMono-2.304.zip"
 FONT_ARCHIVE_SHA256 = "6f6376c6ed2960ea8a963cd7387ec9d76e3f629125bc33d1fdcd7eb7012f7bbf"
 FONT_MEMBER = "fonts/variable/JetBrainsMono[wght].ttf"
 FONT_MEMBER_SHA256 = "662a196d58f1183bf2d77428b6d5283fe3f45161ab021bea4036bc98e5cac016"
 FONT_WEIGHTS = {"Regular": 400, "Medium": 500}  # the figure block's text and emphasis weights
 FONT_CHARS = ([*range(0x20, 0x7F), *range(0xA0, 0x100), *range(0x2010, 0x2028), 0x2030, 0x2032, 0x2033,
                *range(0x2190, 0x2194), 0x2212, 0x2248, 0x2264, 0x2265, 0x2009, 0x202F])
+# The page font, built from Inter's official release (https://github.com/rsms/inter, release v4.1, SIL Open
+# Font License 1.1). With JetBrains Mono it is embedded in the benchmark dashboard as variable WOFF2 cut to the
+# same characters, every weight kept.
+INTER_ARCHIVE = "Inter-4.1.zip"
+INTER_URL = "https://github.com/rsms/inter/releases/download/v4.1/Inter-4.1.zip"
+INTER_ARCHIVE_SHA256 = "9883fdd4a49d4fb66bd8177ba6625ef9a64aa45899767dde3d36aa425756b11e"
+INTER_MEMBER = "InterVariable.ttf"
+INTER_MEMBER_SHA256 = "4989b125924991b90d05b2d16e0e388c48f7d5bb8b30539bbf9c755278d0ccaf"
+# The dashboard's fonts keep fontTools' default layout features and the ones its page sets: Inter's
+# alternate digits and letters, JetBrains Mono's slashed zero.
+WEB_FEATURES = ["cv11", "ss01", "zero"]
 
 
-def fonts(archive: Path, outdir: Path) -> dict:
-    """The figure font files from the pinned release archive: one static TTF per weight, and the licence."""
+def pinned(archive: Path, name: str, sha: str, member: str, member_sha: str, licence: str) -> tuple[bytes, bytes]:
+    """A font and its licence from a release archive, each checked against its pinned SHA-256."""
     import hashlib
     import zipfile
-    from fontTools import subset
-    from fontTools.ttLib import TTFont
-    from fontTools.varLib.instancer import instantiateVariableFont
 
     data = archive.read_bytes()
-    if hashlib.sha256(data).hexdigest() != FONT_ARCHIVE_SHA256:
-        raise SystemExit(f"{archive}: not the pinned {FONT_ARCHIVE} (SHA-256 differs)")
+    if hashlib.sha256(data).hexdigest() != sha:
+        raise SystemExit(f"{archive}: not the pinned {name} (SHA-256 differs)")
     with zipfile.ZipFile(io.BytesIO(data)) as z:
-        var = z.read(FONT_MEMBER)
-        licence = z.read("OFL.txt")
-    if hashlib.sha256(var).hexdigest() != FONT_MEMBER_SHA256:
-        raise SystemExit(f"{FONT_MEMBER}: not the pinned font (SHA-256 differs)")
-    out = {}
-    for style, wght in FONT_WEIGHTS.items():
-        font = instantiateVariableFont(TTFont(io.BytesIO(var)), {"wght": wght}, updateFontNames=True)
-        opts = subset.Options()
-        opts.name_IDs, opts.name_languages, opts.notdef_outline, opts.layout_features = ["*"], ["*"], True, ["*"]
-        sub = subset.Subsetter(opts)
-        sub.populate(unicodes=FONT_CHARS)
-        sub.subset(font)
-        font["head"].modified = font["head"].created  # the build's date never enters the file
-        font.recalcTimestamp = False  # nor does saving set it to now
-        buf = io.BytesIO()
-        font.save(buf, reorderTables=True)
-        out[f"fonts/JetBrainsMono-{style}.ttf"] = buf.getvalue()
-    out["fonts/OFL.txt"] = licence
+        font, text = z.read(member), z.read(licence)
+    if hashlib.sha256(font).hexdigest() != member_sha:
+        raise SystemExit(f"{member}: not the pinned font (SHA-256 differs)")
+    return font, text
+
+
+def cut(font, flavor: str | None = None, features: list[str] | None = None) -> bytes:
+    """`font` cut to FONT_CHARS with every name kept, and every layout feature or the default ones and
+    `features`; saved without the build's date."""
+    from fontTools import subset
+
+    opts = subset.Options()
+    opts.name_IDs, opts.name_languages, opts.notdef_outline = ["*"], ["*"], True
+    opts.layout_features = ["*"] if features is None else opts.layout_features + features
+    opts.flavor = flavor
+    sub = subset.Subsetter(opts)
+    sub.populate(unicodes=FONT_CHARS)
+    sub.subset(font)
+    font["head"].modified = font["head"].created  # the build's date never enters the file
+    font.recalcTimestamp = False  # nor does saving set it to now
+    font.flavor = flavor
+    buf = io.BytesIO()
+    font.save(buf, reorderTables=True)
+    return buf.getvalue()
+
+
+def write(outdir: Path, out: dict) -> None:
     for name, blob in out.items():
         (outdir / name).parent.mkdir(parents=True, exist_ok=True)
         (outdir / name).write_bytes(blob)
         print(outdir / name, f"{len(blob) / 1024:.1f} KB")
+
+
+def web_fonts(mono_archive: Path, inter_archive: Path, outdir: Path) -> dict:
+    """The dashboard's fonts: JetBrains Mono and Inter as variable WOFF2, and Inter's licence."""
+    from fontTools.ttLib import TTFont
+
+    mono, _ = pinned(mono_archive, FONT_ARCHIVE, FONT_ARCHIVE_SHA256, FONT_MEMBER, FONT_MEMBER_SHA256, "OFL.txt")
+    inter, licence = pinned(inter_archive, INTER_ARCHIVE, INTER_ARCHIVE_SHA256, INTER_MEMBER, INTER_MEMBER_SHA256,
+                            "LICENSE.txt")
+    out = {"fonts/JetBrainsMono-latin.woff2": cut(TTFont(io.BytesIO(mono)), "woff2", WEB_FEATURES),
+           "fonts/Inter-latin.woff2": cut(TTFont(io.BytesIO(inter)), "woff2", WEB_FEATURES),
+           "fonts/OFL-Inter.txt": licence}
+    write(outdir, out)
+    return out
+
+
+def fonts(archive: Path, outdir: Path) -> dict:
+    """The figure font files from the pinned release archive: one static TTF per weight, and the licence."""
+    from fontTools.ttLib import TTFont
+    from fontTools.varLib.instancer import instantiateVariableFont
+
+    var, licence = pinned(archive, FONT_ARCHIVE, FONT_ARCHIVE_SHA256, FONT_MEMBER, FONT_MEMBER_SHA256, "OFL.txt")
+    out = {}
+    for style, wght in FONT_WEIGHTS.items():
+        font = instantiateVariableFont(TTFont(io.BytesIO(var)), {"wght": wght}, updateFontNames=True)
+        out[f"fonts/JetBrainsMono-{style}.ttf"] = cut(font)
+    out["fonts/OFL.txt"] = licence
+    write(outdir, out)
     return out
 
 
@@ -660,6 +707,8 @@ def main() -> None:
     ap.add_argument("--address", help="repository address for the social card")
     ap.add_argument("--sheet", action="store_true", help="also write brand-sheet.svg, the page of the rules")
     ap.add_argument("--fonts", type=Path, metavar="ARCHIVE", help=f"also write fonts/ from the pinned {FONT_ARCHIVE}")
+    ap.add_argument("--web-fonts", type=Path, metavar="INTER_ARCHIVE",
+                    help=f"with --fonts, also write the dashboard's WOFF2 fonts, Inter from the pinned {INTER_ARCHIVE}")
     ap.add_argument("outdir", type=Path)
     a = ap.parse_args()
     mono, mono_r = Face(a.mono, 700), Face(a.mono, 400)
@@ -677,8 +726,12 @@ def main() -> None:
     files["wordmark.svg"] = wordmark_file(mono)
     if a.sheet:
         files["brand-sheet.svg"] = sheet(mono, mono_r, inter, inter_label)
+    if a.web_fonts and not a.fonts:
+        raise SystemExit("--web-fonts needs --fonts, the JetBrains Mono archive")
     if a.fonts:
         fonts(a.fonts, a.outdir)
+    if a.web_fonts:
+        web_fonts(a.fonts, a.web_fonts, a.outdir)
     for mode, c in PALETTE.items():
         for ground in ("surface", "card"):
             if contrast(c["rule"], c[ground]) < RULE_MIN:
