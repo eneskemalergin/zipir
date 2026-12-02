@@ -71,9 +71,9 @@ section, footer { scroll-margin-top: 76px; }
 .md { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 40px; align-items: start; margin-top: 18px; }
 .detail h2 { min-height: 2.5em; }
 .detail #f-detail { min-height: 3.1em; margin-bottom: 8px; }
-.frontier-row { margin-top: 30px; }
+.findings { margin-top: 34px; }
 .matrix { display: grid; grid-template-columns: 84px repeat(4, minmax(0, 1fr)); gap: 8px; }
-.matrix .colhead { font-size: 11.5px; color: var(--muted); padding: 0 2px 4px; line-height: 1.3; }
+.matrix .colhead { font-size: 12px; color: var(--muted); padding: 0 2px 4px; line-height: 1.3; }
 .matrix .colhead b { color: var(--ink); font-weight: 600; font-size: 16px; display: block; font-family: "JetBrains Mono", monospace; }
 .matrix .colhead .u { display: block; font-family: "JetBrains Mono", monospace; margin-top: 2px; }
 .matrix .rowhead { display: flex; align-items: center; font-weight: 600; font-size: 15px; }
@@ -84,8 +84,8 @@ section, footer { scroll-margin-top: 76px; }
 .dot { width: 8px; height: 8px; border-radius: 50%; flex: none; display: inline-block; }
 .num { font-family: "JetBrains Mono", monospace; font-size: 22px; font-weight: 500; letter-spacing: -0.03em; line-height: 1.2; margin-top: 2px; }
 .num .w { font-family: Inter, sans-serif; font-size: 12px; color: var(--muted); letter-spacing: 0; margin-left: 6px; font-weight: 450; }
-.sub { font-size: 11.5px; color: var(--muted); min-height: 1.4em; font-family: "JetBrains Mono", monospace; }
-.other { font-size: 11px; color: var(--muted); border-top: 1px dashed var(--line-strong); padding-top: 4px; margin-top: 4px; }
+.sub { font-size: 12px; color: var(--muted); min-height: 1.4em; font-family: "JetBrains Mono", monospace; }
+.other { font-size: 12px; color: var(--muted); border-top: 1px dashed var(--line-strong); padding-top: 4px; margin-top: 4px; }
 .strip { display: flex; gap: 2px; margin-top: auto; padding-top: 10px; }
 .strip span { flex: 1; height: 10px; border-radius: 1.5px; }
 .empty { color: var(--muted); font-size: 13px; }
@@ -94,14 +94,14 @@ section, footer { scroll-margin-top: 76px; }
 .htable th.rh { text-align: left; color: var(--ink); }
 .htable td { font-family: "JetBrains Mono", monospace; text-align: center; padding: 6px 10px; border-radius: 3px; min-width: 76px; box-shadow: inset 0 0 0 1px var(--line); }
 .htable .cur { outline: 2px solid var(--signal); outline-offset: 1px; }
-.htable th .when { display: block; font-size: 10.5px; opacity: 0.8; }
+.htable th .when { display: block; font-size: 12px; opacity: 0.8; }
 
 /* shape grid */
 .controls { display: flex; flex-wrap: wrap; gap: 12px 18px; align-items: center; margin: 14px 0 12px; }
 .gwrap { overflow-x: auto; }
 .sgrid { border-collapse: separate; border-spacing: 2px; width: 100%; min-width: 1000px; table-layout: fixed; }
 .sgrid th { font-weight: 500; color: var(--muted); font-size: 12px; padding: 2px 4px; text-align: center; }
-.sgrid th .u { font-family: "JetBrains Mono", monospace; font-size: 11px; display: block; line-height: 1.2; }
+.sgrid th .u { font-family: "JetBrains Mono", monospace; font-size: 12px; display: block; line-height: 1.2; }
 .sgrid .g0 { padding-left: 8px; }
 .sgrid th.cgroup { color: var(--ink); font-size: 13px; font-weight: 600; border-bottom: 1px solid var(--line-strong); padding-bottom: 5px; }
 .sgrid th.fam { text-align: left; color: var(--muted); font-size: 12px; padding: 12px 4px 4px; font-weight: 500; }
@@ -112,11 +112,11 @@ section, footer { scroll-margin-top: 76px; }
 .sgrid .rowname b { font-family: "JetBrains Mono", monospace; font-weight: 500; font-size: 12.5px; display: block; }
 .sgrid tr[aria-selected="true"] .rowname { background: var(--accent-soft); }
 .sgrid tr[aria-selected="true"] .rowname b { color: var(--signal-text); }
-.gc { width: 100%; height: 24px; border: 0; border-radius: 3px; cursor: pointer; font-family: "JetBrains Mono", monospace; font-size: 11.5px; position: relative; display: block; box-shadow: inset 0 0 0 1px var(--line); overflow: hidden; }
-.gc.long { font-size: 9.5px; letter-spacing: -0.04em; }
+.gc { width: 100%; height: 24px; border: 0; border-radius: 3px; cursor: pointer; font-family: "JetBrains Mono", monospace; font-size: 12px; position: relative; display: block; box-shadow: inset 0 0 0 1px var(--line); overflow: hidden; }
+.gc.long { font-size: 12px; letter-spacing: -0.04em; }
 .gc:hover { outline: 1.5px solid var(--ink); outline-offset: -1.5px; }
 .gc.on { outline: 2px solid var(--signal); outline-offset: 1px; z-index: 1; }
-.na { display: flex; height: 24px; align-items: center; justify-content: center; border: 1px dashed var(--line-strong); border-radius: 3px; color: var(--muted); font-family: "JetBrains Mono", monospace; font-size: 10.5px; }
+.na { display: flex; height: 24px; align-items: center; justify-content: center; border: 1px dashed var(--line-strong); border-radius: 3px; color: var(--muted); font-family: "JetBrains Mono", monospace; font-size: 12px; }
 .scale { display: flex; align-items: center; gap: 10px; font-size: 12px; color: var(--muted); margin: 4px 0 12px; flex-wrap: wrap; }
 .scale .ramp { display: inline-flex; gap: 2px; }
 .scale .ramp i { width: 26px; height: 10px; border-radius: 2px; display: inline-block; }
@@ -135,7 +135,6 @@ section, footer { scroll-margin-top: 76px; }
 .ptab .dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; }
 #multiples { display: block; overflow-x: auto; }
 .pfront { overflow-x: auto; }
-.pfront svg.chart { min-width: 900px; }
 .multiples { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 26px 30px; margin-top: 16px; }
 .mini .mh { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; }
 .mini .marg { font-family: "JetBrains Mono", monospace; font-size: 12px; color: var(--muted); display: flex; gap: 4px 12px; margin: 2px 0 6px; flex-wrap: wrap; }
@@ -146,8 +145,11 @@ section, footer { scroll-margin-top: 76px; }
 
 /* figures */
 .note { font-size: 12.5px; color: var(--muted); margin: 0 0 10px; }
-svg.chart { width: 100%; height: auto; display: block; overflow: visible; }
-svg.chart text { font-family: "JetBrains Mono", monospace; font-size: 11px; fill: var(--muted); }
+/* a chart is drawn at its box's width and shown at that size, so its 12 px text is 12 px on the screen; a box
+   narrower than the chart's least width scrolls it */
+svg.chart { display: block; overflow: visible; max-width: none; }
+.chartbox { overflow-x: auto; overflow-y: hidden; }
+svg.chart text { font-family: "JetBrains Mono", monospace; font-size: 12px; fill: var(--muted); }
 svg.chart .lab { fill: var(--subtle); }
 svg.chart .strong { fill: var(--ink); font-weight: 500; }
 svg.chart .halo { paint-order: stroke; stroke: var(--surface); stroke-width: 4px; stroke-linejoin: round; }
@@ -160,19 +162,24 @@ svg.chart .row:hover rect.hit, svg.chart .row:focus rect.hit { fill: var(--accen
 .legend i.open { width: 9px; height: 9px; border-radius: 50%; background: transparent !important; border: 1.5px solid var(--muted); }
 .legend i.sq { width: 9px; height: 9px; border-radius: 1.5px; background: transparent !important; border: 2px solid var(--muted); }
 .legend i.tick { width: 2px; height: 12px; }
-.incompressible { margin-top: 22px; }
-.findings { margin-top: 0; } .findings h3 { margin-top: 0; } .findings code { font-family: "JetBrains Mono", monospace; font-size: 13px; } .findings ul { margin: 6px 0 0 18px; padding: 0; } .findings li { margin: 0 0 8px; line-height: 1.5; font-size: 14px; }
+.incompressible { max-width: 820px; margin: 40px auto 0; }  /* one centred column: its own heading, words and table */
+.incompressible h3 { text-align: center; }
+.incompressible .itab { margin: 12px auto 0; }
+.itab th.grp { text-align: center; color: var(--ink); border-bottom: 1px solid var(--line-strong); padding: 4px 8px; }
+.itab tr.first td { border-top: 1px solid var(--line); }
+.itab th.n { text-align: right; }
+.findings h3 { margin-top: 0; } .findings code { font-family: "JetBrains Mono", monospace; font-size: 13px; } .findings ul { margin: 6px 0 0 18px; padding: 0; } .findings li { margin: 0 0 8px; line-height: 1.5; font-size: 14px; }
 .scale i.sw { display: inline-block; width: 12px; height: 12px; border-radius: 2px; margin-left: 10px; vertical-align: -1px; }
 .incompressible h3 { font-size: 15px; }
 .itab { border-collapse: collapse; font-family: "JetBrains Mono", monospace; font-size: 12px; }
 .itab th { text-align: left; font-weight: 500; color: var(--muted); padding: 4px 14px 4px 0; }
 .itab td { padding: 4px 14px 4px 0; vertical-align: top; }
 .itab td { color: var(--ink); } .itab td.n { text-align: right; }
-.itab th { font-size: 11px; }
-.cell .pname { display: none; font-family: "JetBrains Mono", monospace; font-size: 11px; color: var(--muted); margin-bottom: 2px; }
-.cell .spread { font-family: "JetBrains Mono", monospace; font-size: 11.5px; color: var(--muted); margin-top: 2px; }
-.rowname .what { display: block; font-size: 11px; color: var(--muted); font-weight: 400; white-space: normal; }
-.ytitle { font-size: 11px; color: var(--muted); margin: 6px 0 0; }
+.itab th { font-size: 12px; }
+.cell .pname { display: none; font-family: "JetBrains Mono", monospace; font-size: 12px; color: var(--muted); margin-bottom: 2px; }
+.cell .spread { font-family: "JetBrains Mono", monospace; font-size: 12px; color: var(--muted); margin-top: 2px; }
+.rowname .what { display: block; font-size: 12px; color: var(--muted); font-weight: 400; white-space: normal; }
+.ytitle { font-size: 12px; color: var(--muted); margin: 6px 0 0; }
 .legend i.triangle, .legend i.triangle-down, .legend i.diamond, .legend i.cross, .legend i.hexagon, .legend i.pentagon { width: 10px; height: 10px; border-radius: 0; background: var(--field); }
 .legend i.triangle { clip-path: polygon(50% 0, 100% 100%, 0 100%); }
 .legend i.triangle-down { clip-path: polygon(0 0, 100% 0, 50% 100%); }
@@ -209,9 +216,9 @@ footer pre { white-space: pre-wrap; font-size: 12px; }
 .tip { position: fixed; pointer-events: none; background: var(--card); border: 1px solid var(--line-strong); border-radius: 8px; padding: 9px 12px; font-size: 12px; display: none; z-index: 20; box-shadow: 0 8px 28px rgba(0, 0, 0, 0.32); }
 .tip .v { font-family: "JetBrains Mono", monospace; font-size: 14px; color: var(--ink); font-weight: 500; margin-bottom: 2px; }
 .tip .k { color: var(--muted); }
-@media (max-width: 1100px) { .multiples { grid-template-columns: repeat(2, minmax(0, 1fr)); } .sel { display: none; } }
+@media (max-width: 1100px) { .sel { display: none; } }
 @media (max-width: 980px) {
-  .md, .codec, .multiples { grid-template-columns: minmax(0, 1fr); }
+  .md, .codec { grid-template-columns: minmax(0, 1fr); }
   .matrix { grid-template-columns: 74px repeat(4, minmax(0, 1fr)); gap: 6px; }
   .num { font-size: 19px; } h1 { font-size: 28px; } .wrap { padding: 0 16px; }
   .bar { gap: 12px; } .toggles label { display: none; }
@@ -225,9 +232,6 @@ footer pre { white-space: pre-wrap; font-size: 12px; }
   .word .wm svg { height: 20px; }
   .bar { flex-wrap: wrap; row-gap: 8px; }
   nav { order: 3; flex-basis: 100%; flex-wrap: wrap; overflow: visible; }
-  #gap, #frontier, #decode, #memory, #scaling, .mini { overflow-x: auto; }
-  #frontier svg.chart, #memory svg.chart, #scaling svg.chart, .mini svg.chart { min-width: 520px; }
-  #frontier svg.chart { min-width: 900px; }  /* drawn 1176 wide: its labels stay readable, the chart scrolls */
   .num { font-size: 18px; } .num .w { display: block; margin-left: 0; }  /* the word under its figure */
 }
 @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
@@ -252,21 +256,19 @@ footer pre { white-space: pre-wrap; font-size: 12px; }
     <div class="matrix" id="matrix" role="group" aria-label="Standing of every preset"></div>
     <p class="note" id="matrix-note"></p>
     <div class="md">
-      <div>
-        <div class="findings" id="findings"></div>
-        <div class="incompressible" id="incompressible"></div>
-      </div>
       <div class="detail" aria-live="polite">
         <h2 id="f-head"></h2>
         <p class="lede" id="f-detail"></p>
         <p class="note" id="f-against"></p>
-        <div id="gap"></div>
+        <div class="chartbox" id="gap"></div>
+      </div>
+      <div class="frontier-row">
+        <h3 id="fr-title"></h3><p class="note" id="fr-note"></p>
+        <p class="ytitle mono" id="fr-ytitle"></p><div class="chartbox" id="frontier"></div><div class="legend" id="fr-legend"></div>
       </div>
     </div>
-    <div class="frontier-row">
-      <h3 id="fr-title"></h3><p class="note" id="fr-note"></p>
-      <p class="ytitle mono" id="fr-ytitle"></p><div id="frontier"></div><div class="legend" id="fr-legend"></div>
-    </div>
+    <div class="findings" id="findings"></div>
+    <div class="incompressible" id="incompressible"></div>
   </section>
 
   <hr class="rule">
@@ -274,11 +276,11 @@ footer pre { white-space: pre-wrap; font-size: 12px; }
     <div class="section-head"><h2 id="c-head">Codec</h2></div>
     <p class="note" id="c-context"></p>
     <div class="codec">
-      <div class="wide"><h3 id="d-head">Decompression</h3><p class="finding" id="d-find"></p><p class="note" id="d-detail"></p><div id="decode"></div><div class="legend" id="d-legend"></div></div>
-      <div><h3 id="m-head">Peak memory</h3><p class="finding" id="m-find"></p><p class="note" id="m-detail"></p><div id="memory"></div><div class="legend" id="m-legend"></div></div>
+      <div class="wide"><h3 id="d-head">Decompression</h3><p class="finding" id="d-find"></p><p class="note" id="d-detail"></p><div class="chartbox" id="decode"></div><div class="legend" id="d-legend"></div></div>
+      <div><h3 id="m-head">Peak memory</h3><p class="finding" id="m-find"></p><p class="note" id="m-detail"></p><div class="chartbox" id="memory"></div><div class="legend" id="m-legend"></div></div>
       <div><h3 id="s-head">Scaling with input size</h3><p class="finding" id="s-find"></p><p class="note" id="s-detail"></p>
-        <div id="scaling"></div><div class="legend" id="s-legend"></div></div>
-      <div class="wide"><h3 id="i-head">Small items, one at a time</h3><p class="finding" id="i-find"></p><p class="note" id="i-detail"></p><div id="items"></div><div class="legend" id="i-legend"></div></div>
+        <div class="chartbox" id="scaling"></div><div class="legend" id="s-legend"></div></div>
+      <div class="wide" id="i-panel"><h3 id="i-head">Small items, one at a time</h3><p class="finding" id="i-find"></p><p class="note" id="i-detail"></p><div class="chartbox" id="items"></div><div class="legend" id="i-legend"></div></div>
     </div>
   </section>
 
@@ -361,8 +363,11 @@ function el(tag, attrs, parent, style) {
   if (parent) parent.appendChild(e);
   return e;
 }
-// Centres for labels set left to right at 11 px monospace, pushed apart so none overlaps the one before it.
-const ADV = 11 * 0.6;
+// Centres for labels set left to right at 12 px monospace, pushed apart so none overlaps the one before it.
+const ADV = 12 * 0.6;
+// a chart's width: its box's, within the chart's least and greatest width; shown at that size (see .chartbox)
+const boxW = (host, least, most = Infinity) => Math.round(Math.max(least, Math.min(most, host.clientWidth || most)));
+function chart(host, w, hgt, label) { return el("svg", { viewBox: `0 0 ${w} ${hgt}`, width: w, height: hgt, class: "chart", role: "img", "aria-label": label }, host); }
 function spreadX(items, gap = 12) {
   // items whose marks share a place take one label; the pushed-apart row is then centred over its marks
   const merged = [];
@@ -516,15 +521,34 @@ function drawMatrix() {
   const inc = $("incompressible"); inc.replaceChildren();
   const names = [...new Set(D.formats.flatMap(f => Object.values(V(f).incompressible || {}).flatMap(v => v.shapes.map(x => x.shape))))];
   if (!names.length) return;
-  inc.appendChild(h("h3", null, `Data no codec compresses: ${list(names)}`));
-  inc.appendChild(h("p", "note", "zipir stores it. Each comparator's time and bytes over zipir's on it, apart from every figure above; above 1x the comparator takes longer or writes more."));
-  const t = h("table", "itab"), hr = h("tr");
-  for (const c of ["codec", "preset", "comparator", ...names.flatMap(n => [`${n} time`, `${n} bytes`])]) hr.appendChild(h("th", null, c));
-  const th = h("thead"); th.appendChild(hr); t.appendChild(th); const tb = h("tbody"); t.appendChild(tb);
+  const what = n => D.shapes[n] ? `${n} (${D.shapes[n].shape})` : n;
+  inc.appendChild(h("h3", null, "Data that cannot be compressed"));
+  inc.appendChild(h("p", "note", `${names.length === 1 ? "One input" : (["", "", "Two", "Three", "Four"][names.length] || names.length) + " inputs"} of the run, ${list(names.map(what))}, cannot be made smaller by any compressor: `
+    + "there is no pattern left in them to remove. The best an encoder can do is store the bytes as they are, plus a few bytes of framing, and zipir does that. "
+    + "A peer that tries to compress them anyway spends time searching and writes more than it read. "
+    + "Every tool's ratio on them is about 1, so they say nothing about compression and are left out of every median above; this table shows them on their own."));
+  inc.appendChild(h("p", "note", "Each number is the comparator's figure over zipir's on that input. Time 2.00x: it takes twice as long as zipir. "
+    + "Bytes 1.20x: its output is 20% larger than zipir's. 1.00x: the same as zipir."));
+  // what the table says, from its own numbers: how much longer the comparators take, and who writes more or runs faster
+  const rows = D.formats.flatMap(f => D.presets.map(p => [f, p, (V(f).incompressible || {})[p]])).filter(([, , v]) => v && v.shapes.length);
+  const all = rows.flatMap(([f, p, v]) => v.shapes.map(x => ({ f, p, cmp: v.comparator, ...x })));
+  const more = all.filter(x => x.size >= 1.005), quick = all.filter(x => x.time < 1);
+  const slow = all.filter(x => x.time >= 1).map(x => x.time);
+  inc.appendChild(h("p", "note", (slow.length ? `On this data the comparators take ${nf(Math.min(...slow), 2)}x to ${nf(Math.max(...slow), 2)}x zipir's time` : "")
+    + (more.length ? `; ${list([...new Set(more.map(x => x.cmp))])} also write${more.length > 1 ? "" : "s"} more than zipir, up to ${nf(Math.max(...more.map(x => x.size)), 2)}x, while every other comparator writes the same bytes (1.00x)` : "")
+    + (quick.length ? `. Faster than zipir here: ${list([...new Set(quick.map(x => `${x.cmp} (${D.title[x.f]} ${x.p})`))])}, at ${nf(Math.min(...quick.map(x => x.time)), 2)}x to ${nf(Math.max(...quick.map(x => x.time)), 2)}x.` : ".")));
+  const t = h("table", "itab"), top = h("tr"), hr = h("tr");
+  const lead = h("th", null, ""); lead.colSpan = 3; top.appendChild(lead);
+  for (const n of names) { const g = h("th", "grp", what(n)); g.colSpan = 2; top.appendChild(g); }
+  for (const c of ["codec", "preset", "comparator"]) hr.appendChild(h("th", null, c));
+  for (const c of names.flatMap(() => ["time", "bytes"])) hr.appendChild(h("th", "n", c));
+  const th = h("thead"); th.appendChild(top); th.appendChild(hr); t.appendChild(th); const tb = h("tbody"); t.appendChild(tb);
   for (const f of D.formats) for (const p of D.presets) {
     const v = (V(f).incompressible || {})[p];
     if (!v || !v.shapes.length) continue;
-    const tr = h("tr"); [D.title[f], p, v.comparator].forEach(x => tr.appendChild(h("td", null, x)));
+    const first = !tb.lastChild || tb.lastChild.dataset.f !== f;
+    const tr = h("tr", first ? "first" : null); tr.dataset.f = f;
+    [first ? D.title[f] : "", p, v.comparator].forEach(x => tr.appendChild(h("td", null, x)));
     for (const n of names) {
       const x = v.shapes.find(y => y.shape === n);
       tr.appendChild(h("td", "n", x ? `${nf(x.time, 2)}x` : "-"));
@@ -532,7 +556,7 @@ function drawMatrix() {
     }
     tb.appendChild(tr);
   }
-  inc.appendChild(t);
+  const wrap = h("div", "tablewrap"); wrap.appendChild(t); inc.appendChild(wrap);  // a phone scrolls it sideways
 }
 function drawFindings() {
   const host = $("findings"); host.replaceChildren();
@@ -650,7 +674,7 @@ function frontier(host, fmt, shape, opts) {
   const { pts } = frontierPts(fmt, shape);
   if (!pts.length) { host.appendChild(h("p", "fine", "Not measured.")); return { pts }; }
   const { w, h: hgt } = o, ml = 50, mr = o.labels ? 150 : 14, mt = 24, mb = 38;
-  const svg = el("svg", { viewBox: `0 0 ${w} ${hgt}`, class: "chart", role: "img", "aria-label": `${D.title[fmt]}${shape ? " on " + shape : ""}: compression ratio against speed relative to zipir even` }, host);
+  const svg = chart(host, w, hgt, `${D.title[fmt]}${shape ? " on " + shape : ""}: compression ratio against speed relative to zipir even`);
   const [x0, x1] = o.xdom || ext(pts.map(p => p.speed), true, 0.05);
   // a shape no tool compresses (every ratio within 1% of 1) keeps a ratio axis of at least 0.9 to 1.1, so noise is not magnified into a curve
   const flat = Math.max(...pts.map(p => Math.abs(p.ratio - 1))) < 0.01;
@@ -762,9 +786,10 @@ function drawGap(c) {
   const folded = long && !S.allShapes && !(S.shape && hidden.has(S.shape));  // a selected shape is never folded away
   const rows = folded ? [...all.slice(0, ENDS), null, ...all.slice(-ENDS)] : all;
   // on a narrow screen the chart takes the box's width, drops the tag column and keeps every label inside
-  const narrow = host.clientWidth > 0 && host.clientWidth < 520;
-  const w = narrow ? Math.max(320, host.clientWidth) : 560, rh = rows.length > 24 ? 18 : 28, ml = narrow ? Math.max(...all.map(r => r.shape.length)) * ADV + 16 : 128, mr = narrow ? 14 : 172, mt = 40, hgt = mt + rows.length * rh + 40;
-  const svg = el("svg", { viewBox: `0 0 ${w} ${hgt}`, class: "chart", role: "img", "aria-label": `${ax.label}, every shape: ${c.headline}` }, host);
+  // the tag column is as wide as its longest text; a box too narrow for it and a 200 px plot drops it
+  const w = boxW(host, 320), tagW = Math.max(ax.tag.length, ...all.map(r => r.tag.length)) * ADV + 20;
+  const narrow = w - 128 - tagW < 200, rh = rows.length > 24 ? 18 : 28, ml = narrow ? Math.max(...all.map(r => r.shape.length)) * ADV + 16 : 128, mr = narrow ? 14 : tagW, mt = 40, hgt = mt + rows.length * rh + 40;
+  const svg = chart(host, w, hgt, `${ax.label}, every shape: ${c.headline}`);
   const [lo, hi] = ext(all.map(r => 100 * r.v).concat([0]), false, 0.15);
   const x = scale(lo, hi, ml, w - mr, false);
   txt(svg, narrow ? 0 : ml, 11, narrow ? `vs ${c.comparator.name}, %` : `${ax.label}, %`, {});
@@ -786,13 +811,13 @@ function drawGap(c) {
     if (!r) { txt(svg, ml - 12, y + 4, `${all.length - 2 * ENDS} shapes between`, { "text-anchor": "end" }, "lab");
       el("line", { x1: ml, x2: w - mr, y1: y, y2: y, "stroke-dasharray": "2 4" }, svg, "stroke: var(--grid)"); return; }
     const sel = S.shape === r.shape, xv = x(100 * r.v), col = divColor(r.norm);
-    const lw0 = r.mtext.length * 6.7, right = (xv >= x(0) || xv - 10 - lw0 < ml) && xv + 10 + lw0 <= w - 2;
+    const lw0 = r.mtext.length * ADV, right = (xv >= x(0) || xv - 10 - lw0 < ml) && xv + 10 + lw0 <= w - 2;
     const g = el("g", { class: "row", role: "button", "aria-pressed": String(sel), "data-k": `gap:${r.shape}`, "aria-label": `${r.shape}: ${r.mtext}; ${r.text}` }, svg);
     el("rect", { class: "hit", x: 0, y: y - rh / 2 + 1, width: w, height: rh - 2, rx: 4 }, g, `fill: ${sel ? "var(--accent-soft)" : "transparent"}`);
     txt(g, ml - 12, y + 4, r.shape, { "text-anchor": "end" }, sel ? "strong" : "lab");
     el("line", { x1: x(0), x2: xv, y1: y, y2: y }, g, `stroke: ${col}; stroke-width: 2; opacity: 0.7`);
     el("circle", { cx: xv, cy: y, r: rh < 24 ? 4.5 : 5.5 }, g, `fill: ${col}; stroke: var(--ink); stroke-opacity: 0.35; stroke-width: 1`);
-    const lw = r.mtext.length * 6.7 + 6, lx = right ? xv + 7 : xv - 7 - lw;
+    const lw = r.mtext.length * ADV + 6, lx = right ? xv + 7 : xv - 7 - lw;
     el("rect", { x: lx, y: y - 7, width: lw, height: 14, rx: 2 }, g, `fill: ${sel ? "var(--raised)" : "var(--surface)"}`);
     txt(g, right ? xv + 10 : xv - 10, y + 4, r.mtext, { "text-anchor": right ? "start" : "end" }, "strong");
     if (!narrow) txt(g, w - mr + 16, y + 4, r.tag, {}, "lab");
@@ -823,7 +848,7 @@ function drawFocus() {
   const host = $("frontier"); host.replaceChildren();
   const shape = S.shape && c && c.shapes.find(r => r.shape === S.shape) ? S.shape : null;
   const cmp = c ? c.comparator.tool : null;
-  const r = frontier(host, S.fmt, shape, { cmp, w: 1176, h: 420, ytitle: $("fr-ytitle") });
+  const r = frontier(host, S.fmt, shape, { cmp, w: boxW(host, 520), h: 440, ytitle: $("fr-ytitle") });
   requestAnimationFrame(() => openAt(host, r.focus, r.w));
   const n = frontierPts(S.fmt).n;
   setText("fr-title", shape ? `${D.title[S.fmt]} on ${shape}: ${D.shapes[shape].shape}` : `${D.title[S.fmt]}, median over the ${n} compressible shapes`);
@@ -839,6 +864,12 @@ function drawFocus() {
   legend($("fr-legend"), [["dotk", "var(--signal)", `zipir; the ringed point is ${S.preset}`], ...compLegend(S.fmt), ...peerLegend(S.fmt, r.peers),
     ["open", null, "a hollow point writes more than it reads"],
     ...(S.preset === "fast" ? [["dash", null, "the comparator's first-level speed"]] : [])]);
+  // beside the lollipop, the frontier takes the lollipop column's height, so neither column ends in an empty block
+  const row = host.closest(".frontier-row"), det = document.querySelector(".md .detail");
+  if (r.pts.length && getComputedStyle(row.parentElement).gridTemplateColumns.split(" ").length > 1) {
+    const more = det.offsetHeight - row.offsetHeight;
+    if (more > 16) { host.querySelector("svg").remove(); frontier(host, S.fmt, shape, { cmp, w: boxW(host, 520), h: 440 + more, ytitle: $("fr-ytitle") }); }
+  }
   if (r.pts.length) tableOf(host, ["tool", "level", "preset", "ratio", "speed, x zipir even"],
     r.pts.slice().sort((a, b) => short(a.tool).localeCompare(short(b.tool)) || a.level - b.level).map(p => [short(p.tool), p.level, p.preset || "", nf(p.ratio, 3), nf(p.speed, 2)]));
 }
@@ -852,9 +883,8 @@ function drawDecode() {
   // each peer's time on the same files as zipir, over zipir's: a median marker on its 10th to 90th percentile line
   const rows = d.peers.filter(p => p.time && p.time.median != null).sort((a, b) => a.time.median - b.time.median);
   // on a narrow screen the chart is drawn at the box's width, so its text keeps its size
-  const narrow = host.clientWidth > 0 && host.clientWidth < 700;
-  const w = narrow ? Math.max(340, host.clientWidth) : 1176, rh = 30, ml = narrow ? 110 : 170, mr = narrow ? 50 : 90, mt = 28, hgt = mt + rows.length * rh + 40;
-  const svg = el("svg", { viewBox: `0 0 ${w} ${hgt}`, class: "chart", role: "img", "aria-label": d.headline || "decompression" }, host);
+  const w = boxW(host, 340), narrow = w < 700, rh = 30, ml = narrow ? 110 : 170, mr = narrow ? 50 : 90, mt = 28, hgt = mt + rows.length * rh + 40;
+  const svg = chart(host, w, hgt, d.headline || "decompression");
   const vals = rows.flatMap(r => [r.time.p10, r.time.p90, r.time.median]).concat([1]);
   const [lo, hi] = ext(vals, true, 0.08), x = scale(Math.min(lo, 0.8), Math.max(hi, 1.25), ml, w - mr, true);
   for (const t of ticks(x)) { el("line", { x1: x(t), x2: x(t), y1: mt - 6, y2: hgt - 34 }, svg, "stroke: var(--grid)"); txt(svg, x(t), hgt - 18, tl(t) + "x", { "text-anchor": "middle" }); }
@@ -883,8 +913,8 @@ function drawMemory() {
   const cm = V().comparators || {}, cn = [...new Set([cm.fast && cm.fast.tool, cm.curve && cm.curve.tool].filter(Boolean))].map(short);
   setText("m-detail", m ? `Against ${list(cn)}, the codec's comparator${cn.length > 1 ? "s" : ""}, and every other peer. ${m.detail}` : "");
   if (!m) { $("m-legend").replaceChildren(); return; }
-  const w = 560, rh = 27, ml = 124, mr = 14, mt = 30, hgt = mt + m.rows.length * rh + 48;
-  const svg = el("svg", { viewBox: `0 0 ${w} ${hgt}`, class: "chart", role: "img", "aria-label": m.headline }, host);
+  const w = boxW(host, 340), rh = 27, ml = 124, mr = 14, mt = 30, hgt = mt + m.rows.length * rh + 48;
+  const svg = chart(host, w, hgt, m.headline);
   const vals = m.rows.flatMap(r => [...Object.values(r.levels), r.decompress, r.base]).filter(v => v > 0).map(mib);
   if (m.budget) vals.push(mib(m.budget));
   const [lo, hi] = ext(vals, true, 0.08);
@@ -929,7 +959,8 @@ function drawMemory() {
 }
 function drawItems() {
   const it = V().items, host = $("items"); host.replaceChildren();
-  if (!it) { setText("i-find", ""); setText("i-detail", `${D.title[S.fmt]} has no small-item mode in this run; zlib, raw DEFLATE and zstd do.`); $("i-legend").replaceChildren(); return; }
+  $("i-panel").hidden = !it;
+  if (!it) return;
   // per set, the comparator's time per item over zipir's: compressing at even, decompressing its files
   const rows = it.sets.flatMap(st => [{ label: `${st.set}, compress`, stat: st.compress, role: "cmp" }, { label: `${st.set}, decompress`, stat: st.decompress, role: "dec" }]);
   const vals = rows.filter(r => r.stat).flatMap(r => [r.stat.p10, r.stat.p90, r.stat.median]);
@@ -939,10 +970,9 @@ function drawItems() {
   const faster = it.sets.flatMap(st => st.faster.map(f => `${f.tool} on ${st.set} (${nf(f.time.median, 2)}x)`));
   setText("i-detail", `Each item carries a 4-byte length, as a record store writes it. The comparator's time per item over zipir's, median over the set's item sizes, with the 10th to 90th percentile; above 1x, zipir is faster.`
     + (faster.length ? ` Faster than zipir per item compressing: ${faster.join(", ")}.` : ""));
-  const w = 1176, rh = 26, ml = 250, mr = 90, mt = 26, hgt = mt + rows.length * rh + 40;
-  const narrow = host.clientWidth > 0 && host.clientWidth < 700;
-  const W = narrow ? Math.max(340, host.clientWidth) : w, ML = narrow ? 190 : ml, MR = narrow ? 50 : mr;
-  const svg = el("svg", { viewBox: `0 0 ${W} ${hgt}`, class: "chart", role: "img", "aria-label": `${D.title[S.fmt]} small items against ${it.compress}` }, host);
+  const rh = 26, mt = 26, hgt = mt + rows.length * rh + 40;
+  const W = boxW(host, 340), narrow = W < 700, ML = narrow ? 190 : 250, MR = narrow ? 50 : 90;
+  const svg = chart(host, W, hgt, `${D.title[S.fmt]} small items against ${it.compress}`);
   const [lo, hi] = ext(vals.concat([1]), true, 0.08), x = scale(Math.min(lo, 0.8), Math.max(hi, 1.25), ML, W - MR, true);
   for (const t of ticks(x)) { el("line", { x1: x(t), x2: x(t), y1: mt - 6, y2: hgt - 34 }, svg, "stroke: var(--grid)"); txt(svg, x(t), hgt - 18, tl(t) + "x", { "text-anchor": "middle" }); }
   el("line", { x1: x(1), x2: x(1), y1: mt - 10, y2: hgt - 34, "stroke-dasharray": "5 4" }, svg, "stroke: var(--signal); stroke-width: 2");
@@ -973,9 +1003,10 @@ function drawScaling() {
   const sizes = [...new Set(s.series.flatMap(sr => sr.points.map(p => p.bytes)))].sort((a, b) => a - b);
   const vals = s.series.flatMap(sr => sr.points.map(p => p.time));
   const [lo, hi] = ext(vals, true, 0.25), withOne = lo <= 1;
-  const cols = 2, pw = 250, ph = 120, gx = 40, gy = 64, ml = 36, mt = 22;
-  const rowsN = Math.ceil(s.series.length / cols), w = cols * (pw + ml) + (cols - 1) * gx + 26, hgt = rowsN * (ph + gy) + 10;
-  const svg = el("svg", { viewBox: `0 0 ${w} ${hgt}`, class: "chart", role: "img", "aria-label": `${D.title[S.fmt]}: ${s.anchor}'s time over zipir's at growing input sizes` }, host);
+  // panels two abreast where the box holds two of at least 170 px, else one under the other
+  const w = boxW(host, 300), ph = 120, gx = 40, gy = 64, ml = 44, mt = 22, cols = w >= 2 * (170 + ml) + gx + 26 ? 2 : 1;
+  const pw = (w - 26 - cols * ml - (cols - 1) * gx) / cols, rowsN = Math.ceil(s.series.length / cols), hgt = rowsN * (ph + gy) + 10;
+  const svg = chart(host, w, hgt, `${D.title[S.fmt]}: ${s.anchor}'s time over zipir's at growing input sizes`);
   s.series.forEach((sr, i) => {
     const cx = (i % cols) * (pw + ml + gx) + ml, cy = Math.floor(i / cols) * (ph + gy) + mt;
     const x = scale(sizes[0], sizes[sizes.length - 1], cx + 8, cx + pw - 8, true), y = scale(lo, hi, cy + ph, cy, true);
@@ -995,7 +1026,7 @@ function drawScaling() {
       hover(g, () => [`${nf(p.time, 2)}x zipir even's time`, `${sr.shape} at ${sizeLabel(p.bytes)}`, `zipir even ${nf(p.zipir_mbs)} MB/s`]);
     }
     const last = sr.points[sr.points.length - 1].bytes, missing = sizes.filter(b => b > last);
-    if (missing.length) txt(svg, cx + pw, cy + ph - 6, `no ${missing.map(b => sizeLabel(b, true)).join(", ")}: the input is ${sizeLabel(last, true)}`, { "text-anchor": "end" });
+    if (missing.length) txt(svg, cx + pw, cy - 8, `ends at ${sizeLabel(last, true)}`, { "text-anchor": "end" });  // beside the shape's name, clear of the points
   });
   legend($("s-legend"), [["", "var(--cmp)", `${s.anchor}'s time / zipir even's`], ...(withOne ? [["dash", null, "zipir (1x)"]] : [])]);
   if (!withOne) $("s-legend").appendChild(h("span", null, `zipir (1x) sits below every panel: ${s.anchor} is slower at every size.`));
@@ -1025,6 +1056,16 @@ function seg(id, opts, key, cur) {
   }
   for (const b of host.children) b.setAttribute("aria-pressed", String(b.dataset.v === String(now)));
 }
+// Memory and scaling stand side by side only when their heights are within a fifth of each other; else each takes the
+// full width, so no column ends in an empty block beside the other.
+function pairPanels() {
+  const a = $("memory").parentElement, b = $("scaling").parentElement;
+  a.classList.remove("wide"); b.classList.remove("wide");
+  drawMemory(); drawScaling();
+  if (getComputedStyle(a.parentElement).gridTemplateColumns.split(" ").length < 2) return;
+  const ha = a.offsetHeight, hb = b.offsetHeight;
+  if (Math.max(ha, hb) > 1.2 * Math.min(ha, hb)) { a.classList.add("wide"); b.classList.add("wide"); drawMemory(); drawScaling(); }
+}
 function render() {
   document.documentElement.setAttribute("data-theme", S.theme);
   seg("t-theme", [["dark", "dark"], ["light", "light"]], "theme");
@@ -1034,9 +1075,10 @@ function render() {
   setText("c-context", `zipir's own ${D.title[S.fmt]} figures, the median over the compressible shapes, as context: `
     + D.presets.filter(p => cx[p]).map(p => `${p} ${nf(cx[p].mbs)} MB/s at ratio ${nf(cx[p].ratio, 2)}`).join("; ")
     + (cx.decode ? `; decoding ${nf(cx.decode.mbs)} MB/s of output` : "")
-    + ". Absolute speeds move with the machine's load; the figures above compare tools inside one batch. Select another codec in the matrix.");
+    + ". Absolute speeds move with the machine's load; the figures above compare tools inside one batch."
+    + (V().items ? "" : ` ${D.title[S.fmt]} has no small-item mode in this run; zlib, raw DEFLATE and zstd do.`) + " Select another codec in the matrix.");
   setText("summary", D.summary);
-  headline(); drawSelection(); drawMatrix(); drawFindings(); drawFocus(); drawDecode(); drawMemory(); drawScaling(); drawItems(); drawGrid(); syncHash(); spy();
+  headline(); drawSelection(); drawMatrix(); drawFindings(); drawFocus(); drawDecode(); pairPanels(); drawItems(); drawGrid(); syncHash(); spy();
 }
 const navLinks = [...document.querySelectorAll("nav a")];
 function spy() {
@@ -1045,6 +1087,9 @@ function spy() {
   if (innerHeight + scrollY >= document.documentElement.scrollHeight - 4) cur = navLinks[navLinks.length - 1];
   for (const a of navLinks) if (a === cur) a.setAttribute("aria-current", "true"); else a.removeAttribute("aria-current");
 }
+// charts are drawn at their box's width: a change of width draws them again
+let lastW = document.querySelector("main").clientWidth, sized = 0;
+addEventListener("resize", () => { clearTimeout(sized); sized = setTimeout(() => { const w = document.querySelector("main").clientWidth; if (w !== lastW) { lastW = w; render(); } }, 150); });
 let spyQueued = false;
 addEventListener("scroll", () => { if (!spyQueued) { spyQueued = true; requestAnimationFrame(() => { spyQueued = false; spy(); }); } }, { passive: true });
 const rc = $("receipt");
