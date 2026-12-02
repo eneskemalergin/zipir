@@ -42,3 +42,13 @@ A published report folder keeps `measurements.tsv` and `run.tsv`; `python3 -I be
 `--plan publish` times every tool fresh: each peer at its three lane levels and one level between each pair, the size ladders of gzip, BGZF and zstd, and small items for zlib, raw DEFLATE and zstd. `--plan dev` times a new zipir build beside its comparators, one batch per input: zipir's three presets, the codec's anchor at every level a position reads it at, the fast comparator, and in each decode batch the fastest streaming decoder; every other peer comes from the store, as context only, so every position is still read inside one batch. It also re-times a few stored peers (`--sentinels`, 6 by default) to show how far the machine has moved since. A stopped run continues with `--resume RUN` and repeats no finished batch; anything not timed is listed in the run's `missing.tsv`, and the run exits with status 1. Every run records the commit, each input's SHA-256, each tool's binary, and the engine's own files by hash.
 
 [`tools/bench.sh`](../tools/README.md) times one peer quickly while it is being added; it makes no published number.
+
+## What the next run adds
+
+The published run leaves three things to improve, and `--plan publish-next` does them:
+
+- **At least 5 rounds a batch.** Some of the published run's batches had 3, and the widest gaps between two batches of the same command are among them.
+- **A comparator at every ladder rung.** The published ladders time zipir beside the codec's anchor at the middle lane only, so only `even` has a scaling claim. The next run times each lane's comparator beside zipir at every rung up to 64 MiB, so every preset's scaling is compared inside one batch.
+- **Equal speed inside one batch.** Each curve batch also holds the comparator at its lane levels, so the size at zipir's speed is read from levels timed together with zipir, with no step through another batch.
+
+`measure.py plan --plan publish-next` prints its time from earlier measurements on the host: about an hour of measuring run, against 53 minutes for `--plan publish`, before the preparation of a new commit. Keeping the 256 MiB rungs with their comparators would add about 25 minutes.

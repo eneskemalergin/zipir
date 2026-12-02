@@ -123,6 +123,16 @@ PLANS = {
         "items": "public", "items_formats": ["zlib", "deflate", "zstd"], "items_cap": "1M",
         "fresh": True, "published": True,
     },
+    "publish-next": {
+        "about": "the next publication set, proposed: publish with at least 5 rounds a batch, and every ladder rung up to "
+                 "64 MiB timed for zipir beside its comparator in each lane (the fast comparator, else the anchor), so "
+                 "scaling compares inside each batch; the 256 MiB rungs are left out",
+        "tier": "prime", "size": "cut", "warmup": 1, "target": 3.0, "rounds_min": 5, "rounds_max": 10,
+        "shapes": "core", "curves": "core", "curve_levels": "between", "ladder": "core", "ladder_peers": "comparators",
+        "ladder_formats": ["gzip", "bgzf", "zstd"], "ladder_rounds_max": 6, "ladder_from": 1 << 20, "ladder_to": 64 << 20,
+        "items": "public", "items_formats": ["zlib", "deflate", "zstd"], "items_cap": "1M",
+        "fresh": True, "published": True,
+    },
     "publish-check": {
         "about": "the publish plan's settings on three core shapes, to check its estimate against a real run",
         "tier": "prime", "size": "cut", "warmup": 1, "target": 3.0, "rounds_min": 3, "rounds_max": 15,
@@ -406,7 +416,7 @@ def plan_subjects(spec):
                     for t, p in sorted(peers.items()) if p["format"] == fmt]
             groups.append((part, f"decompress.{fmt}.{shape}.{plain['size']}.{r['encoder']}-{r['level']}", subs))
 
-    comps = plan_comparators(peers) if spec.get("pairs") or spec.get("curves") else {}
+    comps = plan_comparators(peers) if spec.get("pairs") or spec.get("curves") or spec.get("ladder_peers") == "comparators" else {}
     if spec.get("pairs"):
         # one batch per input holding zipir's presets and its comparators, timed together on every run, so every
         # position of a zipir-only run is read inside one batch; every other peer is read from the store
@@ -462,12 +472,17 @@ def plan_subjects(spec):
                 continue
             for fmt in [f for f in formats if f in ladder_formats]:
                 for lane in lane_names:
-                    # zipir's preset in every lane; the peers in the middle lane only (scaling, not ranking)
+                    # zipir's preset in every lane; with ladder_peers "comparators", beside it the comparator its position
+                    # in that lane is read against (the fast comparator, else the anchor at the lane's level), so every
+                    # rung compares inside its batch; otherwise peers in the middle lane only (scaling, not ranking)
+                    if spec.get("ladder_peers") == "comparators":
+                        cmp_tool = comps.get(fmt, (None, None))[0] if lane == lane_names[0] else anchors.get(fmt)
+                        keep = lambda t, cmp_tool=cmp_tool: t.startswith("zipir-") or t == cmp_tool
+                    else:
+                        keep = lambda t, lane=lane: t.startswith("zipir-") or (lane == lane_names[1] and (
+                            spec.get("ladder_peers") != "anchor" or t == anchors.get(fmt)))
                     subs = [Subject("ladder", t, "compress", p["lanes"][lane], lane, p, rung, rung, fmt)
-                            for t, p in compressors(fmt)
-                            if (t.startswith("zipir-") or (lane == lane_names[1] and (spec.get("ladder_peers") != "anchor"
-                                                                                       or t == anchors.get(fmt))))
-                            and p["lanes"][lane] not in ("-", "")]
+                            for t, p in compressors(fmt) if keep(t) and p["lanes"][lane] not in ("-", "")]
                     groups.append(("ladder", f"compress.{fmt}.{shape}.{rung['size']}.{lane}", subs))
             decode_groups(shape, rung, "ladder", only_middle=True, only_formats=ladder_formats)
     # small items: each set of the plan's sets compressed and decoded item by item, every item its own stream,
@@ -962,11 +977,12 @@ def run(name, spec, groups, cpu, jobs, zipir=None, sentinels=(), resume=None, ch
 
 
 def same_build_sources(commit, head):
-    """Whether `commit` and `head` hold the same files a tool build reads (zipir's sources and build files, tools/):
-    a commit that touched only the engine or the docs keeps every installed tool valid."""
+    """Whether `commit` and `head` hold the same files a peer's build reads, tools/ (its adapters, the pinned versions
+    and the build scripts): a commit that touched only zipir's own sources, the engine or the docs keeps every installed
+    peer valid. zipir's own adapters read src/ as well, but they are built per run and never pass through this gate."""
     if not commit:
         return False
-    r = subprocess.run(["git", "diff", "--quiet", commit, head, "--", "src", "build.zig", "build.zig.zon", "tools"], cwd=ROOT)
+    r = subprocess.run(["git", "diff", "--quiet", commit, head, "--", "tools"], cwd=ROOT)
     return r.returncode == 0
 
 
