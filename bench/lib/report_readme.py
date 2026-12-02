@@ -150,6 +150,13 @@ def preset_sentence(cs, lead):
     return s
 
 
+def findings(r):
+    """The report's findings in reading order, the sentences this README lists and report.json stores."""
+    S = sentences(r)
+    return [s for s in (S["presets_deflate"], S["presets_bgzf"], S["presets_zstd"], S["fast"], S["decode"],
+                        S["memory"], S["scaling"], S["items"], S["incompressible"]) if s]
+
+
 def sentences(r):
     """The page's findings, one sentence or two per subject, every number from report.json."""
     codecs = r["codecs"]
@@ -264,11 +271,9 @@ def readme(r, here):
            "  - **Small items**: *five sets of independent items ([`../corpus/sets.tsv`](../corpus/sets.tsv))*",
            f"- `results`: *[`measurements.tsv`](measurements.tsv) holds every measured row; [`report.json`](report.json) what this page and its figures are drawn from*\n"]
 
-    # Findings
-    S = sentences(r)
+    # Findings: report.json carries them (report_data.py stores findings(r)), so the page and this README say the same
     out.append("## Findings\n")
-    out.append("\n".join(f"- {s}" for s in (S["presets_deflate"], S["presets_bgzf"], S["presets_zstd"], S["fast"], S["decode"],
-                                               S["memory"], S["scaling"], S["items"], S["incompressible"]) if s) + "\n")
+    out.append("\n".join(f"- {s}" for s in (r.get("findings") or findings(r))) + "\n")
     out.append(f"Each figure is the median over the {len(m['compressible'])} compressible shapes of a ratio between two tools timed in the same batch, with the 10th to 90th percentile over shapes beside it in the tables. A position is level when its median is within its pair's within-batch noise of 1.\n")
 
     # At a glance

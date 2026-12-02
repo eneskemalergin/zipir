@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Build or link the comparison peers and the bgzip BGZF oracle into ignored tools/.local/installs
 # and tools/bin. C and host CLIs stay native programs; Zig and Rust adapters use the path CLI.
-# Host gzip and pigz are not copied. Source builds use a /tmp/zipir-tools.* work directory and
-# never a global prefix; native engines must not link Fedora libdeflate, ISA-L, or zlib.
+# Host gzip and pigz are not copied. Source builds use a zipir-tools.* work directory under $TMPDIR
+# (default /var/tmp) and never a global prefix; native engines must not link Fedora libdeflate, ISA-L,
+# or zlib.
 
 set -euo pipefail
 # shellcheck source=tools/common.sh
@@ -23,7 +24,7 @@ usage() {
         '' \
         'Linux x86_64 only. Host gzip and pigz stay at /usr/bin. libdeflate, igzip, and zlib-ng' \
         'are native CLIs under ignored tools/.local/. TOOL_JOBS defaults to 2; KEEP_TOOL_WORK=1' \
-        'keeps the /tmp work directory.'
+        'keeps the work directory.'
 }
 
 cleanup_extra() {

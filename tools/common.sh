@@ -84,12 +84,12 @@ require_linux_x64() {
     [[ "$(uname -s)" == Linux && "$(uname -m)" == x86_64 ]] || die "${0##*/} supports Linux x86_64 only"
 }
 
-# Scratch space under $TMPDIR (default /tmp). On exit its top-level files are removed one by one and
+# Scratch space under $TMPDIR (default /var/tmp, on disk: /tmp is often memory). On exit its top-level files are removed one by one and
 # the directory is removed only if that leaves it empty; nothing is deleted recursively, so build
 # trees stay there and their path is printed. KEEP_TOOL_WORK=1 keeps everything. A script
 # may define cleanup_extra for its own state.
 make_work() {
-    [[ -n "$WORK" ]] || WORK="$(mktemp -d "${TMPDIR:-/tmp}/zipir-$1.XXXXXX")"
+    [[ -n "$WORK" ]] || WORK="$(mktemp -d "${TMPDIR:-/var/tmp}/zipir-$1.XXXXXX")"
     WORK_MADE="$WORK"
 }
 

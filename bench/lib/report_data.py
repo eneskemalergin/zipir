@@ -58,6 +58,13 @@ def stat(xs, digits=4):
     return {k: round(v, digits) for k, v in s.items()} if s else None
 
 
+def pair_standing(ratio, noise):
+    """One pair on one shape: level when |ratio - 1| is within the pair's within-batch noise, else ahead or behind."""
+    if ratio is None or noise is None:
+        return None
+    return "level" if abs(ratio - 1) <= noise else "ahead" if ratio > 1 else "behind"
+
+
 def standing(pos, noise):
     """Where a position stands: level when its median is within its median within-batch pair noise of 1, else ahead
     (above 1: the comparator is slower, or writes more) or behind. The p10 to p90 range is given beside it."""
@@ -89,7 +96,10 @@ def preset_block(shapes, preset, comp, lanes):
         "memory": stat([s["comparator_rss"] / s["zipir_rss"] for s in main if s["zipir_rss"]]),
         "memory_net": stat([s["comparator_rss_net"] / s["zipir_rss_net"] for s in main if s["zipir_rss_net"] and s["comparator_rss_net"]]),
         "noise": stat([s["noise"] for s in main]),
-        "shapes": [{k: (round(v, 4) if isinstance(v, float) else v) for k, v in s.items() if k != "batch"} for s in shapes],
+        "shapes": [{**{k: (round(v, 4) if isinstance(v, float) else v) for k, v in s.items() if k != "batch"},
+                    "time_standing": pair_standing(s["time"], s["noise"]),
+                    **({"equal_speed_standing": pair_standing(s.get("equal_speed"), s["noise"])} if preset != "fast" else {})}
+                   for s in shapes],
     }
     block["time"]["standing"] = standing(block["time"], block["noise"])
     if preset != "fast":
@@ -146,17 +156,23 @@ def decode_block(rows, fmt, lanes):
         for r in rs:
             if r is not z and ag.net_wall(r):
                 ratios[r["tool"]].append(ag.net_wall(r) / ag.net_wall(z))
+                tr, nz = ag.net_wall(r) / ag.net_wall(z), max(ag.iqr_share(r) or 0, ag.iqr_share(z) or 0)
                 per_shape[r["tool"]].append({"shape": z["shape"], "input": f"{z['input_encoder']} {z['input_level']}",
-                                             "time": round(ag.net_wall(r) / ag.net_wall(z), 4)})
+                                             "time": round(tr, 4), "noise": round(nz, 4), "standing": pair_standing(tr, nz)})
                 noise[r["tool"]].append(max(ag.iqr_share(r) or 0, ag.iqr_share(z) or 0))
                 peer_rss[r["tool"]].append(r["rss"])
                 peer_rss_net[r["tool"]].append(ag.rss_net(r))
     if not zmbs:
         return None
+    peers = [{"tool": t, "mode": lanes.get(t, {}).get("decode", "streaming"),
+              "time": {**stat(v), "standing": standing(stat(v), stat(noise[t]))}, "noise": stat(noise[t]), "shapes": per_shape[t],
+              "rss": stat(peer_rss[t], 0), "rss_net": stat(peer_rss_net[t], 0)} for t, v in sorted(ratios.items())]
+    stream = [q for q in peers if q["mode"] == "streaming"]
+    fastest = min(stream, key=lambda q: q["time"]["median"]) if stream else None
+    # the codec's decode standing: zipir against its fastest streaming decoder
     return {"inputs": sorted(inputs), "zipir": {"mbs": stat(zmbs, 1), "rss": stat(zrss, 0), "rss_net": stat(zrss_net, 0)},
-            "peers": [{"tool": t, "mode": lanes.get(t, {}).get("decode", "streaming"),
-                       "time": {**stat(v), "standing": standing(stat(v), stat(noise[t]))}, "noise": stat(noise[t]), "shapes": per_shape[t],
-                       "rss": stat(peer_rss[t], 0), "rss_net": stat(peer_rss_net[t], 0)} for t, v in sorted(ratios.items())]}
+            "standing": {"tool": fastest["tool"], "time": fastest["time"]["median"], "standing": fastest["time"]["standing"]} if fastest else None,
+            "peers": peers}
 
 
 def memory_block(rows, fmt):
@@ -379,7 +395,10 @@ def build_report(run):
             "rounds": ({"min": min(rounds), "max": max(rounds), "share_at_min": round(sum(n == min(rounds) for n in rounds) / len(rounds), 3)}
                        if rounds else None),
             "ghz_median": round(ag.median(ghz), 3) if ghz else None}
-    return {"meta": meta, "tools": {t: ag.short(t) for t in sorted({r["tool"] for r in rows})}, "codecs": codecs}, measured_rows(rows)
+    report = {"meta": meta, "tools": {t: ag.short(t) for t in sorted({r["tool"] for r in rows})}, "codecs": codecs}
+    import report_readme
+    report["findings"] = report_readme.findings(report)  # the README's words, so the page needs to compute none
+    return report, measured_rows(rows)
 
 
 def main():

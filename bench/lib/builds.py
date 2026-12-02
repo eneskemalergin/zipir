@@ -132,8 +132,17 @@ def adapter_hash(key):
         rows = sorted(zip(names, blobs))
     else:
         commit = key.split("@", 1)[1].split("+")[0]
-        rows = sorted((line.split("\t", 1)[1], line.split()[2])
-                      for line in git("ls-tree", "-r", commit, "--", *ADAPTER_SOURCES).splitlines())
+        try:
+            listing = git("ls-tree", "-r", commit, "--", *ADAPTER_SOURCES)
+        except subprocess.CalledProcessError:
+            # the commit is gone from the repository: a build made from it keeps its adapters in one directory
+            # named by their hash, and that copy is the record of the sources they were built from
+            made = sorted((BUILDS / key.split("@", 1)[1]).glob("adapters-*"))
+            if len(made) == 1:
+                return made[0].name.removeprefix("adapters-")
+            raise SystemExit(f"{key}: its commit is not in this repository and its build holds "
+                             f"{len(made) or 'no'} adapter directories, so its adapter sources are unknown") from None
+        rows = sorted((line.split("\t", 1)[1], line.split()[2]) for line in listing.splitlines())
     return hashlib.sha256("".join(f"{n} {b}\n" for n, b in rows).encode()).hexdigest()[:8]
 
 

@@ -149,6 +149,23 @@ def load_index():
     return rows
 
 
+def require_catalogued(subs):
+    """The inputs of `subs` that the run must refuse, each with its reason: its shape or set is not in the catalogue
+    (build.Manifest: bench/corpus and the data directory's local rows), or its file's size is not the size its index
+    row recorded when it was built."""
+    man = build.Manifest()
+    ids = set(man.shapes) | set(man.sets)
+    bad = {}
+    for s in subs:
+        r = s.inp
+        path = DATA / r["path"]
+        if r["id"] not in ids:
+            bad[r["path"]] = f"{r['path']}: `{r['id']}` is in no catalogue manifest"
+        elif r.get("bytes") and path.exists() and path.stat().st_size != int(r["bytes"]):
+            bad[r["path"]] = f"{r['path']}: {path.stat().st_size:,} bytes on disk, {int(r['bytes']):,} when built"
+    return sorted(bad.values())
+
+
 def load_peers(tier):
     allowed = TIER_ORDER[:TIER_ORDER.index(tier) + 1]
     peers, lane_names = build.load_peers()
@@ -395,6 +412,12 @@ def plan_subjects(spec):
     if absent:
         raise SystemExit(f"{len(absent)} inputs of this plan are in index.tsv but not on disk, e.g. {absent[0]}; "
                          "rebuild with bench/lib/build.py build")
+    # and every input belongs to the catalogue (bench/corpus and the data directory's local rows) as built: an index row
+    # whose shape or set the catalogue no longer lists, or a file whose size differs from its index row, is refused
+    uncatalogued = require_catalogued(subs)
+    if uncatalogued:
+        raise SystemExit(f"{len(uncatalogued)} inputs of this plan are not in the data catalogue as built, e.g. {uncatalogued[0]}; "
+                         "a run times only catalogued inputs: rebuild with bench/lib/build.py build, or add the shape to bench/corpus")
     for s in subs:
         s.twin = s.twin_of()
     attach_commands(subs + [s.twin for s in subs])

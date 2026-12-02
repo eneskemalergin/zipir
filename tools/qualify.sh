@@ -20,7 +20,7 @@ usage() {
         '' \
         'Stdin, concatenation, truncation, and corruption checks run on sanity files only.' \
         'Compressors of every format must write output the reference decodes to the input.' \
-        'Blocking failures fail the tool. KEEP_TOOL_WORK=1 keeps the /tmp work directory.'
+        'Blocking failures fail the tool. KEEP_TOOL_WORK=1 keeps the work directory.'
 }
 
 TOOL="" LEVELS="" CHECKS="" CAT="" CLS="" FILE="" ST=0 ERR="" BLOCKING_FAILS=0
