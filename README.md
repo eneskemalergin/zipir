@@ -1,8 +1,11 @@
 <!-- markdownlint-disable MD033 MD041 -->
 
 <div align="center">
-  <img src="assets/logo-readme.svg" alt="Zipir logo" width="170">
-  <!-- <h1>ZIPIR</h1> -->
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/logo-readme-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="assets/logo-readme-light.svg">
+    <img src="assets/logo-readme-light.svg" alt="zipir logo: a zipper of data cells closing under an amber slider, above the name zipir" width="170">
+  </picture>
   <p><strong>Streaming compression for Zig, in fixed memory.</strong></p>
   <p>
     <a href="https://github.com/eneskemalergin/zipir/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/eneskemalergin/zipir/ci.yml?branch=main&amp;style=flat-square&amp;label=CI&amp;logo=githubactions" alt="CI status"></a>
@@ -93,7 +96,7 @@ The [wiki](https://github.com/eneskemalergin/zipir/wiki/Home) holds the guides a
 
 ## License
 
-MIT. See [LICENSE](LICENSE). Notices for third-party work zipir derives from are in [NOTICE](NOTICE).
+MIT. See [LICENSE](LICENSE). Notices for third-party work zipir derives from are in [NOTICE](NOTICE). The logo files in `assets/` adapt the Zig logo and are licensed CC BY-SA 4.0, as `NOTICE` details.
 
 ---
 

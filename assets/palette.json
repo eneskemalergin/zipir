@@ -1,0 +1,308 @@
+{
+  "source": "Zenteomics Toolchain scheme",
+  "figure_roles": [
+    "zipir",
+    "peers",
+    "comparator",
+    "free",
+    "free",
+    "free",
+    "free",
+    "free"
+  ],
+  "fonts": {
+    "display": "Inter",
+    "data": "JetBrains Mono"
+  },
+  "figure": {
+    "text": {
+      "font": "JetBrains Mono",
+      "size": 11,
+      "ticks": "muted",
+      "labels": "subtle",
+      "emphasis": "ink",
+      "emphasis_weight": 500
+    },
+    "series": {
+      "zipir": {
+        "slot": 0,
+        "line": 2.5,
+        "marker": 5,
+        "marker_selected": 6.5,
+        "opacity": 1
+      },
+      "comparator": {
+        "slot": 2,
+        "line": 2,
+        "marker": 4.5,
+        "opacity": 1
+      },
+      "peers": {
+        "slot": 1,
+        "line": 1.2,
+        "marker": 3.2,
+        "opacity": 0.75
+      }
+    },
+    "marker_ring": {
+      "colour": "surface",
+      "width": 2
+    },
+    "grid": {
+      "colour": "grid",
+      "width": 1
+    },
+    "axis": {
+      "colour": "rule",
+      "width": 1
+    },
+    "leader": {
+      "colour": "rule",
+      "width": 1
+    },
+    "rules": [
+      "Label series at their ends, in text colours; the legend sits under the figure and repeats what the marks mean.",
+      "Speed, memory and input-size axes are logarithmic; compression ratio is linear.",
+      "Light and dark are drawn separately from their own palettes, never one inverted into the other.",
+      "Positions are signed, plus always meaning zipir ahead, with the word beside the number."
+    ]
+  },
+  "text_rule": "Text on the surface uses ink, muted or subtle, never a series colour. A label goes beside its mark in ink; inside a mark only where categorical_labels says text_inside (4.5:1), or for large text where large_text_inside (3:1).",
+  "line_rule": "A line a reader must see (an axis, a span, a leader from a label to its mark) uses rule, 3:1 or more on the surface and on a card. grid, line and line_strong are below 3:1 on purpose: grid for gridlines, line and line_strong for borders and dividers of the page.",
+  "dark": {
+    "surface": "#151515",
+    "card": "#1c1b19",
+    "raised": "#262420",
+    "ink": "#f4eed7",
+    "muted": "#a39b88",
+    "subtle": "#b8b09b",
+    "trace": "#8a8372",
+    "ramp": [
+      "#363432",
+      "#60584e",
+      "#938470",
+      "#ccb597",
+      "#ffe8c9"
+    ],
+    "accent": "#f7a41d",
+    "accent_hi": "#ffbc4a",
+    "accent_text": "#f7a41d",
+    "ok": "#39ced9",
+    "warn": "#fad12f",
+    "fail": "#ee3e76",
+    "grid": "rgba(244, 238, 215, 0.07)",
+    "line": "rgba(247, 164, 29, 0.11)",
+    "line_strong": "rgba(247, 164, 29, 0.26)",
+    "rule": "#6c6a61",
+    "accent_soft": "rgba(247, 164, 29, 0.1)",
+    "categorical": [
+      "#f7a41d",
+      "#aeaba2",
+      "#738ac5",
+      "#73cbfa",
+      "#aeca8d",
+      "#c3776d",
+      "#199b97",
+      "#db9bc9"
+    ],
+    "sequential": [
+      "#372f2a",
+      "#544235",
+      "#74553c",
+      "#946a3e",
+      "#b5803b",
+      "#d49733",
+      "#f2b121",
+      "#ffcf6d",
+      "#ffefd1"
+    ],
+    "diverging": [
+      "#98d3ff",
+      "#4db2ec",
+      "#558cb2",
+      "#51687b",
+      "#484742",
+      "#746350",
+      "#a1805b",
+      "#d09f64",
+      "#ffc073"
+    ]
+  },
+  "light": {
+    "surface": "#f5f2ea",
+    "card": "#fcfbf9",
+    "raised": "#e4dfd2",
+    "ink": "#151515",
+    "muted": "#5a554c",
+    "subtle": "#5a554c",
+    "trace": "#4a453e",
+    "ramp": [
+      "#ddd9d6",
+      "#bdb1a7",
+      "#9c8876",
+      "#755c44",
+      "#473016"
+    ],
+    "accent": "#b66c11",
+    "accent_hi": "#c17d10",
+    "accent_text": "#925300",
+    "ok": "#267a67",
+    "warn": "#954a04",
+    "fail": "#740058",
+    "grid": "rgba(21, 21, 21, 0.07)",
+    "line": "rgba(146, 83, 0, 0.14)",
+    "line_strong": "rgba(146, 83, 0, 0.3)",
+    "rule": "#898884",
+    "accent_soft": "rgba(146, 83, 0, 0.08)",
+    "categorical": [
+      "#b66c11",
+      "#67635b",
+      "#005486",
+      "#9770a5",
+      "#7f3c34",
+      "#4a8b62",
+      "#a45b79",
+      "#788347"
+    ],
+    "sequential": [
+      "#e8e2d9",
+      "#dac6ae",
+      "#d1aa7d",
+      "#c88c49",
+      "#bf6d04",
+      "#9b5b23",
+      "#764a2c",
+      "#533b2d",
+      "#332a27"
+    ],
+    "diverging": [
+      "#026689",
+      "#078ab9",
+      "#6facd0",
+      "#b1cee1",
+      "#f4f0eb",
+      "#dec6b2",
+      "#c59d79",
+      "#aa7542",
+      "#8c5001"
+    ]
+  },
+  "categorical_labels": {
+    "dark": [
+      {
+        "colour": "#f7a41d",
+        "label": "#151515",
+        "contrast": 8.94,
+        "text_inside": true,
+        "large_text_inside": true
+      },
+      {
+        "colour": "#aeaba2",
+        "label": "#151515",
+        "contrast": 7.95,
+        "text_inside": true,
+        "large_text_inside": true
+      },
+      {
+        "colour": "#738ac5",
+        "label": "#151515",
+        "contrast": 5.37,
+        "text_inside": true,
+        "large_text_inside": true
+      },
+      {
+        "colour": "#73cbfa",
+        "label": "#151515",
+        "contrast": 10.13,
+        "text_inside": true,
+        "large_text_inside": true
+      },
+      {
+        "colour": "#aeca8d",
+        "label": "#151515",
+        "contrast": 10.12,
+        "text_inside": true,
+        "large_text_inside": true
+      },
+      {
+        "colour": "#c3776d",
+        "label": "#151515",
+        "contrast": 5.37,
+        "text_inside": true,
+        "large_text_inside": true
+      },
+      {
+        "colour": "#199b97",
+        "label": "#151515",
+        "contrast": 5.37,
+        "text_inside": true,
+        "large_text_inside": true
+      },
+      {
+        "colour": "#db9bc9",
+        "label": "#151515",
+        "contrast": 8.3,
+        "text_inside": true,
+        "large_text_inside": true
+      }
+    ],
+    "light": [
+      {
+        "colour": "#b66c11",
+        "label": "#151515",
+        "contrast": 4.47,
+        "text_inside": false,
+        "large_text_inside": true
+      },
+      {
+        "colour": "#67635b",
+        "label": "#ffffff",
+        "contrast": 5.98,
+        "text_inside": true,
+        "large_text_inside": true
+      },
+      {
+        "colour": "#005486",
+        "label": "#ffffff",
+        "contrast": 8.04,
+        "text_inside": true,
+        "large_text_inside": true
+      },
+      {
+        "colour": "#9770a5",
+        "label": "#151515",
+        "contrast": 4.5,
+        "text_inside": true,
+        "large_text_inside": true
+      },
+      {
+        "colour": "#7f3c34",
+        "label": "#ffffff",
+        "contrast": 8.08,
+        "text_inside": true,
+        "large_text_inside": true
+      },
+      {
+        "colour": "#4a8b62",
+        "label": "#151515",
+        "contrast": 4.49,
+        "text_inside": false,
+        "large_text_inside": true
+      },
+      {
+        "colour": "#a45b79",
+        "label": "#ffffff",
+        "contrast": 4.83,
+        "text_inside": true,
+        "large_text_inside": true
+      },
+      {
+        "colour": "#788347",
+        "label": "#151515",
+        "contrast": 4.47,
+        "text_inside": false,
+        "large_text_inside": true
+      }
+    ]
+  }
+}
