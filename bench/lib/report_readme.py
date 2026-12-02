@@ -289,11 +289,11 @@ def readme(r, here):
             b = c["presets"][p]
             eq = b.get("equal_speed")
             out.append(f"| {c['name']} | {p} | {b['comparator']['label']} | {x(b['time']['median'])} | {x(b['time']['p10'])} | {x(b['time']['p90'])} | "
-                       f"{b['size']['median']:.3f} | {f'{eq['median']:.3f}' if eq else '-'} | {x(b['memory']['median'], 1)} | {b['time']['standing']} |")
+                       f"{b['size']['median']:.3f} | {f'{eq['median']:.3f}' if eq else '-'} | {x(b['memory']['median'], 1)} | {(eq if p != "fast" and eq else b['time'])['standing']} |")
     out.append("")
     out.append("- Every column is a multiple of zipir's figure: time and memory above 1x and size above 1 put zipir ahead. Time and size are the median shape's; p10 and p90 bound the middle 80% of shapes.")
     out.append("- Size at zipir's speed is the comparator's output read from all its measured levels at zipir's speed, over the shapes where two of its levels bracket zipir's speed; where zipir is faster or slower than every level, the shape is named under the preset's figure instead. Memory is whole-process peak RSS, the program and its libraries included: about 0.6 MiB for statically linked zipir on an empty input, 1.6 to 2.7 MiB for the dynamically linked peers. zipir allocates its fixed workspace before it reads any input, so subtracting the empty-input run would remove its working memory and not the peers'; this page does not subtract it.")
-    out.append("- Standing is on time: level when the median is within the pair's within-batch noise of 1x.\n")
+    out.append("- Standing is fast's time and even's and dense's size at zipir's speed, each level when its median is within the pair's within-batch noise of 1x.\n")
 
     zrows = ["| Codec | Preset | zipir MB/s | p10 | p90 | zipir ratio |", "| --- | --- | ---: | ---: | ---: | ---: |"]
     for c in codecs:

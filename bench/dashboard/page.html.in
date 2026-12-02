@@ -72,7 +72,7 @@ section, footer { scroll-margin-top: 76px; }
 .detail h2 { min-height: 2.5em; }
 .detail #f-detail { min-height: 3.1em; margin-bottom: 8px; }
 .frontier-row { margin-top: 30px; }
-.matrix { display: grid; grid-template-columns: 84px repeat(3, minmax(0, 1fr)); gap: 8px; }
+.matrix { display: grid; grid-template-columns: 84px repeat(4, minmax(0, 1fr)); gap: 8px; }
 .matrix .colhead { font-size: 11.5px; color: var(--muted); padding: 0 2px 4px; line-height: 1.3; }
 .matrix .colhead b { color: var(--ink); font-weight: 600; font-size: 16px; display: block; font-family: "JetBrains Mono", monospace; }
 .matrix .colhead .u { display: block; font-family: "JetBrains Mono", monospace; margin-top: 2px; }
@@ -160,6 +160,18 @@ svg.chart .row:hover rect.hit, svg.chart .row:focus rect.hit { fill: var(--accen
 .legend i.open { width: 9px; height: 9px; border-radius: 50%; background: transparent !important; border: 1.5px solid var(--muted); }
 .legend i.sq { width: 9px; height: 9px; border-radius: 1.5px; background: transparent !important; border: 2px solid var(--muted); }
 .legend i.tick { width: 2px; height: 12px; }
+.incompressible { margin-top: 22px; }
+.findings { margin-top: 0; } .findings h3 { margin-top: 0; } .findings code { font-family: "JetBrains Mono", monospace; font-size: 13px; } .findings ul { margin: 6px 0 0 18px; padding: 0; } .findings li { margin: 0 0 8px; line-height: 1.5; font-size: 14px; }
+.scale i.sw { display: inline-block; width: 12px; height: 12px; border-radius: 2px; margin-left: 10px; vertical-align: -1px; }
+.incompressible h3 { font-size: 15px; }
+.itab { border-collapse: collapse; font-family: "JetBrains Mono", monospace; font-size: 12px; }
+.itab th { text-align: left; font-weight: 500; color: var(--muted); padding: 4px 14px 4px 0; }
+.itab td { padding: 4px 14px 4px 0; vertical-align: top; }
+.itab td { color: var(--ink); } .itab td.n { text-align: right; }
+.itab th { font-size: 11px; }
+.cell .pname { display: none; font-family: "JetBrains Mono", monospace; font-size: 11px; color: var(--muted); margin-bottom: 2px; }
+.cell .spread { font-family: "JetBrains Mono", monospace; font-size: 11.5px; color: var(--muted); margin-top: 2px; }
+.rowname .what { display: block; font-size: 11px; color: var(--muted); font-weight: 400; white-space: normal; }
 .ytitle { font-size: 11px; color: var(--muted); margin: 6px 0 0; }
 .legend i.triangle, .legend i.triangle-down, .legend i.diamond, .legend i.cross, .legend i.hexagon, .legend i.pentagon { width: 10px; height: 10px; border-radius: 0; background: var(--field); }
 .legend i.triangle { clip-path: polygon(50% 0, 100% 100%, 0 100%); }
@@ -200,14 +212,15 @@ footer pre { white-space: pre-wrap; font-size: 12px; }
 @media (max-width: 1100px) { .multiples { grid-template-columns: repeat(2, minmax(0, 1fr)); } .sel { display: none; } }
 @media (max-width: 980px) {
   .md, .codec, .multiples { grid-template-columns: minmax(0, 1fr); }
-  .matrix { grid-template-columns: 74px repeat(3, minmax(0, 1fr)); gap: 6px; }
+  .matrix { grid-template-columns: 74px repeat(4, minmax(0, 1fr)); gap: 6px; }
   .num { font-size: 19px; } h1 { font-size: 28px; } .wrap { padding: 0 16px; }
   .bar { gap: 12px; } .toggles label { display: none; }
 }
 @media (max-width: 600px) {
-  .matrix { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .matrix { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .matrix .corner { display: none; }
   .matrix .rowhead { grid-column: 1 / -1; margin-top: 8px; }
+  .matrix .colhead { display: none; } .cell .pname { display: block; }
   .matrix .colhead .d { display: none; }
   .word .wm svg { height: 20px; }
   .bar { flex-wrap: wrap; row-gap: 8px; }
@@ -223,7 +236,7 @@ footer pre { white-space: pre-wrap; font-size: 12px; }
 <body>
 <div class="top"><div class="wrap bar">
   <div class="word"><span class="icon" aria-hidden="true">__ICON__</span><span class="wm" role="img" aria-label="zipir">__WORDMARK__</span></div>
-  <nav aria-label="Sections"><a href="#standing">Standing</a><a href="#codec">Codec</a><a href="#shapes">Shapes</a><a href="#profile">Profile</a><a href="#run">How it ran</a></nav>
+  <nav aria-label="Sections"><a href="#standing">Standing</a><a href="#codec">Codec</a><a href="#shapes">Shapes</a><a href="#run">How it ran</a></nav>
   <div class="sel" id="sel" aria-label="Selection"></div>
   <div class="toggles">
     <span><label>Theme</label><span class="seg" id="t-theme"></span></span>
@@ -235,10 +248,13 @@ footer pre { white-space: pre-wrap; font-size: 12px; }
     <h1 id="h1">Where zipir stands against its peers</h1>
     <p class="standfirst" id="standfirst"></p>
     <p class="summary"><span id="summary"></span> <a href="#run">How it ran</a></p>
+    <p class="lede">Each cell places one preset of one codec against one fixed peer; plus means zipir is ahead. Select a cell to see every shape below.</p>
+    <div class="matrix" id="matrix" role="group" aria-label="Standing of every preset"></div>
+    <p class="note" id="matrix-note"></p>
     <div class="md">
       <div>
-        <p class="lede">Each cell places one preset of one codec against one fixed peer; plus means zipir is ahead. Select a cell to see every shape beside the matrix.</p>
-        <div class="matrix" id="matrix" role="group" aria-label="Standing of every preset"></div>
+        <div class="findings" id="findings"></div>
+        <div class="incompressible" id="incompressible"></div>
       </div>
       <div class="detail" aria-live="polite">
         <h2 id="f-head"></h2>
@@ -255,12 +271,14 @@ footer pre { white-space: pre-wrap; font-size: 12px; }
 
   <hr class="rule">
   <section id="codec">
-    <div class="section-head"><h2 id="c-head">Codec</h2><span class="seg" id="c-fmt" aria-label="Codec"></span></div>
+    <div class="section-head"><h2 id="c-head">Codec</h2></div>
+    <p class="note" id="c-context"></p>
     <div class="codec">
       <div class="wide"><h3 id="d-head">Decompression</h3><p class="finding" id="d-find"></p><p class="note" id="d-detail"></p><div id="decode"></div><div class="legend" id="d-legend"></div></div>
       <div><h3 id="m-head">Peak memory</h3><p class="finding" id="m-find"></p><p class="note" id="m-detail"></p><div id="memory"></div><div class="legend" id="m-legend"></div></div>
       <div><h3 id="s-head">Scaling with input size</h3><p class="finding" id="s-find"></p><p class="note" id="s-detail"></p>
         <div id="scaling"></div><div class="legend" id="s-legend"></div></div>
+      <div class="wide"><h3 id="i-head">Small items, one at a time</h3><p class="finding" id="i-find"></p><p class="note" id="i-detail"></p><div id="items"></div><div class="legend" id="i-legend"></div></div>
     </div>
   </section>
 
@@ -268,7 +286,7 @@ footer pre { white-space: pre-wrap; font-size: 12px; }
   <section id="shapes">
     <h2 id="g-head">Every shape</h2>
     <p class="standfirst" id="g-sub"></p>
-    <p class="lede">zipir's position on every shape, codec and preset, and its decompression against the fastest streaming peer. Select a shape or a cell to open its profile below.</p>
+    <p class="lede">zipir's position on every shape, codec and preset, and its decompression against the fastest streaming peer. Select a shape or a cell to show it in the frontier at the top.</p>
     <div class="controls">
       <span><label>Shapes</label><span class="seg" id="g-family"></span></span>
     </div>
@@ -277,26 +295,17 @@ footer pre { white-space: pre-wrap; font-size: 12px; }
     <p class="fine" id="g-rank"></p>
   </section>
 
-  <section class="profile" id="profile" aria-live="polite">
-    <h2 id="p-head"></h2>
-    <p class="standfirst" id="p-sub"></p>
-    <div class="meta" id="p-meta"></div>
-    <p class="note" id="p-note"></p>
-    <div class="multiples" id="multiples"></div>
-  </section>
 
   <hr class="rule">
   <footer id="run">
     <h2>How it ran</h2>
     <div class="receipt mono" id="receipt" aria-label="Run receipt"></div>
     <dl>
-      <dt>speed</dt><dd>Wall time net of each subject's start-up twin (the same command on an empty input), so it holds the kernel's share of the work: reads, writes, page faults. zipir and the comparator are compared only inside one zebrac batch, where they share the machine's load; a position is the comparator's time over zipir's there.</dd>
-      <dt>fast</dt><dd>The comparator's time over zipir fast's, less one, against the fastest first level: the streaming peer whose first level is fastest over every shape, the same for every shape of a codec. +19% is the comparator taking 19% longer.</dd>
-      <dt>even, dense</dt><dd>zipir's size at equal speed against the best peer, the streaming peer whose sweet spot writes the least: the bytes that peer would write at zipir's speed, read from its own levels on that shape, over zipir's, less one. +1.2% is zipir writing 1.2% less. Beside it, the comparator's own middle level (even) or sweet spot (dense) itself. A shape where zipir is faster or slower than every level of the comparator enters no median and is named.</dd>
-      <dt>figures</dt><dd>Each figure is the median over the compressible shapes, with the 10th to 90th percentile. The incompressible shapes (no codec compresses them) are shown apart and enter no median.</dd>
-      <dt>strip</dt><dd>Under each figure, one square per compressible shape, sorted from furthest behind to furthest ahead and coloured like the shape grid. Each square names its shape on hover.</dd>
-      <dt>decode</dt><dd>Each peer's time to decompress the same file as zipir, over zipir's, on the files the codec's reference encoder wrote at its levels. Decoders given the whole input and the output size are shown, not ranked.</dd>
-      <dt>memory</dt><dd>The whole process's peak resident set. Before any input a process already holds its runtime and shared libraries; the page states that baseline beside each peak.</dd>
+      <dt>speed</dt><dd>Wall time net of each command's start-up twin (the same command on an empty input). Every figure compares two tools timed in the same batch, where they share the machine's load.</dd>
+      <dt>fast</dt><dd>The comparator's time over zipir fast's, against the fastest first level. +19% is the comparator taking 19% longer.</dd>
+      <dt>even, dense</dt><dd>The bytes the best peer would write at zipir's speed, read from its own levels, over zipir's. +1.2% is zipir writing 1.2% less. A shape outside the range of the peer's levels has no figure and is named.</dd>
+      <dt>decode</dt><dd>The fastest streaming decoder's time over zipir's on the same files.</dd>
+      <dt>figures</dt><dd>The median over the compressible shapes, with the 10th to 90th percentile; data no codec compresses is shown apart.</dd>
       <dt>colour</dt><dd id="colour-def"></dd>
     </dl>
     <details><summary>Provenance</summary><pre class="mono" id="prov"></pre></details>
@@ -341,7 +350,7 @@ const list = xs => xs.length < 2 ? xs.join("") : xs.slice(0, -1).join(", ") + " 
 const count = n => ({ 2: "two", 3: "three", 4: "four", 5: "five" })[n] || String(n);
 const FAMILY = { sequencing: "sequencing", ms: "mass spectrometry", general: "general", edge: "incompressible (apart)" };
 const UNIT = { fast: "%", even: "%", dense: "%", decode: "%" };
-const COLHEAD = { fast: "speed against the fastest first level", even: "size against the best peer at equal speed", dense: "size against the best peer at equal speed" };
+const COLHEAD = { fast: "speed against the fastest first level", even: "size against the best peer at equal speed", dense: "size against the best peer at equal speed", decode: "speed against the fastest streaming decoder" };
 const DIV = { dark: ["#98d3ff", "#4db2ec", "#558cb2", "#51687b", "#484742", "#746350", "#a1805b", "#d09f64", "#ffc073"],
               light: ["#026689", "#078ab9", "#6facd0", "#b1cee1", "#f4f0eb", "#dec6b2", "#c59d79", "#aa7542", "#8c5001"] };
 
@@ -444,7 +453,8 @@ function legend(host, items) {
     s.appendChild(i); s.appendChild(document.createTextNode(label)); host.appendChild(s);
   }
 }
-function divColor(norm) { const steps = DIV[S.theme]; return steps[Math.max(0, Math.min(8, Math.round((norm + 1) * 4)))]; }
+// a standing's colour: amber zipir ahead, blue the comparator ahead, and level a mid grey that stays visible on the page
+function divColor(norm) { if (norm === 0) return S.theme === "light" ? "#c4bdae" : "#5c5850"; const steps = DIV[S.theme]; return steps[Math.max(0, Math.min(8, Math.round((norm + 1) * 4)))]; }
 function inkOn(hex) {
   const c = [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16) / 255).map(v => v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4);
   const L = 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
@@ -477,26 +487,64 @@ function strip(c) {
 function drawMatrix() {
   const m = $("matrix"); m.replaceChildren();
   m.appendChild(h("div", "corner"));
-  for (const p of D.presets) {
+  const cols = [...D.presets, "decode"];
+  for (const p of cols) {
     const c = h("div", "colhead"); c.appendChild(h("b", null, p)); c.appendChild(h("span", "d", COLHEAD[p]));
     c.appendChild(h("span", "u", "median shape, % ahead")); m.appendChild(c);
   }
   for (const f of D.formats) {
     m.appendChild(h("div", "rowhead", D.title[f]));
-    for (const p of D.presets) {
-      const c = V(f).standing[p];
+    for (const p of cols) {
+      const dec = p === "decode", c = dec ? (V(f).decode && V(f).decode.cell) : V(f).standing[p];
       const b = h("button", "cell"); b.type = "button"; b.dataset.k = `m:${f}:${p}`;
-      b.setAttribute("aria-pressed", String(f === S.fmt && p === S.preset));
+      b.setAttribute("aria-pressed", String(!dec && f === S.fmt && p === S.preset));
       if (!c) { b.appendChild(h("span", "empty", "not measured")); b.disabled = true; m.appendChild(b); continue; }
+      b.appendChild(h("div", "pname", p));  // shown on a narrow screen, where the column headers are out of sight
       const nm = h("div", "num", c.number); nm.appendChild(h("span", "w", c.word)); b.appendChild(nm);
       b.appendChild(h("div", "ctx", c.context));
+      b.appendChild(h("div", "spread", c.spread ? `${c.spread} over the shapes` : ""));
       b.appendChild(h("div", "sub", c.sub || ""));
       b.appendChild(strip(c));
-      b.setAttribute("aria-label", `${D.title[f]} ${p}: ${c.number} ${c.word} ${c.context}. ${c.headline}`);
-      b.addEventListener("click", () => select({ fmt: f, preset: p }));
+      b.setAttribute("aria-label", `${D.title[f]} ${p}: ${c.number} ${c.word} ${c.context}.${c.headline ? " " + c.headline : ""}`);
+      b.addEventListener("click", () => { if (dec) { select({ fmt: f }); goTo("codec"); } else select({ fmt: f, preset: p }); });
       m.appendChild(b);
     }
   }
+  // what the cells' words mean, and what happens on data no codec compresses
+  setText("matrix-note", `"level" means the median is within the pair's own noise of 1: the spread of the two tools' rounds inside one batch. `
+    + "Each strip is one square per compressible shape, sorted from furthest behind to furthest ahead.");
+  const inc = $("incompressible"); inc.replaceChildren();
+  const names = [...new Set(D.formats.flatMap(f => Object.values(V(f).incompressible || {}).flatMap(v => v.shapes.map(x => x.shape))))];
+  if (!names.length) return;
+  inc.appendChild(h("h3", null, `Data no codec compresses: ${list(names)}`));
+  inc.appendChild(h("p", "note", "zipir stores it. Each comparator's time and bytes over zipir's on it, apart from every figure above; above 1x the comparator takes longer or writes more."));
+  const t = h("table", "itab"), hr = h("tr");
+  for (const c of ["codec", "preset", "comparator", ...names.flatMap(n => [`${n} time`, `${n} bytes`])]) hr.appendChild(h("th", null, c));
+  const th = h("thead"); th.appendChild(hr); t.appendChild(th); const tb = h("tbody"); t.appendChild(tb);
+  for (const f of D.formats) for (const p of D.presets) {
+    const v = (V(f).incompressible || {})[p];
+    if (!v || !v.shapes.length) continue;
+    const tr = h("tr"); [D.title[f], p, v.comparator].forEach(x => tr.appendChild(h("td", null, x)));
+    for (const n of names) {
+      const x = v.shapes.find(y => y.shape === n);
+      tr.appendChild(h("td", "n", x ? `${nf(x.time, 2)}x` : "-"));
+      tr.appendChild(h("td", "n", x ? (Math.abs(x.size - 1) < 0.005 ? "1.00x" : `${nf(x.size, 2)}x`) : "-"));
+    }
+    tb.appendChild(tr);
+  }
+  inc.appendChild(t);
+}
+function drawFindings() {
+  const host = $("findings"); host.replaceChildren();
+  if (!D.findings || !D.findings.length) return;
+  host.appendChild(h("h3", null, "Findings"));
+  const ul = h("ul");
+  for (const f of D.findings) {
+    const li = h("li");
+    f.split("`").forEach((part, i) => li.appendChild(i % 2 ? h("code", null, part) : document.createTextNode(part)));
+    ul.appendChild(li);
+  }
+  host.appendChild(ul);
 }
 function headline() { setText("standfirst", D.h1[S.basis]); }
 
@@ -543,7 +591,7 @@ function drawGrid() {
     for (const id of rows) {
       const tr = h("tr"); tr.setAttribute("aria-selected", String(prof === id && !!S.shape));
       const td0 = h("td"); const nb = h("button", "rowname"); nb.type = "button"; nb.dataset.k = `r:${id}`;
-      nb.appendChild(h("b", null, id)); nb.title = D.shapes[id].shape;
+      nb.appendChild(h("b", null, id)); nb.appendChild(h("span", "what", D.shapes[id].shape)); nb.title = D.shapes[id].note || D.shapes[id].shape;
       nb.addEventListener("click", () => select({ shape: id }));
       td0.appendChild(nb); tr.appendChild(td0);
       for (const c of cols) {
@@ -566,10 +614,10 @@ function drawGrid() {
   t.appendChild(tb); host.appendChild(t);
   roving(t, "button.gc");
   const sc = $("g-scale"); sc.replaceChildren();
-  sc.appendChild(h("span", null, "a peer ahead"));
-  const ramp = h("span", "ramp"); DIV[S.theme].forEach(c => { const i = h("i"); i.style.background = c; ramp.appendChild(i); }); sc.appendChild(ramp);
-  sc.appendChild(h("span", null, "zipir ahead"));
-  sc.appendChild(h("span", null, `(full colour at ${D.scale.speed}x in speed, ${100 * D.scale.size}% in size)`));
+  // three colours, each a standing from the report
+  for (const [n, label] of [[0.75, "zipir ahead"], [0, "level, inside the pair's noise"], [-0.75, "the comparator ahead"]]) {
+    const i = h("i", "sw"); i.style.background = divColor(n); sc.appendChild(i); sc.appendChild(h("span", null, label));
+  }
 
 }
 
@@ -705,62 +753,6 @@ function openAt(host, focus, w) {
 }
 
 // The shape profile -----------------------------------------------------------------------------
-function drawProfile() {
-  const id = profileShape(), host = $("multiples"), meta = $("p-meta");
-  host.replaceChildren(); meta.replaceChildren();
-  if (!id) { setText("p-head", "Shape profile"); setText("p-sub", "Select a shape in the grid above, or in a preset's chart, to see it in every codec."); setText("p-note", ""); return; }
-  const m = D.shapes[id], g = D.grid[S.basis][id] || {};
-  setText("p-head", id);
-  // each measure on its own scale: the fast figures are speed, the even and dense figures size at equal speed
-  const range = keys => {
-    const xs = D.formats.flatMap(f => keys.map(k => ({ f, k, c: g[`${f}:${k}`] }))).filter(x => x.c);
-    if (!xs.length) return null;
-    const v = x => parseFloat(x.c.mtext);
-    const lo = xs.reduce((a, b) => v(b) < v(a) ? b : a), hi = xs.reduce((a, b) => v(b) > v(a) ? b : a);
-    return { lo, hi, one: xs.length === 1 };
-  };
-  const fr = range(["fast"]), sz = range(["even", "dense"]);
-  const name = x => `${D.title[x.f]}${x.k === "fast" ? "" : " " + x.k}`;
-  const bits = [];
-  if (fr) bits.push(`fast ranges from ${fr.lo.c.mtext} (${name(fr.lo)}) to ${fr.hi.c.mtext} (${name(fr.hi)}) in speed`);
-  if (sz) bits.push(`even and dense from ${sz.lo.c.mtext} (${name(sz.lo)}) to ${sz.hi.c.mtext} (${name(sz.hi)}) in size at equal speed`);
-  setText("p-sub", bits.length ? `On ${id}, against each codec's comparator, ${bits.join("; ")}; plus means zipir is ahead.` + (m.incompressible ? " No codec compresses it, so it enters no figure above." : "") : "");
-  const kv = (k, v) => { if (v == null || v === "") return; const s = h("span", null, k); s.appendChild(h("b", null, v)); meta.appendChild(s); };
-  kv("family", FAMILY[m.family] || m.family); kv("what", m.shape); kv("about", m.note); kv("published", m.vis === "public" ? "yes" : "no, local data");
-  setText("p-note", `Every position on ${id}: each preset against its codec's comparator, and decompression against the fastest streaming peer on this shape. Plus means zipir is ahead.`);
-  // the shape's positions, each named with what it is measured against
-  const tbl = h("table", "ptab"), hr = h("tr"); hr.appendChild(h("th", null, ""));
-  for (const p of [...D.presets, "decode"]) hr.appendChild(h("th", null, p));
-  const thead = h("thead"); thead.appendChild(hr); tbl.appendChild(thead); const tb = h("tbody"); tbl.appendChild(tb);
-  for (const f of D.formats) {
-    const tr = h("tr"); tr.appendChild(h("th", null, D.title[f]));
-    for (const p of [...D.presets, "decode"]) {
-      const c = g[`${f}:${p}`], td = h("td");
-      if (c) {
-        const st = V(f).standing[p], dv = V(f).decode && V(f).decode.by_shape[id];
-        const who = p === "decode" ? (dv ? short(dv.best) : "") : (st ? (p === "fast" ? st.comparator.name : `${st.comparator.name} at equal speed`) : "");
-        const dot = h("span", "dot"); dot.style.background = c.norm == null ? "var(--raised)" : divColor(c.norm); td.appendChild(dot);
-        td.appendChild(h("b", null, c.mtext)); td.appendChild(h("span", "vs", `vs ${who}`));
-        hover(td, () => [c.mtext, `${D.title[f]} ${p} on ${id}`, c.text]);
-      } else td.appendChild(h("span", "vs", "not measured"));
-      tr.appendChild(td);
-    }
-    tb.appendChild(tr);
-  }
-  host.appendChild(tbl);
-  // one frontier, for the codec chosen here
-  const segEl = h("div", "seg"); segEl.style.margin = "18px 0 6px"; segEl.setAttribute("aria-label", "Codec for this shape's frontier");
-  for (const f of D.formats) { const bt = h("button", null, D.title[f]); bt.type = "button"; bt.setAttribute("aria-pressed", String(f === S.fmt)); bt.addEventListener("click", () => select({ fmt: f })); segEl.appendChild(bt); }
-  host.appendChild(h("h3", null, `${D.title[S.fmt]} on ${id}`)); host.appendChild(segEl);
-  const comp = V(S.fmt).comparators, cmpT = comp ? (S.preset === "fast" ? comp.fast.tool : comp.curve.tool) : null;
-  const yt = h("p", "ytitle mono"); host.appendChild(yt);
-  const chartHost = h("div"); chartHost.className = "pfront"; host.appendChild(chartHost);
-  const r = frontier(chartHost, S.fmt, id, { cmp: cmpT, w: 1176, h: 400, ytitle: yt });
-  requestAnimationFrame(() => openAt(chartHost, r.focus, r.w));
-  const lg = h("div", "legend"); host.appendChild(lg);
-  legend(lg, [["dotk", "var(--signal)", `zipir; ${S.preset} ringed`], ...compLegend(S.fmt), ...peerLegend(S.fmt, r.peers), ["open", null, "a hollow point writes more than it reads"]]);
-}
-
 // One preset of one codec -----------------------------------------------------------------------
 const ENDS = 8;  // shapes shown at each end of a long detail chart until every shape is asked for
 function drawGap(c) {
@@ -782,6 +774,11 @@ function drawGap(c) {
     txt(svg, x(t), hgt - 18, (t > 0 ? "+" : "") + tl(t) + "%", { "text-anchor": "middle" });
   }
   txt(svg, ml, hgt - 2, ax.left, {}); txt(svg, w - mr, hgt - 2, ax.right, { "text-anchor": "end" });
+  if (c.noise) {  // the preset's noise around level: a figure inside it is level
+    const n = 100 * c.noise;
+    el("rect", { x: x(Math.max(lo, -n)), y: mt - 6, width: Math.max(1, x(Math.min(hi, n)) - x(Math.max(lo, -n))), height: hgt - 34 - mt + 6 }, svg, "fill: var(--raised); opacity: 0.8");
+    txt(svg, x(Math.min(hi, n)) + 4, hgt - 38, `noise ±${nf(n, 1)}%`, {}, "lab halo");
+  }
   el("line", { x1: x(0), x2: x(0), y1: mt - 6, y2: hgt - 34, "stroke-dasharray": "3 3" }, svg, "stroke: var(--rule)");
   txt(svg, x(0), mt - 10, `level with ${c.comparator.name}`, { "text-anchor": x(0) > (ml + w - mr) / 2 ? "end" : "start" }, "lab");
   rows.forEach((r, i) => {
@@ -829,7 +826,7 @@ function drawFocus() {
   const r = frontier(host, S.fmt, shape, { cmp, w: 1176, h: 420, ytitle: $("fr-ytitle") });
   requestAnimationFrame(() => openAt(host, r.focus, r.w));
   const n = frontierPts(S.fmt).n;
-  setText("fr-title", shape ? `${D.title[S.fmt]} on ${shape}` : `${D.title[S.fmt]}, median over the ${n} compressible shapes`);
+  setText("fr-title", shape ? `${D.title[S.fmt]} on ${shape}: ${D.shapes[shape].shape}` : `${D.title[S.fmt]}, median over the ${n} compressible shapes`);
   // the equal-speed figure is stated, not drawn: it is a median over shapes, which the median curve cannot show exactly
   let eq = "";
   if (c && c.kind === "size") {
@@ -883,7 +880,8 @@ function drawDecode() {
 function drawMemory() {
   const m = V().memory, host = $("memory"); host.replaceChildren();
   setText("m-find", m && m.headline ? m.headline + "." : "");
-  setText("m-detail", m ? m.detail : "");
+  const cm = V().comparators || {}, cn = [...new Set([cm.fast && cm.fast.tool, cm.curve && cm.curve.tool].filter(Boolean))].map(short);
+  setText("m-detail", m ? `Against ${list(cn)}, the codec's comparator${cn.length > 1 ? "s" : ""}, and every other peer. ${m.detail}` : "");
   if (!m) { $("m-legend").replaceChildren(); return; }
   const w = 560, rh = 27, ml = 124, mr = 14, mt = 30, hgt = mt + m.rows.length * rh + 48;
   const svg = el("svg", { viewBox: `0 0 ${w} ${hgt}`, class: "chart", role: "img", "aria-label": m.headline }, host);
@@ -928,6 +926,39 @@ function drawMemory() {
     ["tick", "var(--muted)", "before any input"], ...(m.budget ? [["dash", null, "budget"]] : []), ["dotk", "var(--signal)", "zipir"]]);
   tableOf(host, ["tool", "levels, MiB", "decompress MiB", "before any input MiB"],
     m.rows.map(r => [short(r.tool), Object.entries(r.levels).map(([l, v]) => `${l}: ${nf(mib(v), 2)}`).join(", "), r.decompress ? nf(mib(r.decompress), 2) : "-", r.base ? nf(mib(r.base), 2) : "-"]));
+}
+function drawItems() {
+  const it = V().items, host = $("items"); host.replaceChildren();
+  if (!it) { setText("i-find", ""); setText("i-detail", `${D.title[S.fmt]} has no small-item mode in this run; zlib, raw DEFLATE and zstd do.`); $("i-legend").replaceChildren(); return; }
+  // per set, the comparator's time per item over zipir's: compressing at even, decompressing its files
+  const rows = it.sets.flatMap(st => [{ label: `${st.set}, compress`, stat: st.compress, role: "cmp" }, { label: `${st.set}, decompress`, stat: st.decompress, role: "dec" }]);
+  const vals = rows.filter(r => r.stat).flatMap(r => [r.stat.p10, r.stat.p90, r.stat.median]);
+  const slower = it.sets.filter(st => st.decompress && st.decompress.median < 1).map(st => st.set);
+  setText("i-find", `Against ${it.compress}, each item compressed or decompressed on its own`
+    + (slower.length ? `; zipir decodes small items slower than ${it.decompress} on ${list(slower)}` : ""));
+  const faster = it.sets.flatMap(st => st.faster.map(f => `${f.tool} on ${st.set} (${nf(f.time.median, 2)}x)`));
+  setText("i-detail", `Each item carries a 4-byte length, as a record store writes it. The comparator's time per item over zipir's, median over the set's item sizes, with the 10th to 90th percentile; above 1x, zipir is faster.`
+    + (faster.length ? ` Faster than zipir per item compressing: ${faster.join(", ")}.` : ""));
+  const w = 1176, rh = 26, ml = 250, mr = 90, mt = 26, hgt = mt + rows.length * rh + 40;
+  const narrow = host.clientWidth > 0 && host.clientWidth < 700;
+  const W = narrow ? Math.max(340, host.clientWidth) : w, ML = narrow ? 190 : ml, MR = narrow ? 50 : mr;
+  const svg = el("svg", { viewBox: `0 0 ${W} ${hgt}`, class: "chart", role: "img", "aria-label": `${D.title[S.fmt]} small items against ${it.compress}` }, host);
+  const [lo, hi] = ext(vals.concat([1]), true, 0.08), x = scale(Math.min(lo, 0.8), Math.max(hi, 1.25), ML, W - MR, true);
+  for (const t of ticks(x)) { el("line", { x1: x(t), x2: x(t), y1: mt - 6, y2: hgt - 34 }, svg, "stroke: var(--grid)"); txt(svg, x(t), hgt - 18, tl(t) + "x", { "text-anchor": "middle" }); }
+  el("line", { x1: x(1), x2: x(1), y1: mt - 10, y2: hgt - 34, "stroke-dasharray": "5 4" }, svg, "stroke: var(--signal); stroke-width: 2");
+  txt(svg, x(1), mt - 14, "zipir", { "text-anchor": "middle" }, "strong");
+  rows.forEach((r, i) => {
+    const y = mt + i * rh + rh / 2, col = r.role === "cmp" ? "var(--cmp)" : "var(--field)", g = el("g", {}, svg);
+    txt(g, ML - 12, y + 4, r.label, { "text-anchor": "end" }, r.role === "cmp" ? "strong" : "lab");
+    if (!r.stat) { txt(g, x(1) + 10, y + 4, "no time: the pair is flagged", {}); return; }
+    el("line", { x1: x(r.stat.p10), x2: x(r.stat.p90), y1: y, y2: y }, g, `stroke: ${col}; stroke-width: 2; opacity: 0.5`);
+    el("circle", { cx: x(r.stat.median), cy: y, r: 4.5 }, g, `fill: ${col}; stroke: var(--surface); stroke-width: 2`);
+    const right = r.stat.median >= 1 || x(Math.min(r.stat.p10, r.stat.median)) - 50 < ML;
+    txt(g, right ? x(Math.max(r.stat.p90, r.stat.median, 1)) + 8 : x(Math.min(r.stat.p10, r.stat.median)) - 8, y + 4, `${nf(r.stat.median, 2)}x`, { "text-anchor": right ? "start" : "end" }, "lab");
+    hover(g, () => [`${nf(r.stat.median, 2)}x zipir's time per item`, r.label, `${nf(r.stat.p10, 2)}x to ${nf(r.stat.p90, 2)}x over the item sizes`]);
+  });
+  legend($("i-legend"), [["dash", null, "zipir (1x)"], ["dotk", "var(--cmp)", `compressing at even, against ${it.compress}`], ["dotk", "var(--field)", `decompressing, against ${it.decompress}`]]);
+  tableOf(host, ["set", "compress", "decompress"], it.sets.map(st => [st.set, st.compress ? `${nf(st.compress.median, 2)}x` : "flagged", st.decompress ? `${nf(st.decompress.median, 2)}x` : "flagged"]));
 }
 function drawScaling() {
   const s = V().scaling, host = $("scaling"); host.replaceChildren();
@@ -998,10 +1029,14 @@ function render() {
   document.documentElement.setAttribute("data-theme", S.theme);
   seg("t-theme", [["dark", "dark"], ["light", "light"]], "theme");
   seg("g-family", [["all", "all"], ...D.families.map(f => [f, FAMILY[f] || f])], "family");
-  seg("c-fmt", D.formats.map(f => [f, D.title[f]]), "fmt");
-  setText("c-head", `${D.title[S.fmt]}: decompression, memory and scaling`);
+  setText("c-head", `${D.title[S.fmt]}: decompression, memory, scaling and small items`);
+  const cx = V().context || {};
+  setText("c-context", `zipir's own ${D.title[S.fmt]} figures, the median over the compressible shapes, as context: `
+    + D.presets.filter(p => cx[p]).map(p => `${p} ${nf(cx[p].mbs)} MB/s at ratio ${nf(cx[p].ratio, 2)}`).join("; ")
+    + (cx.decode ? `; decoding ${nf(cx.decode.mbs)} MB/s of output` : "")
+    + ". Absolute speeds move with the machine's load; the figures above compare tools inside one batch. Select another codec in the matrix.");
   setText("summary", D.summary);
-  headline(); drawSelection(); drawMatrix(); drawFocus(); drawDecode(); drawMemory(); drawScaling(); drawGrid(); drawProfile(); syncHash(); spy();
+  headline(); drawSelection(); drawMatrix(); drawFindings(); drawFocus(); drawDecode(); drawMemory(); drawScaling(); drawItems(); drawGrid(); syncHash(); spy();
 }
 const navLinks = [...document.querySelectorAll("nav a")];
 function spy() {
@@ -1017,7 +1052,7 @@ for (const l of D.receipt) {
   const d = h("div"); d.appendChild(h("span", "t " + (l.tag === "$" ? "dollar" : l.tag), l.tag === "$" ? "$" : `[${l.tag}]`));
   d.appendChild(h("span", l.tag === "$" ? "cmd" : null, l.text)); rc.appendChild(d);
 }
-setText("colour-def", `Blue where the peer is ahead, amber where zipir is, grey near level; full colour at ${D.scale.speed}x in speed and ${100 * D.scale.size}% in size. Text stays in the page's inks; colour only stands beside a figure.`);
+setText("colour-def", "Each figure's standing in the report: amber where zipir is ahead, grey where it is level (inside the pair's noise), blue where the comparator is ahead. Text stays in the page's inks; colour only stands beside a figure.");
 setText("prov", D.provenance);
 render();
 </script>

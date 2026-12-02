@@ -41,23 +41,23 @@ Each figure is the median over the 14 compressible shapes of a ratio between two
 | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
 | gzip | fast | igzip 0 | 0.78x | 0.71x | 0.85x | 1.151 | - | 5.0x | behind |
 | gzip | even | zlib-ng 5 | 1.45x | 1.32x | 1.76x | 1.000 | 1.111 | 3.4x | ahead |
-| gzip | dense | zlib-ng 7 | 1.54x | 1.26x | 2.09x | 1.001 | 1.018 | 3.3x | ahead |
+| gzip | dense | zlib-ng 7 | 1.54x | 1.26x | 2.09x | 1.001 | 1.018 | 3.3x | level |
 | zlib | fast | zlib-ng 1 | 1.41x | 1.10x | 2.05x | 1.242 | - | 3.1x | ahead |
 | zlib | even | zlib-ng 5 | 1.43x | 1.34x | 1.75x | 1.000 | 1.087 | 3.1x | ahead |
-| zlib | dense | zlib-ng 7 | 1.64x | 1.26x | 2.14x | 1.001 | 1.018 | 3.1x | ahead |
+| zlib | dense | zlib-ng 7 | 1.64x | 1.26x | 2.14x | 1.001 | 1.018 | 3.1x | level |
 | raw DEFLATE | fast | zlib-ng 1 | 1.39x | 1.20x | 1.93x | 1.242 | - | 3.1x | ahead |
 | raw DEFLATE | even | zlib-ng 5 | 1.42x | 1.31x | 1.74x | 1.000 | 1.086 | 3.1x | ahead |
-| raw DEFLATE | dense | zlib-ng 7 | 1.62x | 1.24x | 2.08x | 1.001 | 1.015 | 3.1x | ahead |
+| raw DEFLATE | dense | zlib-ng 7 | 1.62x | 1.24x | 2.08x | 1.001 | 1.015 | 3.1x | level |
 | BGZF | fast | bgzip+zlib-ng 1 | 0.81x | 0.76x | 1.54x | 1.303 | - | 3.8x | behind |
-| BGZF | even | bgzip+libdeflate 5 | 1.40x | 1.33x | 1.54x | 0.991 | 1.025 | 4.0x | ahead |
-| BGZF | dense | bgzip -l 8 (libdeflate 10) | 7.39x | 2.93x | 10.17x | 0.965 | 1.004 | 5.6x | ahead |
+| BGZF | even | bgzip+libdeflate 5 | 1.40x | 1.33x | 1.54x | 0.991 | 1.025 | 4.0x | level |
+| BGZF | dense | bgzip -l 8 (libdeflate 10) | 7.39x | 2.93x | 10.17x | 0.965 | 1.004 | 5.6x | level |
 | zstd | fast | structured-zstd 1 | 0.89x | 0.82x | 1.07x | 1.008 | - | 3.1x | behind |
-| zstd | even | libzstd 6 | 2.49x | 2.12x | 3.02x | 0.950 | 1.009 | 2.0x | ahead |
-| zstd | dense | libzstd 11 | 3.25x | 2.44x | 5.70x | 0.963 | 1.010 | 5.5x | ahead |
+| zstd | even | libzstd 6 | 2.49x | 2.12x | 3.02x | 0.950 | 1.009 | 2.0x | level |
+| zstd | dense | libzstd 11 | 3.25x | 2.44x | 5.70x | 0.963 | 1.010 | 5.5x | level |
 
 - Every column is a multiple of zipir's figure: time and memory above 1x and size above 1 put zipir ahead. Time and size are the median shape's; p10 and p90 bound the middle 80% of shapes.
 - Size at zipir's speed is the comparator's output read from all its measured levels at zipir's speed, over the shapes where two of its levels bracket zipir's speed; where zipir is faster or slower than every level, the shape is named under the preset's figure instead. Memory is whole-process peak RSS, the program and its libraries included: about 0.6 MiB for statically linked zipir on an empty input, 1.6 to 2.7 MiB for the dynamically linked peers. zipir allocates its fixed workspace before it reads any input, so subtracting the empty-input run would remove its working memory and not the peers'; this page does not subtract it.
-- Standing is on time: level when the median is within the pair's within-batch noise of 1x.
+- Standing is fast's time and even's and dense's size at zipir's speed, each level when its median is within the pair's within-batch noise of 1x.
 
 zipir's own speed and ratio, as context: absolute speeds move with the load beside the run. The same command timed in two batches of this run differs by 3.4% at the median, 38% at the 90th percentile, because other work slowed whole batches; the ratios above compare tools inside one batch, which share that load.
 

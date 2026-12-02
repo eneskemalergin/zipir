@@ -72,6 +72,11 @@ def norm(v, kind):
     return clamp(math.log2(1 + v) / SPEED_SCALE) if kind == "speed" else clamp(v / SIZE_SCALE)
 
 
+def tone(standing):
+    """The colour a figure wears, from its standing in the report alone: amber ahead, grey level, blue behind."""
+    return {"ahead": 0.75, "behind": -0.75, "level": 0.0}.get(standing)
+
+
 def listing(xs):
     xs = list(xs)
     return xs[0] if len(xs) == 1 else ", ".join(xs[:-1]) + " and " + xs[-1] if xs else ""
@@ -137,7 +142,8 @@ def cell(report, c, p):
             text = (f"{ahead_words(x, 'size')} than {cname} at zipir's speed; against {cmp_label} itself "
                     f"{ahead_words(sec, 'size')}, which takes {r['time']:.2f}x zipir's time")
             tag = f"{signed(sec)}, {r['time']:.1f}x"
-        shapes.append({"shape": r["shape"], "v": x, "sec": sec, "speed": r["time"], "norm": norm(x, kind), "mtext": signed(x),
+        sst = r.get("time_standing") if kind == "speed" else r.get("equal_speed_standing")
+        shapes.append({"shape": r["shape"], "v": x, "sec": sec, "speed": r["time"], "norm": tone(sst), "standing": sst, "noise": r.get("noise"), "mtext": signed(x),
                        "text": text, "tag": tag, "peer": cmp_tool, "level": v["comparator"]["level"], "where": r.get("where") or ""})
     shapes.sort(key=lambda r: r["v"])
     apart = []
@@ -150,7 +156,8 @@ def cell(report, c, p):
     standing = (v["time"] if kind == "speed" else v["equal_speed"]).get("standing")  # the report's, never recomputed
     st = state(standing)
     out = {"fmt": c["id"], "preset": p, "kind": kind, "n": len(shapes), "value": med, "number": signed(med),
-           "word": "level" if st == "level with" else ahead_words(med, kind).split(" ", 1)[1], "norm": norm(med, kind), "standing": standing,
+           "word": "level" if st == "level with" else ahead_words(med, kind).split(" ", 1)[1], "norm": tone(standing), "standing": standing,
+           "noise": (v.get("noise") or {}).get("median"), "spread": f"{signed(lo)} to {signed(hi)}",
            "range": {"lo": lo, "hi": hi, "nlo": norm(lo, kind), "nhi": norm(hi, kind), "tlo": signed(lo), "thi": signed(hi)},
            "comparator": {"tool": cmp_tool, "name": cname if kind == "size" else cmp_label}, "shapes": shapes, "apart": apart,
            "beyond": [{"shape": s, "where": b.get("where", "")} for s, b in beyond.items()]}
@@ -186,14 +193,17 @@ def decode_view(report, c):
         return None
     peers = []
     per_shape = defaultdict(dict)
+    st_of = defaultdict(dict)
     for p in dv["peers"]:
         peers.append({"tool": p["tool"], "mode": p["mode"], "time": p["time"], "standing": p["time"].get("standing"),
                       "rss": p["rss"]["median"] if p.get("rss") else None})
         by = defaultdict(list)
         for s in p.get("shapes") or []:
-            by[s["shape"]].append(s["time"])
-        for shape, ts in by.items():
-            per_shape[shape][p["tool"]] = median(ts)
+            by[s["shape"]].append(s)
+        for shape, rows in by.items():
+            mid = sorted(rows, key=lambda s: s["time"])[len(rows) // 2]  # the median input's row, with its own standing
+            per_shape[shape][p["tool"]] = mid["time"]
+            st_of[shape][p["tool"]] = mid.get("standing")
     by_shape = {}
     modes = {p["tool"]: p["mode"] for p in dv["peers"]}
     for shape, tools in per_shape.items():
@@ -203,10 +213,15 @@ def decode_view(report, c):
         best = min(stream, key=stream.get)  # the peer closest to zipir, or ahead of it: the smallest time multiple
         r = stream[best]
         name = report["tools"].get(best, best)
-        by_shape[shape] = {"tools": tools, "best": best, "ratio": r, "norm": norm(r - 1, "speed"), "mtext": signed(r - 1),
+        by_shape[shape] = {"tools": tools, "best": best, "ratio": r, "norm": tone(st_of[shape].get(best)), "mtext": signed(r - 1),
                            "text": f"{ahead_words(r - 1, 'speed')} than {name}, the fastest streaming peer on this shape"}
     stream = [p for p in peers if p["mode"] == "streaming" and p["time"].get("median") is not None]
     best = min(stream, key=lambda p: p["time"]["median"]) if stream else None
+    ds = dv.get("standing")  # the report's: zipir against the fastest streaming decoder
+    if ds and best and ds.get("tool") != best["tool"]:
+        best = next((p for p in stream if p["tool"] == ds["tool"]), best)
+    if ds and best:
+        best = {**best, "time": {**best["time"], "standing": ds.get("standing")}}
     zm = dv["zipir"]["mbs"]["median"] if dv.get("zipir") else None
     head = detail = ""
     if best:
@@ -217,8 +232,29 @@ def decode_view(report, c):
                 f"zipir decompresses {c['name']} {ahead_words(b['median'] - 1, 'speed')} than {bn}, the fastest streaming peer")
         detail = (f"{bn} takes {b['median']:.2f}x zipir's time on the median shape and input ({b['p10']:.2f}x to {b['p90']:.2f}x). "
                   f"zipir decodes at a median {zm:.0f} MB/s of output. Inputs: {', '.join(dv['inputs'])}.")
-    return {"peers": peers, "inputs": dv["inputs"], "zipir_mbs": zm, "best": best["tool"] if best else None,
-            "headline": head, "detail": detail, "by_shape": by_shape}
+    out = {"peers": peers, "inputs": dv["inputs"], "zipir_mbs": zm, "best": best["tool"] if best else None,
+           "headline": head, "detail": detail, "by_shape": by_shape}
+    if best:
+        b = best["time"]
+        x = b["median"] - 1
+        level = b.get("standing") == "level"
+        out["cell"] = {"kind": "speed", "value": x, "number": signed(x), "standing": b.get("standing"), "norm": tone(b.get("standing")),
+                       "word": "level" if level else ("faster" if x >= 0 else "slower"),
+                       "context": f"with {bn}, inside the noise" if level else f"than {bn}, the fastest streaming peer",
+                       "sub": "", "spread": f"{signed(b['p10'] - 1)} to {signed(b['p90'] - 1)}",
+                       "shapes": sorted(({"shape": s, "v": d["ratio"] - 1, "norm": d["norm"], "mtext": d["mtext"], "text": d["text"]}
+                                         for s, d in by_shape.items()), key=lambda r: r["v"])}
+    return out
+
+
+def items_view(report, c):
+    s = c.get("items_summary")
+    if not s or not s.get("sets"):
+        return None
+    nm = lambda t_: report["tools"].get(t_, t_)
+    return {"compress": nm(s["compress_comparator"]), "decompress": nm(s["decompress_comparator"]),
+            "sets": [{"set": st["set"], "compress": st.get("compress"), "decompress": st.get("decompress"),
+                      "faster": [{"tool": nm(f["tool"]), "time": f["time"]} for f in st.get("faster_peers") or []]} for st in s["sets"]]}
 
 
 def memory_view(report, c):
@@ -340,14 +376,20 @@ def build_data(report, run_dir, published):
     views = {}
     for c in report["codecs"]:
         views[c["id"]] = {"standing": standing[c["id"]], "decode": decode_view(report, c), "memory": memory_view(report, c),
-                          "scaling": scaling_view(report, c), "frontier": frontier_view(report, c),
+                          "scaling": scaling_view(report, c), "frontier": frontier_view(report, c), "items": items_view(report, c),
+                          "context": {p: {"mbs": v["zipir"]["mbs"]["median"], "ratio": v["zipir"]["ratio"]["median"], "level": v["zipir"]["level"]}
+                                      for p, v in c["presets"].items()} | ({"decode": {"mbs": c["decode"]["zipir"]["mbs"]["median"]}} if c.get("decode") else {}),
+                          "incompressible": {p: {"comparator": v["comparator"]["label"], "shapes": v.get("incompressible") or []}
+                                             for p, v in c["presets"].items()},
                           "comparators": {k: {"tool": v["tool"], "level": v["level"], "label": v["label"]} for k, v in c["comparators"].items()}}
     grid = defaultdict(dict)
     for f, v in views.items():
         for p in PRESETS:
             cl = v["standing"][p]
-            for r in (cl["shapes"] + cl["apart"] if cl else []):
-                grid[r["shape"]][f"{f}:{p}"] = {"norm": norm(r["v"], cl["kind"]), "mtext": r["mtext"], "text": r["text"]}
+            for r in (cl["shapes"] if cl else []):
+                grid[r["shape"]][f"{f}:{p}"] = {"norm": r["norm"], "mtext": r["mtext"], "text": r["text"]}
+            for r in (cl["apart"] if cl else []):  # incompressible: shown apart, no standing
+                grid[r["shape"]][f"{f}:{p}"] = {"norm": None, "mtext": r["mtext"], "text": r["text"]}
             for b in (cl["beyond"] if cl else []):  # measured, but zipir is outside the comparator's levels there
                 grid[b["shape"]][f"{f}:{p}"] = {"norm": None, "mtext": "beyond", "text":
                     f"zipir {p} is {b['where'] or 'outside the range'} of {cl['comparator']['name']}, so it has no equal-speed figure on this shape"}
@@ -362,7 +404,8 @@ def build_data(report, run_dir, published):
             "h1": {"net": h1(standing, report)}, "receipt": rc, "provenance": prov,
             "summary": (f"Run {m['run']}: {len(m.get('compressible') or [])} compressible shapes and {listing(m.get('incompressible') or [])} apart, "
                         f"{len(formats)} codecs, every tool timed in the same batches as zipir. Plus means zipir is ahead."),
-            "scale": {"speed": round(2 ** SPEED_SCALE, 2), "size": SIZE_SCALE}, "history": {"builds": [], "rows": []}}
+            "scale": {"speed": round(2 ** SPEED_SCALE, 2), "size": SIZE_SCALE}, "history": {"builds": [], "rows": []},
+            "findings": report.get("findings") or []}
 
 
 # ---- the page -----------------------------------------------------------------------------------
