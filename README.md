@@ -41,24 +41,15 @@ The library has no external dependencies, does not create threads, and does not 
 <p align="center">
   <a href="bench/linux-x86-avx2/README.md">
     <picture>
-      <source media="(prefers-color-scheme: dark)" srcset="bench/linux-x86-avx2/figures/summary-dark.svg">
-      <source media="(prefers-color-scheme: light)" srcset="bench/linux-x86-avx2/figures/summary-light.svg">
-      <img src="bench/linux-x86-avx2/figures/summary-light.svg" alt="zipir against the fastest single-threaded peer for gzip, zlib, raw DEFLATE, and BGZF, every operation and level, on Linux x86-64 with AVX2" width="100%">
+      <source media="(prefers-color-scheme: dark)" srcset="bench/linux-x86-avx2/figures/summary-dark.png">
+      <source media="(prefers-color-scheme: light)" srcset="bench/linux-x86-avx2/figures/summary-light.png">
+      <img src="bench/linux-x86-avx2/figures/summary-light.png" alt="For gzip, zlib, raw DEFLATE, BGZF and zstd, each zipir preset against its comparator: the comparator's time, size and memory as multiples of zipir's" width="100%">
     </picture>
   </a>
 </p>
-<p align="center"><sub>Whole-command time against the fastest single-threaded peer on one Linux x86-64 host (AMD Ryzen 9 3950X, AVX2). Left of 1 the peer is faster. For compression, a faster peer often writes larger files, so the hollow marker shows the fastest peer whose output is no larger than zipir's. Open the report for speed-ratio curves, memory, every measured value, and the method.</sub></p>
+<p align="center"><sub>Each codec and preset against the one tool it is measured with, on one core of a Linux x86-64 host (AMD Ryzen 9 3950X). Right of 1x, zipir is ahead: the comparator takes more time, writes more bytes, or holds more memory. For <code>even</code> and <code>dense</code> the size is read at zipir's speed. The <a href="bench/linux-x86-avx2/README.md">benchmark report</a> has every codec in detail.</sub></p>
 
-<p align="center">
-  <a href="bench/linux-x86-avx2/README.md#memory">
-    <picture>
-      <source media="(prefers-color-scheme: dark)" srcset="bench/linux-x86-avx2/figures/memory-summary-dark.svg">
-      <source media="(prefers-color-scheme: light)" srcset="bench/linux-x86-avx2/figures/memory-summary-light.svg">
-      <img src="bench/linux-x86-avx2/figures/memory-summary-light.svg" alt="Peak memory of zipir and every peer for each format and operation on Linux x86-64: zipir about 0.6 MiB on every gzip, zlib, raw DEFLATE, and BGZF path, the C peers 1.6 to 5.1 MiB, zflate up to 89 MiB because it holds the whole input" width="100%">
-    </picture>
-  </a>
-</p>
-<p align="center"><sub>Peak memory of the whole process on the same runs. zipir holds each stream in one fixed workspace, so its peak stays near 0.6 MiB on every gzip, zlib, raw DEFLATE, and BGZF path and every file. The Zig standard library, also a static Zig program, lands at the same place but takes 2.5 to 11 times as long; part of the gap to the C tools is their libc runtime, not only their codec state.</sub></p>
+zipir holds each stream in a workspace of fixed size, allocated before it reads any input: 428,632 bytes for the gzip, zlib and raw DEFLATE compressors, 657,552 for BGZF, and 5,013,952 for zstd, whose window is larger. The whole `zipir` process peaks at 0.61 to 0.77 MiB in the DEFLATE formats and at 4.83 MiB for zstd `dense`.
 
 ## A few honest tradeoffs
 
@@ -67,7 +58,7 @@ The library has no external dependencies, does not create threads, and does not 
 >
 > Acceleration is x86-64 first. The CRC-32 (PCLMUL), Adler-32 (AVX2), and DEFLATE decode loop (BMI2) kernels are chosen at run time, and every speed number I publish is from Linux x86-64 with AVX2. On ARM64, CRC-32 uses the ARMv8 CRC instruction when the build targets a CPU that has it; the rest runs on the portable path. Every accelerated kernel keeps a portable fallback, so no feature depends on the CPU, only speed does.
 
-The benchmark report measures this release: zipir at commit `d04ecd8` and every peer, zflate included, timed together in the same rounds on one pinned core. It covers gzip, zlib, raw DEFLATE, and BGZF; zstd is not in it yet.
+The benchmark report measures this release on one host and one core: every number comes from one run in which zipir and every peer were checked for correctness first and then timed in the same rounds. It does not cover ARM64 or macOS yet.
 
 zipir lists, tests, and creates tar archives, but it does not extract them: writing files named by an archive needs a filesystem-safety policy, and GNU tar already has one. LZ4 (planned for 0.6.0) and Snappy (planned for 0.7.0) are the next formats; zstd dictionaries are not supported.
 

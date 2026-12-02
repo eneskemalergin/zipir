@@ -1,27 +1,35 @@
 # Benchmarking
 
-The published report is [bench/linux-x86-avx2](https://github.com/eneskemalergin/zipir/blob/main/bench/linux-x86-avx2/README.md). It compares zipir with the fastest single-threaded tools on one Linux x86-64 host (AMD Ryzen 9 3950X, AVX2), on sequencing, mass spectrometry, and general corpus files, for gzip, zlib, raw DEFLATE, and BGZF. zstd is not in it yet.
+The published report, [bench/linux-x86-avx2](https://github.com/eneskemalergin/zipir/blob/main/bench/linux-x86-avx2/README.md), answers one question for every codec and preset: against the one tool a preset is meant to be measured with, is zipir faster, smaller, and lighter? It covers gzip, zlib, raw DEFLATE, BGZF, and zstd on one Linux x86-64 host (AMD Ryzen 9 3950X), with every tool on one pinned core.
 
-## What it measures
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/eneskemalergin/zipir/main/bench/linux-x86-avx2/figures/summary-dark.png">
+    <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/eneskemalergin/zipir/main/bench/linux-x86-avx2/figures/summary-light.png">
+    <img alt="For each codec and preset, the comparator's time, size and memory as multiples of zipir's; to the right of 1x zipir is ahead." src="https://raw.githubusercontent.com/eneskemalergin/zipir/main/bench/linux-x86-avx2/figures/summary-light.png">
+  </picture>
+</p>
+<p align="center"><sub><b>Figure 1.</b> Each row is one codec and preset, set against its comparator. A mark right of 1x means the comparator needs more time, writes more bytes, or holds more memory than zipir; for <code>even</code> and <code>dense</code> the size is read at zipir's speed, so a faster zipir is not credited with the comparator's slower, smaller setting.</sub></p>
 
-- **Whole commands.** Each sample is a complete process: start-up, reading the input, and writing the output. This is what a user running the command sees, not a library inner loop.
-- **Matched rounds.** Every tool for one file and operation runs in the same interleaved rounds, so load on the machine slows all of them alike. Times are medians of 25 rounds.
-- **Correctness before timing.** Every tool is checked against an independent decoder before it is timed, and every compressed output is decoded again during the run.
-- **Speed and size together.** A faster compressor often writes larger files, so every compression result shows both.
-- **Memory.** Peak resident memory of the whole process.
+## Which tool a preset is measured against
 
-![Peak memory of zipir and every peer for each format and operation](https://raw.githubusercontent.com/eneskemalergin/zipir/main/bench/linux-x86-avx2/figures/memory-summary-light.svg)
+Each preset has one comparator per codec, chosen by a rule rather than by the result, so a reader can predict it:
 
-zipir holds each stream in one fixed workspace, so its peak stays near 0.6 MiB on every gzip, zlib, raw DEFLATE, and BGZF path and every file. The Zig standard library, also a static Zig program, lands at the same place but takes 2.5 to 11 times as long; part of the gap to the C tools is their libc runtime, not only their codec state.
+- `fast` against the first level of the format's other tools, on time.
+- `even` against the middle of their level ladder, on size at zipir's speed.
+- `dense` against the highest level that still buys about 1% of size per doubling of time (the [Presets](Presets) page says how that level is found), on size at zipir's speed.
 
-## Peers
+The comparator always streams, as zipir does. A tool that reads the whole input into memory first, such as zflate, appears in every table and figure of the report but is never a comparator: it does a different job from a reader and writer that work in fixed memory. Decoding is set against the fastest streaming decoder of the format.
 
-zlib-ng, ISA-L igzip, the Zig standard library, htslib `bgzip` built with libdeflate and with zlib-ng, and zflate for BGZF, each single-threaded, at the levels the report lists. zflate's adapter holds the whole input in memory, so its rows are reported but it is never ranked as the fastest peer.
+## How the numbers are taken
 
-## This release
-
-The report measures 0.4.0: zipir at commit `d04ecd8` and every peer, timed together in the same rounds on one pinned core, in one run. BGZF on the Silesia tar is not in it; the report's limits say why, and its noise section names the batches where other work shared the core.
+- **Correctness first.** Before anything is timed, every command runs once and its output is decoded by an independent decoder (GNU gzip, Python's zlib, or `zstd -d` from libzstd 1.5.7) and compared with the input. A tool is timed only on the inputs it got right; in the published run all 3,914 checks passed.
+- **Two tools, one batch.** Every tool for one input and operation runs in the same interleaved rounds, and each process is timed beside the same command on an empty input, whose time is subtracted. A position is the comparator's time over zipir's inside that batch, so load on the machine slows both alike. Absolute speeds are only context: the same command timed in two batches of the published run differs by 3.4% at the median and 38% at the 90th percentile.
+- **One figure per preset.** Each position is the median over the 14 compressible inputs, with its 10th to 90th percentile beside it. Random and already-compressed inputs, which an encoder can only store or enlarge, are reported apart and enter no median. A position within its pair's own noise of 1x is called level.
+- **Size and speed together.** A faster compressor often writes larger files, so `even` and `dense` are also read at equal speed: the comparator's size where its levels reach zipir's speed.
+- **Memory** is the peak resident memory of the whole process, its program and libraries included. Before any input, statically linked zipir holds about 0.6 MiB and the dynamically linked peers 1.6 to 2.7 MiB, so most of a DEFLATE peer's multiple over zipir is its libraries; the report gives both figures.
+- **Inputs** are 16 public shapes, from sequencing reads and mass spectrometry files to source trees, databases, and random bytes, each pinned by its source and checksum or made by a seeded generator, so the run can be repeated. The report lists them, and [`measurements.tsv`](https://github.com/eneskemalergin/zipir/blob/main/bench/linux-x86-avx2/measurements.tsv) holds every measured row.
 
 ## Run it yourself
 
-The comparison tools live in [`tools/`](https://github.com/eneskemalergin/zipir/tree/main/tools): installing the peers, fetching the corpus, checking every peer's output, and timing with [Zebrac](https://github.com/eneskemalergin/zebrac) 0.6.2. Their README gives the commands and how long each run takes. Timing needs Linux x86-64.
+The engine is in [`bench/`](https://github.com/eneskemalergin/zipir/tree/main/bench): it builds the pinned inputs, prints what a run will time and how long it will take, checks every command, times it, and writes the report. Its [README](https://github.com/eneskemalergin/zipir/blob/main/bench/README.md) gives the commands. The peers are built by [`tools/install.sh`](https://github.com/eneskemalergin/zipir/tree/main/tools), and timing uses [Zebrac](https://github.com/eneskemalergin/zebrac) 0.6.2 on Linux x86-64. The published set takes about 50 minutes of measuring on this host, plus a few minutes to build the tools once per commit.

@@ -1,352 +1,393 @@
-# zipir benchmark: linux-x86-avx2
+<!-- markdownlint-disable MD013 MD033 MD041 -->
 
-zipir `d04ecd8d7828` (clean tree), measured on 2026-11-29. One host: AMD Ryzen 9 3950X, Linux 7.3.6-200.fc44.x86_64 x86_64.
+# zipir on linux-x86-avx2
+> <sub>zipir's five codecs against pinned peers on one core, every tool timed in the same run: each preset against one fixed comparator per codec, then decompression, memory, input size, and small items.</sub>
 
-This report shows where zipir stands against the fastest single-threaded tools on the same machine, on every format zipir writes and reads. Compression is a trade-off between speed and output size, so compression results always show both; decompression output is identical across tools, so speed and memory are the whole story there.
+- `zipir`: *built with `zig build -Doptimize=ReleaseFast` from the `src/` and `build.zig` of the commit that publishes this report, and every peer from that commit's adapters in `tools/`*
+- `machine`: *AMD Ryzen 9 3950X 16-Core Processor, Linux x86-64; one pinned core; other work ran beside it (load average 7.4 to 20.5 on 32 threads)*
+- `runner`: *Zebrac 0.6.2; [`../lib/report_data.py`](../lib/report_data.py) in this commit writes `report.json` and `measurements.tsv` from the run, and [`../lib/report_readme.py`](../lib/report_readme.py) this page from `report.json`*
+- `data`:
+  - **Shapes**: *16 public inputs ([`../corpus/shapes.tsv`](../corpus/shapes.tsv)); 14 compressible ones carry every median, and `compressed` and `random`, which no encoder can shrink, are shown apart*
+  - **Sizes**: *prefixes of three inputs from 1 MiB up, for scaling*
+  - **Small items**: *five sets of independent items ([`../corpus/sets.tsv`](../corpus/sets.tsv))*
+- `results`: *[`measurements.tsv`](measurements.tsv) holds every measured row; [`report.json`](report.json) what this page and its figures are drawn from*
 
-## Summary
+## Findings
 
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="figures/summary-dark.svg">
-    <source media="(prefers-color-scheme: light)" srcset="figures/summary-light.svg">
-    <img src="figures/summary-light.svg" alt="zipir against the fastest peer on every path" width="100%">
-  </picture>
-</p>
+- In gzip, zlib and raw DEFLATE, even and dense write the same bytes as zlib-ng 5 and zlib-ng 7 (within 0.1%), and zipir takes 30% to 39% less time. At zipir's speed, zlib-ng would write 8.6% to 11.1% more at even and 1.5% to 1.8% more at dense, the dense margin inside the measurement's noise.
+- In BGZF, bgzip+libdeflate 5 and bgzip -l 8 (libdeflate 10) write 0.9% and 3.5% less than even and dense at their own levels, but take 1.40x and 7.39x zipir's time. At zipir's speed the two are level: bgzip+libdeflate would write 2.5% more at even and 0.4% more at dense, inside the measurement's noise.
+- In zstd, libzstd 6 and libzstd 11 write 5.0% and 3.7% less than even and dense at their own levels, but take 2.49x and 3.25x zipir's time. At zipir's speed the two are level: libzstd would write 0.9% more at even and 1.0% more at dense, inside the measurement's noise.
+- Fast is ahead in zlib and raw DEFLATE, where zlib-ng 1 takes 1.41x and 1.39x zipir's time and writes 24.2% more. It is behind in gzip, BGZF and zstd: igzip 0 takes 0.78x zipir's time but writes 15.1% more; bgzip+zlib-ng 1 takes 0.81x zipir's time but writes 30.3% more; structured-zstd 1 takes 0.89x zipir's time but writes 0.8% more.
+- zipir decodes faster than the fastest streaming peer in raw DEFLATE, zlib, gzip and BGZF, which takes 1.39x zipir's time in raw DEFLATE (zlib-ng), 1.39x in zlib (zlib-ng), 1.26x in gzip (igzip), 1.07x in BGZF (bgzip+libdeflate). It is level with it in zstd (libzstd 1.05x, inside the measurement's noise).
+- In the DEFLATE formats zipir's whole process peaks at 0.61 to 0.77 MiB and the comparators' at 3.1x to 5.6x that, most of the difference being their program and libraries (1.63 to 2.69 MiB before any input, against zipir's 0.61 MiB, which is linked statically). zipir's workspace is 428,632 bytes compressing and about 175 KB decoding, allocated before any input as the peers allocate their own state; beyond that start-up the peers grow by 0.04 to 2.03 MiB with the input, and zipir by nothing. In zstd, zipir dense peaks at 4.83 MiB and libzstd 11 at 26.59 MiB, 24.76 MiB of it beyond start-up.
+- Against the anchor timed beside it at every input size from 1 MiB up, zlib-ng 5 takes 1.41x to 1.65x zipir even's time in gzip; bgzip+libdeflate 5 takes 1.29x to 2.17x zipir even's time in BGZF; libzstd 6 takes 1.89x to 3.15x zipir even's time in zstd; the fast and dense rungs were timed without an anchor, so this page makes no claim about how they scale.
+- Small items, one at a time, the median per set over its item sizes and input levels: in zlib, zlib-ng takes 1.27x to 1.50x zipir's time per item compressing at even, and zlib-ng 1.10x to 1.19x decompressing; in raw DEFLATE, zlib-ng takes 1.35x to 1.71x zipir's time per item compressing at even, and zlib-ng 1.12x to 1.18x decompressing; in zstd, libzstd takes 2.09x to 2.37x zipir's time per item compressing at even, and libzstd 0.78x to 0.97x decompressing, so zipir is slower at decoding small items in every set; zrip compresses them faster than zipir in some sets, at 0.66x to 0.85x.
+- On incompressible input (`compressed` and `random`) zipir stores the data; some fast comparators encode it instead and write up to 23.2% more (igzip 0 on `compressed` in gzip), taking 0.77x to 12.04x zipir's time. These shapes enter no median; they have their own table.
 
-Each row compares zipir with every peer on the same path and names the fastest one; its marker sits left of 1.0 when the peer is faster. For compression, the fastest peer is often fast because it writes larger output, so a hollow marker shows the fastest peer whose output is no larger than zipir's (within 1%). "Level 1" compares each tool's fast level, "5" even, and "9" dense, on each tool's own scale ([Levels](#levels)).
+Each figure is the median over the 14 compressible shapes of a ratio between two tools timed in the same batch, with the 10th to 90th percentile over shapes beside it in the tables. A position is level when its median is within its pair's within-batch noise of 1.
 
-| Path | Level | Fastest peer | Peer time / zipir (range) | Its output | Fastest peer no larger than zipir | zipir MB/s |
-| --- | ---: | --- | ---: | ---: | --- | ---: |
-| gzip decompress |  | ISA-L igzip | 1.26 (1.15 to 1.69) |  |  | 760 to 1419 |
-| zlib decompress |  | zlib-ng | 1.40 (1.35 to 1.44) |  |  | 639 to 1318 |
-| raw DEFLATE decompress |  | zlib-ng | 1.37 (1.17 to 1.45) |  |  | 265 to 1357 |
-| BGZF decompress |  | bgzip + libdeflate | 1.17 (1.08 to 1.37) |  |  | 334 to 1282 |
-| gzip compress | 1 | ISA-L igzip 0 | 0.83 (0.72 to 1.02) | +20% size | none | 260 to 470 |
-| gzip compress | 5 | ISA-L igzip 1 | 0.35 (0.27 to 0.53) | +15% size | none | 83 to 185 |
-| gzip compress | 9 | ISA-L igzip 2 | 0.21 (0.14 to 0.43) | +15% size | none | 41 to 126 |
-| zlib compress | 1 | zlib-ng 1 | 1.39 (1.23 to 1.51) | +32% size | none | 261 to 466 |
-| zlib compress | 5 | zlib-ng 5 | 1.44 (1.31 to 1.59) | +1.1% size | none | 83 to 183 |
-| zlib compress | 9 | zlib-ng 9 | 3.24 (1.76 to 7.00) | +2% size | none | 40 to 120 |
-| raw DEFLATE compress | 1 | zlib-ng 1 | 1.34 (1.20 to 1.49) | +32% size | none | 132 to 461 |
-| raw DEFLATE compress | 5 | zlib-ng 5 | 1.43 (1.29 to 1.61) | +1.1% size | none | 64 to 188 |
-| raw DEFLATE compress | 9 | zlib-ng 9 | 3.21 (1.76 to 6.94) | +2% size | none | 39 to 110 |
-| BGZF compress | 1 | bgzip + zlib-ng 1 | 0.86 (0.76 to 1.02) | +40% size | bgzip + libdeflate 1: 1.03 | 93 to 272 |
-| BGZF compress | 5 | bgzip + zlib-ng 5 | 1.33 (1.26 to 1.51) | +2% size | bgzip + libdeflate 5: 1.43 | 56 to 160 |
-| BGZF compress | 9 | bgzip + zlib-ng 9 | 2.57 (1.67 to 5.88) | +3% size | bgzip + libdeflate 9: 24.79 | 36 to 122 |
-
-### Reading the summary
-
-- Decompression: zipir is the fastest tool on gzip, zlib, raw DEFLATE and BGZF.
-- Compression level 1 (fast): no peer reaches zipir's output size on gzip, zlib and raw DEFLATE; no peer with output no larger than zipir's is faster on BGZF; the fastest peer at any size is ISA-L igzip 0, 1.2x faster with 20% larger output.
-- Compression level 5 (even): no peer reaches zipir's output size on gzip, zlib and raw DEFLATE; no peer with output no larger than zipir's is faster on BGZF; the fastest peer at any size is ISA-L igzip 1, 2.9x faster with 15% larger output.
-- Compression level 9 (dense): no peer reaches zipir's output size on gzip, zlib and raw DEFLATE; no peer with output no larger than zipir's is faster on BGZF; the fastest peer at any size is ISA-L igzip 2, 4.7x faster with 15% larger output.
-- Memory: zipir peaks at 0.54 to 0.76 MiB on every path; the C tools peak at 1.6 to 5.1 MiB; zflate, which holds the whole input, peaks at 2.4 to 89.1 MiB (whole process, see [Memory](#memory)).
-
-## Compression: speed against ratio
-
-A single level says little about a compressor: a faster tool can simply be writing more bytes. These figures place every tool's fast, even, and dense levels on speed and compression ratio together. zlib and raw DEFLATE use the same engine as gzip in every tool here, so their curves follow gzip's; their figures and tables are in the folded sections below. zlib and raw DEFLATE have no ISA-L or Zig std compressor in this run.
+## At a glance
 
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="figures/tradeoff-gzip-dark.svg">
-    <source media="(prefers-color-scheme: light)" srcset="figures/tradeoff-gzip-light.svg">
-    <img src="figures/tradeoff-gzip-light.svg" alt="gzip compression speed against compression ratio" width="100%">
+    <source media="(prefers-color-scheme: dark)" srcset="figures/summary-dark.png">
+    <source media="(prefers-color-scheme: light)" srcset="figures/summary-light.png">
+    <img src="figures/summary-light.png" alt="For each codec and preset, the comparator's time and size as multiples of zipir's, median and 10th to 90th percentile over the compressible shapes" width="100%">
   </picture>
 </p>
+<p align="center"><sub><b>Figure 1.</b> The comparator's time and size as multiples of zipir's, the median shape's with the 10th to 90th percentile over shapes; right of 1x the comparator is behind.</sub></p>
+
+| Codec | Preset | Comparator | Time | Time p10 | Time p90 | Size | Size at zipir's speed | Memory | Standing |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| gzip | fast | igzip 0 | 0.78x | 0.71x | 0.85x | 1.151 | - | 5.0x | behind |
+| gzip | even | zlib-ng 5 | 1.45x | 1.32x | 1.76x | 1.000 | 1.111 | 3.4x | ahead |
+| gzip | dense | zlib-ng 7 | 1.54x | 1.26x | 2.09x | 1.001 | 1.018 | 3.3x | ahead |
+| zlib | fast | zlib-ng 1 | 1.41x | 1.10x | 2.05x | 1.242 | - | 3.1x | ahead |
+| zlib | even | zlib-ng 5 | 1.43x | 1.34x | 1.75x | 1.000 | 1.087 | 3.1x | ahead |
+| zlib | dense | zlib-ng 7 | 1.64x | 1.26x | 2.14x | 1.001 | 1.018 | 3.1x | ahead |
+| raw DEFLATE | fast | zlib-ng 1 | 1.39x | 1.20x | 1.93x | 1.242 | - | 3.1x | ahead |
+| raw DEFLATE | even | zlib-ng 5 | 1.42x | 1.31x | 1.74x | 1.000 | 1.086 | 3.1x | ahead |
+| raw DEFLATE | dense | zlib-ng 7 | 1.62x | 1.24x | 2.08x | 1.001 | 1.015 | 3.1x | ahead |
+| BGZF | fast | bgzip+zlib-ng 1 | 0.81x | 0.76x | 1.54x | 1.303 | - | 3.8x | behind |
+| BGZF | even | bgzip+libdeflate 5 | 1.40x | 1.33x | 1.54x | 0.991 | 1.025 | 4.0x | ahead |
+| BGZF | dense | bgzip -l 8 (libdeflate 10) | 7.39x | 2.93x | 10.17x | 0.965 | 1.004 | 5.6x | ahead |
+| zstd | fast | structured-zstd 1 | 0.89x | 0.82x | 1.07x | 1.008 | - | 3.1x | behind |
+| zstd | even | libzstd 6 | 2.49x | 2.12x | 3.02x | 0.950 | 1.009 | 2.0x | ahead |
+| zstd | dense | libzstd 11 | 3.25x | 2.44x | 5.70x | 0.963 | 1.010 | 5.5x | ahead |
+
+- Every column is a multiple of zipir's figure: time and memory above 1x and size above 1 put zipir ahead. Time and size are the median shape's; p10 and p90 bound the middle 80% of shapes.
+- Size at zipir's speed is the comparator's output read from all its measured levels at zipir's speed, over the shapes where two of its levels bracket zipir's speed; where zipir is faster or slower than every level, the shape is named under the preset's figure instead. Memory is whole-process peak RSS, the program and its libraries included: about 0.6 MiB for statically linked zipir on an empty input, 1.6 to 2.7 MiB for the dynamically linked peers. zipir allocates its fixed workspace before it reads any input, so subtracting the empty-input run would remove its working memory and not the peers'; this page does not subtract it.
+- Standing is on time: level when the median is within the pair's within-batch noise of 1x.
+
+zipir's own speed and ratio, as context: absolute speeds move with the load beside the run. The same command timed in two batches of this run differs by 3.4% at the median, 38% at the 90th percentile, because other work slowed whole batches; the ratios above compare tools inside one batch, which share that load.
+
+| Codec | Preset | zipir MB/s | p10 | p90 | zipir ratio |
+| --- | --- | ---: | ---: | ---: | ---: |
+| gzip | fast | 352 | 250 | 516 | 2.76 |
+| gzip | even | 114 | 84 | 178 | 2.96 |
+| gzip | dense | 72 | 49 | 101 | 2.99 |
+| zlib | fast | 327 | 225 | 528 | 2.76 |
+| zlib | even | 126 | 86 | 180 | 2.96 |
+| zlib | dense | 76 | 50 | 98 | 2.99 |
+| raw DEFLATE | fast | 379 | 252 | 534 | 2.76 |
+| raw DEFLATE | even | 130 | 90 | 176 | 2.96 |
+| raw DEFLATE | dense | 72 | 56 | 104 | 2.99 |
+| BGZF | fast | 227 | 147 | 356 | 2.69 |
+| BGZF | even | 120 | 91 | 178 | 2.80 |
+| BGZF | dense | 83 | 62 | 106 | 2.85 |
+| zstd | fast | 365 | 211 | 557 | 3.01 |
+| zstd | even | 194 | 102 | 266 | 3.13 |
+| zstd | dense | 66 | 44 | 112 | 3.25 |
+
+## Presets against the comparators
+
+- gzip, over the compressible shapes: fast against igzip 0: time from 0.70x (`pride-xml`) to 1.12x (`float32-mzml`); even against zlib-ng 5: time from 1.28x (`fastq-public`) to 1.98x (`float32-mzml`), size at zipir's speed from 2.4% more (`float64-pride`) to 21.4% more (`image-xray`); dense against zlib-ng 7: time from 1.23x (`bam`) to 2.34x (`float64-pride`), size at zipir's speed from 0.1% more (`bam`) to 17.3% more (`image-xray`).
+- zlib, over the compressible shapes: fast against zlib-ng 1: time from 1.09x (`fastq-public`) to 4.13x (`float32-mzml`); even against zlib-ng 5: time from 1.32x (`xml`) to 2.05x (`float32-mzml`), size at zipir's speed from 1.8% more (`float64-pride`) to 20.9% more (`mzml`); dense against zlib-ng 7: time from 1.26x (`bam`) to 2.45x (`float64-pride`), size at zipir's speed from 0.1% more (`source-tree`) to 16.5% more (`image-xray`).
+- raw DEFLATE, over the compressible shapes: fast against zlib-ng 1: time from 1.10x (`xml`) to 4.35x (`float32-mzml`); even against zlib-ng 5: time from 1.27x (`fastq-public`) to 1.98x (`float32-mzml`), size at zipir's speed from 2.2% more (`float64-pride`) to 21.1% more (`mzml`); dense against zlib-ng 7: time from 1.24x (`bam`) to 2.41x (`float64-pride`), size at zipir's speed from 0.1% more (`bam`) to 12.3% more (`image-xray`).
+- BGZF, over the compressible shapes: fast against bgzip+zlib-ng 1: time from 0.66x (`fastq-synthetic`) to 2.78x (`float32-mzml`); even against bgzip+libdeflate 5: time from 1.33x (`database`) to 1.57x (`fastq-synthetic`), size at zipir's speed from 2.6% less (`image-xray`) to 7.9% more (`vcf`); dense against bgzip -l 8 (libdeflate 10): time from 2.75x (`float32-mzml`) to 12.27x (`xml`), size at zipir's speed from 4.0% less (`image-xray`) to 2.8% more (`mzml`).
+- zstd, over the compressible shapes: fast against structured-zstd 1: time from 0.82x (`fastq-public`) to 1.14x (`fastq-synthetic`); even against libzstd 6: time from 2.10x (`mzml`) to 3.13x (`fastq-synthetic`), size at zipir's speed from 5.8% less (`image-xray`) to 4.0% more (`fastq-public`); dense against libzstd 11: time from 2.37x (`fastq-synthetic`) to 6.55x (`image-xray`), size at zipir's speed from 4.9% less (`image-xray`) to 4.4% more (`xml`).
+
+Every tool's levels as speed relative to zipir's even preset against compression ratio, the median over the compressible shapes. A comparator level's speed is read against zipir in its own batch and carried to zipir even through zipir's presets timed together in the shape's curve batch.
 
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="figures/tradeoff-bgzf-dark.svg">
-    <source media="(prefers-color-scheme: light)" srcset="figures/tradeoff-bgzf-light.svg">
-    <img src="figures/tradeoff-bgzf-light.svg" alt="BGZF compression speed against compression ratio" width="100%">
+    <source media="(prefers-color-scheme: dark)" srcset="figures/presets-gzip-dark.png">
+    <source media="(prefers-color-scheme: light)" srcset="figures/presets-gzip-light.png">
+    <img src="figures/presets-gzip-light.png" alt="gzip compression ratio against speed relative to zipir even, every tool and level" width="100%">
   </picture>
 </p>
-
-Each cell: MB/s, compression ratio. Peer cells add their time relative to zipir at the same level (below 1x is faster) and their output size relative to zipir's (+ is larger).
-
-### gzip compression
-
-| Tool | Level | FASTQ, 57.2 MB | FASTQ, 20.2 MB | PRIDE XML, 48.0 MB | mzIdentML, 1.2 MB | Silesia tar, 211.9 MB | Canterbury tar, 2.8 MB |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| **zipir** | 1 | 260.0 MB/s, 2.346 | 449.6 MB/s, 4.684 | 469.8 MB/s, 4.119 | 337.9 MB/s, 4.307 | 330.8 MB/s, 2.734 | 321.0 MB/s, 3.336 |
-| **zipir** | 5 | 83.0 MB/s, 2.574 | 184.5 MB/s, 6.084 | 182.6 MB/s, 4.483 | 168.4 MB/s, 4.859 | 127.8 MB/s, 3.030 | 116.6 MB/s, 3.853 |
-| **zipir** | 9 | 40.9 MB/s, 2.623 | 88.5 MB/s, 6.360 | 112.0 MB/s, 4.565 | 125.9 MB/s, 4.978 | 78.2 MB/s, 3.071 | 72.5 MB/s, 3.885 |
-| zlib-ng | 1 | 194.1 MB/s, 1.677, 1.34x, +40% | 365.4 MB/s, 3.648, 1.23x, +28% | 322.9 MB/s, 3.332, 1.46x, +24% | 225.7 MB/s, 3.008, 1.50x, +43% | 219.6 MB/s, 2.252, 1.51x, +21% | 244.4 MB/s, 2.449, 1.31x, +36% |
-| zlib-ng | 5 | 52.9 MB/s, 2.589, 1.57x, -0.6% | 130.1 MB/s, 5.999, 1.42x, +1.4% | 141.3 MB/s, 4.482, 1.29x, ±0% | 112.6 MB/s, 4.662, 1.50x, +4% | 82.6 MB/s, 3.061, 1.55x, -1.0% | 90.3 MB/s, 3.759, 1.29x, +2% |
-| zlib-ng | 9 | 6.3 MB/s, 2.648, 6.53x, -0.9% | 44.2 MB/s, 6.256, 2.00x, +2% | 63.4 MB/s, 4.511, 1.77x, +1.2% | 49.0 MB/s, 4.521, 2.57x, +10% | 27.5 MB/s, 3.136, 2.85x, -2% | 10.3 MB/s, 3.847, 7.03x, +1.0% |
-| ISA-L igzip | 0 | 330.5 MB/s, 2.095, 0.79x, +12% | 573.1 MB/s, 4.106, 0.78x, +14% | 651.2 MB/s, 3.231, 0.72x, +27% | 329.7 MB/s, 2.965, 1.02x, +45% | 424.8 MB/s, 2.421, 0.78x, +13% | 351.4 MB/s, 2.957, 0.91x, +13% |
-| ISA-L igzip | 1 | 304.2 MB/s, 2.371, 0.27x, +9% | 536.8 MB/s, 4.877, 0.34x, +25% | 596.7 MB/s, 4.054, 0.31x, +11% | 314.9 MB/s, 4.293, 0.53x, +13% | 391.4 MB/s, 2.714, 0.33x, +12% | 319.1 MB/s, 3.225, 0.37x, +19% |
-| ISA-L igzip | 2 | 289.4 MB/s, 2.399, 0.14x, +9% | 516.9 MB/s, 4.917, 0.17x, +29% | 576.4 MB/s, 4.184, 0.19x, +9% | 295.7 MB/s, 4.362, 0.43x, +14% | 373.5 MB/s, 2.768, 0.21x, +11% | 312.9 MB/s, 3.282, 0.23x, +18% |
-| Zig std | 1 | 60.6 MB/s, 2.367, 4.29x, -0.9% | 90.8 MB/s, 4.486, 4.95x, +4% | 83.9 MB/s, 3.922, 5.60x, +5% | 82.8 MB/s, 3.970, 4.08x, +8% | 71.1 MB/s, 2.768, 4.65x, -1.2% | 77.2 MB/s, 3.302, 4.16x, +1.0% |
-| Zig std | 5 | 26.1 MB/s, 2.516, 3.19x, +2% | 64.2 MB/s, 5.540, 2.88x, +10% | 70.1 MB/s, 4.366, 2.61x, +3% | 47.4 MB/s, 4.296, 3.55x, +13% | 43.0 MB/s, 3.041, 2.97x, ±0% | 42.2 MB/s, 3.688, 2.76x, +4% |
-| Zig std | 9 | 4.3 MB/s, 2.648, 9.57x, -0.9% | 18.9 MB/s, 6.213, 4.70x, +2% | 16.1 MB/s, 4.499, 6.96x, +1.5% | 37.1 MB/s, 4.477, 3.39x, +11% | 12.3 MB/s, 3.120, 6.35x, -2% | 6.8 MB/s, 3.802, 10.73x, +2% |
-
-<details><summary><b>zlib compression</b> (same engines as gzip)</summary>
+<p align="center"><sub><b>Figure 2.</b> gzip: at zipir's speed, zlib-ng would write 11.1% more at even (+4.1% to +21.1% over the shapes where its levels bracket zipir's speed) and 1.8% more at dense.</sub></p>
 
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="figures/tradeoff-zlib-dark.svg">
-    <source media="(prefers-color-scheme: light)" srcset="figures/tradeoff-zlib-light.svg">
-    <img src="figures/tradeoff-zlib-light.svg" alt="zlib compression speed against compression ratio" width="100%">
+    <source media="(prefers-color-scheme: dark)" srcset="figures/presets-zlib-dark.png">
+    <source media="(prefers-color-scheme: light)" srcset="figures/presets-zlib-light.png">
+    <img src="figures/presets-zlib-light.png" alt="zlib compression ratio against speed relative to zipir even, every tool and level" width="100%">
   </picture>
 </p>
-
-| Tool | Level | FASTQ, 57.2 MB | FASTQ, 20.2 MB | PRIDE XML, 48.0 MB | mzIdentML, 1.2 MB | Silesia tar, 211.9 MB | Canterbury tar, 2.8 MB |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| **zipir** | 1 | 260.7 MB/s, 2.346 | 455.5 MB/s, 4.684 | 465.9 MB/s, 4.119 | 334.2 MB/s, 4.307 | 336.3 MB/s, 2.734 | 324.0 MB/s, 3.336 |
-| **zipir** | 5 | 83.1 MB/s, 2.574 | 183.4 MB/s, 6.084 | 181.5 MB/s, 4.483 | 166.5 MB/s, 4.859 | 129.8 MB/s, 3.030 | 117.9 MB/s, 3.853 |
-| **zipir** | 9 | 40.0 MB/s, 2.623 | 88.2 MB/s, 6.360 | 109.1 MB/s, 4.565 | 119.7 MB/s, 4.978 | 79.1 MB/s, 3.071 | 71.4 MB/s, 3.885 |
-| zlib-ng | 1 | 191.6 MB/s, 1.677, 1.36x, +40% | 370.0 MB/s, 3.648, 1.23x, +28% | 317.7 MB/s, 3.332, 1.47x, +24% | 220.8 MB/s, 3.008, 1.51x, +43% | 227.6 MB/s, 2.252, 1.48x, +21% | 246.8 MB/s, 2.449, 1.31x, +36% |
-| zlib-ng | 5 | 52.3 MB/s, 2.589, 1.59x, -0.6% | 130.1 MB/s, 5.999, 1.41x, +1.4% | 138.5 MB/s, 4.482, 1.31x, ±0% | 112.7 MB/s, 4.662, 1.48x, +4% | 84.0 MB/s, 3.061, 1.55x, -1.0% | 89.5 MB/s, 3.760, 1.32x, +2% |
-| zlib-ng | 9 | 6.2 MB/s, 2.648, 6.42x, -0.9% | 43.8 MB/s, 6.256, 2.01x, +2% | 62.0 MB/s, 4.511, 1.76x, +1.2% | 47.8 MB/s, 4.521, 2.50x, +10% | 27.5 MB/s, 3.136, 2.88x, -2% | 10.2 MB/s, 3.847, 7.00x, +1.0% |
-
-</details>
-
-<details><summary><b>raw DEFLATE compression</b> (same engines as gzip)</summary>
+<p align="center"><sub><b>Figure 3.</b> zlib: at zipir's speed, zlib-ng would write 8.7% more at even (+4.0% to +20.9% over the shapes where its levels bracket zipir's speed) and 1.8% more at dense. On `float32-mzml`, zipir even is faster than every level of the comparator, so no size at equal speed exists there and those shapes enter no median; its fastest level takes 1.07x zipir's time and writes 12.9% more respectively. Read from its three lane levels alone, even gives +13.2%: a line between widely spaced levels cuts across a curve that bends, so the reading on every measured level is the one given.</sub></p>
 
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="figures/tradeoff-deflate-dark.svg">
-    <source media="(prefers-color-scheme: light)" srcset="figures/tradeoff-deflate-light.svg">
-    <img src="figures/tradeoff-deflate-light.svg" alt="raw DEFLATE compression speed against compression ratio" width="100%">
+    <source media="(prefers-color-scheme: dark)" srcset="figures/presets-deflate-dark.png">
+    <source media="(prefers-color-scheme: light)" srcset="figures/presets-deflate-light.png">
+    <img src="figures/presets-deflate-light.png" alt="raw DEFLATE compression ratio against speed relative to zipir even, every tool and level" width="100%">
   </picture>
 </p>
+<p align="center"><sub><b>Figure 4.</b> raw DEFLATE: at zipir's speed, zlib-ng would write 8.6% more at even (+4.1% to +18.9% over the shapes where its levels bracket zipir's speed) and 1.5% more at dense. On `float32-mzml`, zipir even is faster than every level of the comparator, so no size at equal speed exists there and those shapes enter no median; its fastest level takes 1.13x zipir's time and writes 12.9% more respectively. On `float32-mzml`, zipir dense is faster than every level of the comparator, so no size at equal speed exists there and those shapes enter no median; its fastest level takes 1.02x zipir's time and writes 12.9% more respectively. Read from its three lane levels alone, even gives +13.2%: a line between widely spaced levels cuts across a curve that bends, so the reading on every measured level is the one given.</sub></p>
 
-| Tool | Level | FASTQ, 57.2 MB | FASTQ, 20.2 MB | PRIDE XML, 48.0 MB | mzIdentML, 1.2 MB | Silesia tar, 211.9 MB | Canterbury tar, 2.8 MB |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| **zipir** | 1 | 262.4 MB/s, 2.346 | 460.6 MB/s, 4.684 | 460.6 MB/s, 4.119 | 132.3 MB/s, 4.307 | 167.0 MB/s, 2.734 | 325.7 MB/s, 3.336 |
-| **zipir** | 5 | 83.9 MB/s, 2.574 | 187.6 MB/s, 6.084 | 179.5 MB/s, 4.483 | 78.0 MB/s, 4.859 | 64.1 MB/s, 3.030 | 116.6 MB/s, 3.853 |
-| **zipir** | 9 | 40.5 MB/s, 2.623 | 88.7 MB/s, 6.360 | 109.5 MB/s, 4.565 | 58.2 MB/s, 4.979 | 38.7 MB/s, 3.071 | 71.2 MB/s, 3.885 |
-| zlib-ng | 1 | 194.3 MB/s, 1.677, 1.35x, +40% | 373.6 MB/s, 3.648, 1.23x, +28% | 318.3 MB/s, 3.332, 1.45x, +24% | 109.9 MB/s, 3.008, 1.20x, +43% | 112.1 MB/s, 2.252, 1.49x, +21% | 244.8 MB/s, 2.449, 1.33x, +36% |
-| zlib-ng | 5 | 52.0 MB/s, 2.589, 1.61x, -0.6% | 131.3 MB/s, 5.999, 1.43x, +1.4% | 139.0 MB/s, 4.482, 1.29x, ±0% | 55.3 MB/s, 4.662, 1.41x, +4% | 41.3 MB/s, 3.061, 1.55x, -1.0% | 89.8 MB/s, 3.760, 1.30x, +2% |
-| zlib-ng | 9 | 6.2 MB/s, 2.648, 6.49x, -0.9% | 44.3 MB/s, 6.256, 2.00x, +2% | 62.1 MB/s, 4.511, 1.76x, +1.2% | 24.3 MB/s, 4.521, 2.40x, +10% | 13.5 MB/s, 3.136, 2.86x, -2% | 10.3 MB/s, 3.847, 6.94x, +1.0% |
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="figures/presets-bgzf-dark.png">
+    <source media="(prefers-color-scheme: light)" srcset="figures/presets-bgzf-light.png">
+    <img src="figures/presets-bgzf-light.png" alt="BGZF compression ratio against speed relative to zipir even, every tool and level" width="100%">
+  </picture>
+</p>
+<p align="center"><sub><b>Figure 5.</b> BGZF: at zipir's speed, bgzip+libdeflate would write 2.5% more at even (-0.7% to +7.7% over the shapes where its levels bracket zipir's speed) and 0.4% more at dense.</sub></p>
 
-</details>
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="figures/presets-zstd-dark.png">
+    <source media="(prefers-color-scheme: light)" srcset="figures/presets-zstd-light.png">
+    <img src="figures/presets-zstd-light.png" alt="zstd compression ratio against speed relative to zipir even, every tool and level" width="100%">
+  </picture>
+</p>
+<p align="center"><sub><b>Figure 6.</b> zstd: at zipir's speed, libzstd would write 0.9% more at even (-2.7% to +3.6% over the shapes where its levels bracket zipir's speed) and 1.0% more at dense.</sub></p>
 
-### BGZF compression
+## Incompressible input
 
-| Tool | Level | BAM, 76.2 MB | VCF, 11.5 MB | PRIDE XML, 48.0 MB | mzIdentML, 1.2 MB | Canterbury tar, 2.8 MB |
-| --- | --- | --- | --- | --- | --- | --- |
-| **zipir** | 1 | 271.8 MB/s, 5.179 | 219.9 MB/s, 3.966 | 144.1 MB/s, 3.950 | 218.8 MB/s, 4.309 | 92.7 MB/s, 3.498 |
-| **zipir** | 5 | 144.9 MB/s, 5.781 | 126.7 MB/s, 4.794 | 89.0 MB/s, 4.213 | 159.7 MB/s, 4.699 | 56.2 MB/s, 3.737 |
-| **zipir** | 9 | 80.3 MB/s, 5.907 | 68.3 MB/s, 5.025 | 56.0 MB/s, 4.263 | 122.0 MB/s, 4.762 | 35.8 MB/s, 3.757 |
-| bgzip + libdeflate | 1 | 280.5 MB/s, 5.283, 0.97x, -2% | 238.6 MB/s, 3.986, 0.92x, -0.5% | 127.5 MB/s, 4.020, 1.13x, -2% | 175.0 MB/s, 4.254, 1.25x, +1.3% | 101.4 MB/s, 3.472, 0.91x, +0.8% |
-| bgzip + libdeflate | 5 | 98.5 MB/s, 5.850, 1.47x, -1.2% | 87.8 MB/s, 4.849, 1.44x, -1.1% | 68.0 MB/s, 4.238, 1.31x, -0.6% | 108.2 MB/s, 4.666, 1.48x, +0.7% | 38.8 MB/s, 3.786, 1.45x, -1.3% |
-| bgzip + libdeflate | 9 | 2.9 MB/s, 6.296, 27.58x, -6% | 2.9 MB/s, 5.390, 23.47x, -7% | 2.4 MB/s, 4.359, 23.53x, -2% | 2.7 MB/s, 4.928, 44.94x, -3% | 2.6 MB/s, 4.032, 13.69x, -7% |
-| bgzip + zlib-ng | 1 | 358.8 MB/s, 3.712, 0.76x, +40% | 263.2 MB/s, 2.688, 0.84x, +48% | 170.8 MB/s, 3.191, 0.84x, +24% | 214.0 MB/s, 2.921, 1.02x, +48% | 110.5 MB/s, 2.415, 0.84x, +45% |
-| bgzip + zlib-ng | 5 | 109.8 MB/s, 5.758, 1.32x, ±0% | 98.7 MB/s, 4.667, 1.28x, +3% | 70.4 MB/s, 4.197, 1.26x, ±0% | 106.1 MB/s, 4.501, 1.51x, +4% | 42.9 MB/s, 3.660, 1.31x, +2% |
-| bgzip + zlib-ng | 9 | 31.5 MB/s, 5.944, 2.55x, -0.6% | 36.9 MB/s, 4.777, 1.85x, +5% | 33.5 MB/s, 4.202, 1.67x, +1.5% | 50.1 MB/s, 4.300, 2.44x, +11% | 6.1 MB/s, 3.745, 5.88x, ±0% |
-| zflate (full buffer) | 1 | 221.0 MB/s, 5.287, 1.23x, -2% | 184.3 MB/s, 3.988, 1.19x, -0.6% | 117.2 MB/s, 4.032, 1.23x, -2% | 158.5 MB/s, 4.264, 1.38x, +1.1% | 83.7 MB/s, 3.477, 1.11x, +0.6% |
-| zflate (full buffer) | 6 | 93.9 MB/s, 5.850, 1.54x, -1.2% | 85.0 MB/s, 4.846, 1.49x, -1.1% | 64.2 MB/s, 4.240, 1.39x, -0.6% | 105.1 MB/s, 4.673, 1.52x, +0.6% | 36.7 MB/s, 3.786, 1.53x, -1.3% |
-| zflate (full buffer) | 12 | 2.9 MB/s, 6.297, 27.36x, -6% | 3.1 MB/s, 5.385, 22.22x, -7% | 2.1 MB/s, 4.363, 26.93x, -2% | 2.6 MB/s, 4.939, 47.05x, -4% | 2.5 MB/s, 4.033, 14.10x, -7% |
+`random` and `compressed` cannot be shrunk; an encoder can only store them, or encode them and write more than it read. The fast preset's ratio there is the comparator's time over zipir's in the same batch.
+
+| Codec | Preset | Shape | Time | Size |
+| --- | --- | --- | ---: | ---: |
+| gzip | fast | `compressed` | 2.83x | 1.232 |
+| gzip | fast | `random` | 3.07x | 1.229 |
+| gzip | even | `compressed` | 7.38x | 1.000 |
+| gzip | even | `random` | 10.44x | 1.000 |
+| gzip | dense | `compressed` | 6.69x | 1.000 |
+| gzip | dense | `random` | 9.76x | 1.000 |
+| zlib | fast | `compressed` | 10.32x | 1.056 |
+| zlib | fast | `random` | 12.04x | 1.054 |
+| zlib | even | `compressed` | 7.06x | 1.000 |
+| zlib | even | `random` | 10.32x | 1.000 |
+| zlib | dense | `compressed` | 6.50x | 1.000 |
+| zlib | dense | `random` | 9.73x | 1.000 |
+| raw DEFLATE | fast | `compressed` | 9.77x | 1.056 |
+| raw DEFLATE | fast | `random` | 11.69x | 1.054 |
+| raw DEFLATE | even | `compressed` | 7.04x | 1.000 |
+| raw DEFLATE | even | `random` | 10.57x | 1.000 |
+| raw DEFLATE | dense | `compressed` | 6.66x | 1.000 |
+| raw DEFLATE | dense | `random` | 9.82x | 1.000 |
+| BGZF | fast | `compressed` | 4.21x | 1.000 |
+| BGZF | fast | `random` | 4.69x | 1.000 |
+| BGZF | even | `compressed` | 6.07x | 1.000 |
+| BGZF | even | `random` | 6.54x | 1.000 |
+| BGZF | dense | `compressed` | 10.97x | 1.000 |
+| BGZF | dense | `random` | 12.55x | 1.000 |
+| zstd | fast | `compressed` | 0.77x | 1.000 |
+| zstd | fast | `random` | 0.78x | 1.000 |
+| zstd | even | `compressed` | 1.70x | 1.000 |
+| zstd | even | `random` | 1.35x | 1.000 |
+| zstd | dense | `compressed` | 4.40x | 1.000 |
+| zstd | dense | `random` | 3.62x | 1.000 |
 
 ## Decompression
 
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="figures/decode-dark.svg">
-    <source media="(prefers-color-scheme: light)" srcset="figures/decode-light.svg">
-    <img src="figures/decode-light.svg" alt="Decompression throughput on the medium files" width="100%">
-  </picture>
-</p>
+- gzip: igzip takes from 1.08x zipir's time (`image-xray`, libdeflate-gzip 10) to 1.49x (`vcf`, zlib-ng 5).
+- zlib: zlib-ng takes from 1.25x zipir's time (`xml`, zlib-ng-zlib 1) to 1.54x (`database`, zlib-ng-zlib 7).
+- raw DEFLATE: zlib-ng takes from 1.13x zipir's time (`elf`, zlib-ng-deflate 1) to 1.56x (`database`, zlib-ng-deflate 7).
+- BGZF: bgzip+libdeflate takes from 0.96x zipir's time (`xml`, bgzip-libdeflate 1) to 1.26x (`vcf`, bgzip-libdeflate 5).
+- zstd: libzstd takes from 0.85x zipir's time (`image-xray`, zstd-cli 1) to 1.20x (`source-tree`, zstd-cli 6).
 
-Each cell: MB/s of decoded output; peer cells add their time relative to zipir (below 1x is faster).
-
-### gzip decompression
-
-| Tool | FASTQ, 57.2 MB | FASTQ, 20.2 MB | PRIDE XML, 48.0 MB | mzIdentML, 1.2 MB | Silesia tar, 211.9 MB | Canterbury tar, 2.8 MB |
-| --- | --- | --- | --- | --- | --- | --- |
-| **zipir** | 774 MB/s | 1419 MB/s | 1087 MB/s | 760 MB/s | 842 MB/s | 760 MB/s |
-| zlib-ng | 476 MB/s, 1.63x | 920 MB/s, 1.54x | 828 MB/s, 1.31x | 444 MB/s, 1.71x | 630 MB/s, 1.34x | 601 MB/s, 1.27x |
-| ISA-L igzip | 670 MB/s, 1.16x | 1128 MB/s, 1.26x | 946 MB/s, 1.15x | 450 MB/s, 1.69x | 731 MB/s, 1.15x | 604 MB/s, 1.26x |
-| Zig std | 212 MB/s, 3.64x | 463 MB/s, 3.07x | 381 MB/s, 2.85x | 272 MB/s, 2.79x | 265 MB/s, 3.18x | 292 MB/s, 2.61x |
-
-### zlib decompression
-
-| Tool | FASTQ, 57.2 MB | FASTQ, 20.2 MB | PRIDE XML, 48.0 MB | mzIdentML, 1.2 MB | Silesia tar, 211.9 MB | Canterbury tar, 2.8 MB |
-| --- | --- | --- | --- | --- | --- | --- |
-| **zipir** | 639 MB/s | 1318 MB/s | 1157 MB/s | 667 MB/s | 876 MB/s | 779 MB/s |
-| zlib-ng | 443 MB/s, 1.44x | 926 MB/s, 1.42x | 825 MB/s, 1.40x | 476 MB/s, 1.40x | 621 MB/s, 1.41x | 578 MB/s, 1.35x |
-| Zig std | 199 MB/s, 3.21x | 417 MB/s, 3.16x | 343 MB/s, 3.38x | 266 MB/s, 2.51x | 250 MB/s, 3.51x | 260 MB/s, 3.00x |
-
-### raw DEFLATE decompression
-
-| Tool | FASTQ, 57.2 MB | FASTQ, 20.2 MB | PRIDE XML, 48.0 MB | mzIdentML, 1.2 MB | Silesia tar, 211.9 MB | Canterbury tar, 2.8 MB |
-| --- | --- | --- | --- | --- | --- | --- |
-| **zipir** | 326 MB/s | 1357 MB/s | 1176 MB/s | 265 MB/s | 891 MB/s | 747 MB/s |
-| zlib-ng | 225 MB/s, 1.45x | 951 MB/s, 1.43x | 846 MB/s, 1.39x | 226 MB/s, 1.17x | 628 MB/s, 1.42x | 540 MB/s, 1.38x |
-
-### BGZF decompression
-
-| Tool | BAM, 76.2 MB | VCF, 11.5 MB | PRIDE XML, 48.0 MB | mzIdentML, 1.2 MB | Canterbury tar, 2.8 MB |
-| --- | --- | --- | --- | --- | --- |
-| **zipir** | 1282 MB/s | 1106 MB/s | 531 MB/s | 661 MB/s | 334 MB/s |
-| bgzip + libdeflate | 1184 MB/s, 1.08x | 934 MB/s, 1.18x | 481 MB/s, 1.10x | 482 MB/s, 1.37x | 298 MB/s, 1.12x |
-| bgzip + zlib-ng | 931 MB/s, 1.38x | 765 MB/s, 1.45x | 405 MB/s, 1.31x | 445 MB/s, 1.48x | 261 MB/s, 1.28x |
-| zflate (full buffer) | 1134 MB/s, 1.13x | 889 MB/s, 1.24x | 476 MB/s, 1.12x | 480 MB/s, 1.38x | 270 MB/s, 1.24x |
-
-## Memory
+Every decoder reads the same compressed file in one batch; each peer's time is set against zipir's there, the median over the compressible shapes and every input file. A hollow bar is a peer that holds the whole input instead of streaming it.
 
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="figures/memory-dark.svg">
-    <source media="(prefers-color-scheme: light)" srcset="figures/memory-light.svg">
-    <img src="figures/memory-light.svg" alt="Peak memory of the whole process by tool" width="100%">
+    <source media="(prefers-color-scheme: dark)" srcset="figures/decode-gzip-dark.png">
+    <source media="(prefers-color-scheme: light)" srcset="figures/decode-gzip-light.png">
+    <img src="figures/decode-gzip-light.png" alt="gzip decompression time of every decoder against zipir's" width="100%">
   </picture>
 </p>
+<p align="center"><sub><b>Figure 7.</b> gzip: inputs written by igzip 1, libdeflate-gzip 10, zlib-ng 1, zlib-ng 5, zlib-ng 7. The fastest streaming peer, igzip, takes 1.26x zipir's time (1.17x to 1.37x over shapes and inputs).</sub></p>
 
-| Tool | Decompression peak RSS (MiB) | Compression peak RSS (MiB) |
-| --- | ---: | ---: |
-| **zipir** | 0.61 to 0.61 | 0.54 to 0.76 |
-| zlib-ng | 1.6 to 2.1 | 1.7 to 2.1 |
-| ISA-L igzip | 2.9 to 3.7 | 2.9 to 3.9 |
-| Zig std | 0.61 to 0.61 | 0.58 to 0.64 |
-| bgzip + libdeflate | 2.4 to 2.7 | 2.7 to 5.1 |
-| bgzip + zlib-ng | 2.4 to 2.5 | 2.9 to 3.0 |
-| zflate (full buffer) | 2.4 to 14.6 | 3.9 to 89.1 |
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="figures/decode-zlib-dark.png">
+    <source media="(prefers-color-scheme: light)" srcset="figures/decode-zlib-light.png">
+    <img src="figures/decode-zlib-light.png" alt="zlib decompression time of every decoder against zipir's" width="100%">
+  </picture>
+</p>
+<p align="center"><sub><b>Figure 8.</b> zlib: inputs written by zlib-ng-zlib 1, zlib-ng-zlib 5, zlib-ng-zlib 7. The fastest streaming peer, zlib-ng, takes 1.39x zipir's time (1.28x to 1.50x over shapes and inputs).</sub></p>
 
-## zipir efficiency
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="figures/decode-deflate-dark.png">
+    <source media="(prefers-color-scheme: light)" srcset="figures/decode-deflate-light.png">
+    <img src="figures/decode-deflate-light.png" alt="raw DEFLATE decompression time of every decoder against zipir's" width="100%">
+  </picture>
+</p>
+<p align="center"><sub><b>Figure 9.</b> raw DEFLATE: inputs written by zlib-ng-deflate 1, zlib-ng-deflate 5, zlib-ng-deflate 7. The fastest streaming peer, zlib-ng, takes 1.39x zipir's time (1.29x to 1.52x over shapes and inputs).</sub></p>
 
-CPU cycles and instructions per plaintext byte for zipir on the medium files, from the same runs (user-space counters, median of 25 rounds). IPC is instructions per cycle.
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="figures/decode-bgzf-dark.png">
+    <source media="(prefers-color-scheme: light)" srcset="figures/decode-bgzf-light.png">
+    <img src="figures/decode-bgzf-light.png" alt="BGZF decompression time of every decoder against zipir's" width="100%">
+  </picture>
+</p>
+<p align="center"><sub><b>Figure 10.</b> BGZF: inputs written by bgzip-libdeflate 1, bgzip-libdeflate 5, bgzip-libdeflate 8. The fastest streaming peer, bgzip+libdeflate, takes 1.07x zipir's time (1.01x to 1.20x over shapes and inputs).</sub></p>
 
-| Path | Input | Cycles / byte | Instructions / byte | IPC | MB/s |
-| --- | --- | ---: | ---: | ---: | ---: |
-| gzip compress 1 | Silesia tar, 211.9 MB | 10.55 | 23.02 | 2.18 | 330.8 |
-| gzip compress 5 | Silesia tar, 211.9 MB | 28.17 | 56.92 | 2.02 | 127.8 |
-| gzip compress 9 | Silesia tar, 211.9 MB | 46.15 | 86.99 | 1.88 | 78.2 |
-| gzip compress 1 | PRIDE XML, 48.0 MB | 7.31 | 16.98 | 2.32 | 469.8 |
-| gzip compress 5 | PRIDE XML, 48.0 MB | 19.65 | 42.10 | 2.14 | 182.6 |
-| gzip compress 9 | PRIDE XML, 48.0 MB | 32.22 | 65.22 | 2.02 | 112.0 |
-| gzip compress 1 | FASTQ, 57.2 MB | 13.53 | 30.29 | 2.24 | 260.0 |
-| gzip compress 5 | FASTQ, 57.2 MB | 43.60 | 87.54 | 2.01 | 83.0 |
-| gzip compress 9 | FASTQ, 57.2 MB | 89.31 | 148.46 | 1.66 | 40.9 |
-| gzip decompress | Silesia tar, 211.9 MB | 4.22 | 8.75 | 2.07 | 842.1 |
-| gzip decompress | PRIDE XML, 48.0 MB | 3.25 | 6.32 | 1.95 | 1086.9 |
-| gzip decompress | FASTQ, 57.2 MB | 4.58 | 12.62 | 2.76 | 773.8 |
-| zlib compress 1 | Silesia tar, 211.9 MB | 10.38 | 22.86 | 2.20 | 336.3 |
-| zlib compress 5 | Silesia tar, 211.9 MB | 27.66 | 56.76 | 2.05 | 129.8 |
-| zlib compress 9 | Silesia tar, 211.9 MB | 45.89 | 86.83 | 1.89 | 79.1 |
-| zlib compress 1 | PRIDE XML, 48.0 MB | 7.26 | 16.82 | 2.32 | 465.9 |
-| zlib compress 5 | PRIDE XML, 48.0 MB | 19.62 | 41.94 | 2.14 | 181.5 |
-| zlib compress 9 | PRIDE XML, 48.0 MB | 33.03 | 65.05 | 1.97 | 109.1 |
-| zlib compress 1 | FASTQ, 57.2 MB | 13.40 | 30.13 | 2.25 | 260.7 |
-| zlib compress 5 | FASTQ, 57.2 MB | 43.60 | 87.38 | 2.00 | 83.1 |
-| zlib compress 9 | FASTQ, 57.2 MB | 91.21 | 148.30 | 1.63 | 40.0 |
-| zlib decompress | Silesia tar, 211.9 MB | 4.06 | 8.03 | 1.98 | 876.1 |
-| zlib decompress | PRIDE XML, 48.0 MB | 3.02 | 5.59 | 1.85 | 1157.0 |
-| zlib decompress | FASTQ, 57.2 MB | 5.55 | 10.59 | 1.91 | 639.2 |
-| raw DEFLATE compress 1 | Silesia tar, 211.9 MB | 10.44 | 22.57 | 2.16 | 167.0 |
-| raw DEFLATE compress 5 | Silesia tar, 211.9 MB | 28.13 | 56.47 | 2.01 | 64.1 |
-| raw DEFLATE compress 9 | Silesia tar, 211.9 MB | 46.56 | 86.54 | 1.86 | 38.7 |
-| raw DEFLATE compress 1 | PRIDE XML, 48.0 MB | 7.22 | 16.52 | 2.29 | 460.6 |
-| raw DEFLATE compress 5 | PRIDE XML, 48.0 MB | 19.56 | 41.65 | 2.13 | 179.5 |
-| raw DEFLATE compress 9 | PRIDE XML, 48.0 MB | 32.78 | 64.76 | 1.98 | 109.5 |
-| raw DEFLATE compress 1 | FASTQ, 57.2 MB | 13.33 | 29.84 | 2.24 | 262.4 |
-| raw DEFLATE compress 5 | FASTQ, 57.2 MB | 43.14 | 87.09 | 2.02 | 83.9 |
-| raw DEFLATE compress 9 | FASTQ, 57.2 MB | 89.87 | 148.01 | 1.65 | 40.5 |
-| raw DEFLATE decompress | Silesia tar, 211.9 MB | 3.99 | 7.74 | 1.94 | 890.7 |
-| raw DEFLATE decompress | PRIDE XML, 48.0 MB | 2.96 | 5.30 | 1.79 | 1175.6 |
-| raw DEFLATE decompress | FASTQ, 57.2 MB | 5.40 | 10.30 | 1.91 | 326.0 |
-| BGZF compress 1 | PRIDE XML, 48.0 MB | 12.11 | 29.03 | 2.40 | 144.1 |
-| BGZF compress 5 | PRIDE XML, 48.0 MB | 19.95 | 45.66 | 2.29 | 89.0 |
-| BGZF compress 9 | PRIDE XML, 48.0 MB | 32.06 | 69.50 | 2.17 | 56.0 |
-| BGZF compress 1 | BAM, 76.2 MB | 12.56 | 24.09 | 1.92 | 271.8 |
-| BGZF compress 5 | BAM, 76.2 MB | 24.13 | 47.06 | 1.95 | 144.9 |
-| BGZF compress 9 | BAM, 76.2 MB | 44.51 | 79.02 | 1.78 | 80.3 |
-| BGZF decompress | PRIDE XML, 48.0 MB | 3.27 | 6.44 | 1.97 | 530.9 |
-| BGZF decompress | BAM, 76.2 MB | 2.74 | 5.98 | 2.18 | 1282.4 |
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="figures/decode-zstd-dark.png">
+    <source media="(prefers-color-scheme: light)" srcset="figures/decode-zstd-light.png">
+    <img src="figures/decode-zstd-light.png" alt="zstd decompression time of every decoder against zipir's" width="100%">
+  </picture>
+</p>
+<p align="center"><sub><b>Figure 11.</b> zstd: inputs written by zstd-cli 1, zstd-cli 11, zstd-cli 3, zstd-cli 6. The fastest streaming peer, libzstd, takes 1.05x zipir's time (0.95x to 1.10x over shapes and inputs).</sub></p>
 
-## Terms
+## Peak memory
 
-- **Peer time / zipir time**: median wall time of the peer divided by zipir's median in the same batch and level lane. Below 1.00 the peer is faster. Summary values are geometric means over files.
-- **Output size**: the peer's compressed bytes divided by zipir's at the same lane. "+25% size" means the peer wrote 25% more bytes.
-- **Compression ratio**: plaintext bytes divided by compressed bytes; higher is smaller output.
-- **MB/s**: plaintext (decoded) MB, 10^6 bytes, per second of median wall time, for both directions.
-- **Peak RSS**: the maximum resident set size of the whole process, as Zebrac reports it. It includes the program's runtime, libc for the C tools, I/O buffers, and codec state.
-- **Streaming**: the tool reads and writes through fixed buffers, so memory does not grow with the input. Every tool in this report streams except zflate, whose adapter holds the whole input in memory in both directions; its rows are reported, but it is never ranked as the fastest peer.
+- gzip: zipir's workspace is 428,632 bytes compressing and 175,296 decoding; at dense its whole process peaks at 0.63 MiB, and zlib-ng 7's at 2.10 MiB, 0.25 MiB of it beyond start-up.
+- zlib: zipir's workspace is 428,632 bytes compressing and 175,160 decoding; at dense its whole process peaks at 0.61 MiB, and zlib-ng 7's at 1.90 MiB, 0.09 MiB of it beyond start-up.
+- raw DEFLATE: zipir's workspace is 428,632 bytes compressing and 175,152 decoding; at dense its whole process peaks at 0.61 MiB, and zlib-ng 7's at 1.90 MiB, 0.21 MiB of it beyond start-up.
+- BGZF: zipir's workspace is 657,552 bytes compressing and 175,520 decoding; at dense its whole process peaks at 0.77 MiB, and bgzip -l 8 (libdeflate 10)'s at 4.33 MiB, 2.03 MiB of it beyond start-up.
+- zstd: zipir's workspace is 5,013,952 bytes compressing and 8,808,832 decoding; at dense its whole process peaks at 4.83 MiB, and libzstd 11's at 26.59 MiB, 24.76 MiB of it beyond start-up.
 
-### Levels
+Peak resident memory of the whole process, the median over the compressible shapes. It includes the program and its libraries, which are smaller for statically linked zipir; zipir's fixed workspace is allocated before any input is read, so an empty-input run already holds it and is not subtracted.
 
-| Tool | fast | even | dense | Scale |
-| --- | --- | --- | --- | --- |
-| zipir | 1 | 5 | 9 | 1, 5, 9 (the only levels) |
-| zlib-ng | 1 | 5 | 9 | 0 to 9 |
-| ISA-L igzip | 0 | 1 | 2 | 0 to 3; level 3 was not on its own speed-size frontier |
-| Zig std | 1 | 5 | 9 | 1 to 9 |
-| bgzip + libdeflate | 1 | 5 | 9 | bgzip -l 0 to 9; htslib maps 1, 5, 9 to libdeflate 1, 6, 12 |
-| bgzip + zlib-ng | 1 | 5 | 9 | bgzip -l 0 to 9 |
-| zflate | 1 | 6 | 12 | 1 to 12; the libdeflate levels bgzip maps 1, 5, 9 to |
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="figures/memory-gzip-dark.png">
+    <source media="(prefers-color-scheme: light)" srcset="figures/memory-gzip-light.png">
+    <img src="figures/memory-gzip-light.png" alt="gzip peak memory of every tool, whole-process and net of start-up" width="100%">
+  </picture>
+</p>
+<p align="center"><sub><b>Figure 12.</b> gzip: zipir fast 0.63 MiB against igzip 0's 3.15 MiB; even 0.63 MiB against zlib-ng 5's 2.11 MiB; dense 0.63 MiB against zlib-ng 7's 2.10 MiB.</sub></p>
 
-Peer levels were chosen from peer-only measurements, never from a zipir result.
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="figures/memory-zlib-dark.png">
+    <source media="(prefers-color-scheme: light)" srcset="figures/memory-zlib-light.png">
+    <img src="figures/memory-zlib-light.png" alt="zlib peak memory of every tool, whole-process and net of start-up" width="100%">
+  </picture>
+</p>
+<p align="center"><sub><b>Figure 13.</b> zlib: zipir fast 0.61 MiB against zlib-ng 1's 1.88 MiB; even 0.61 MiB against zlib-ng 5's 1.90 MiB; dense 0.61 MiB against zlib-ng 7's 1.90 MiB.</sub></p>
 
-## Inputs
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="figures/memory-deflate-dark.png">
+    <source media="(prefers-color-scheme: light)" srcset="figures/memory-deflate-light.png">
+    <img src="figures/memory-deflate-light.png" alt="raw DEFLATE peak memory of every tool, whole-process and net of start-up" width="100%">
+  </picture>
+</p>
+<p align="center"><sub><b>Figure 14.</b> raw DEFLATE: zipir fast 0.61 MiB against zlib-ng 1's 1.89 MiB; even 0.61 MiB against zlib-ng 5's 1.89 MiB; dense 0.61 MiB against zlib-ng 7's 1.90 MiB.</sub></p>
 
-| Category | Class | Format | File | Plaintext | Stored | Operations |
-| --- | --- | --- | --- | --- | --- | --- |
-| Sequencing | small | gzip | `SRR389222_sub1.fastq.gz` | 20.2 MB | 3.3 MB | compress, decompress |
-| Sequencing | small | zlib | `SRR389222_sub1.fastq.zlib` | 20.2 MB | 3.2 MB | compress, decompress |
-| Sequencing | small | raw DEFLATE | `SRR389222_sub1.fastq.deflate` | 20.2 MB | 3.2 MB | compress, decompress |
-| Sequencing | small | BGZF | `hapmap_3.pop_stratified_chr21.vcf.gz` | 11.5 MB | 2.5 MB | compress, decompress |
-| Sequencing | medium | gzip | `DRR003897.fastq.gz` | 57.2 MB | 22.0 MB | compress, decompress |
-| Sequencing | medium | zlib | `DRR003897.fastq.zlib` | 57.2 MB | 21.6 MB | compress, decompress |
-| Sequencing | medium | raw DEFLATE | `DRR003897.fastq.deflate` | 57.2 MB | 21.6 MB | compress, decompress |
-| Sequencing | medium | BGZF | `chr21.bam` | 76.2 MB | 12.9 MB | compress, decompress |
-| Mass spectrometry | small | gzip | `55merge_tandem.mzid.gz` | 1.2 MB | 0.3 MB | compress, decompress |
-| Mass spectrometry | small | zlib | `55merge_tandem.mzid.zlib` | 1.2 MB | 0.3 MB | compress, decompress |
-| Mass spectrometry | small | raw DEFLATE | `55merge_tandem.mzid.deflate` | 1.2 MB | 0.3 MB | compress, decompress |
-| Mass spectrometry | small | BGZF | `55merge_tandem.mzid.gz` | 1.2 MB | 0.3 MB | compress, decompress |
-| Mass spectrometry | medium | gzip | `PRIDE_Exp_Complete_Ac_22134.xml.gz` | 48.0 MB | 10.7 MB | compress, decompress |
-| Mass spectrometry | medium | zlib | `PRIDE_Exp_Complete_Ac_22134.xml.zlib` | 48.0 MB | 10.5 MB | compress, decompress |
-| Mass spectrometry | medium | raw DEFLATE | `PRIDE_Exp_Complete_Ac_22134.xml.deflate` | 48.0 MB | 10.5 MB | compress, decompress |
-| Mass spectrometry | medium | BGZF | `PRIDE_Exp_Complete_Ac_22134.xml.gz` | 48.0 MB | 11.3 MB | compress, decompress |
-| General | small | gzip | `cantrbry.tar.gz` | 2.8 MB | 0.7 MB | compress, decompress |
-| General | small | zlib | `cantrbry.tar.zlib` | 2.8 MB | 0.7 MB | compress, decompress |
-| General | small | raw DEFLATE | `cantrbry.tar.deflate` | 2.8 MB | 0.7 MB | compress, decompress |
-| General | small | BGZF | `cantrbry.tar.gz` | 2.8 MB | 0.8 MB | compress, decompress |
-| General | medium | gzip | `silesia.tar.gz` | 211.9 MB | 68.2 MB | compress, decompress |
-| General | medium | zlib | `silesia.tar.zlib` | 211.9 MB | 68.6 MB | compress, decompress |
-| General | medium | raw DEFLATE | `silesia.tar.deflate` | 211.9 MB | 68.6 MB | compress, decompress |
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="figures/memory-bgzf-dark.png">
+    <source media="(prefers-color-scheme: light)" srcset="figures/memory-bgzf-light.png">
+    <img src="figures/memory-bgzf-light.png" alt="BGZF peak memory of every tool, whole-process and net of start-up" width="100%">
+  </picture>
+</p>
+<p align="center"><sub><b>Figure 15.</b> BGZF: zipir fast 0.77 MiB against bgzip+zlib-ng 1's 2.93 MiB; even 0.77 MiB against bgzip+libdeflate 5's 3.11 MiB; dense 0.77 MiB against bgzip -l 8 (libdeflate 10)'s 4.33 MiB.</sub></p>
 
-The gzip, zlib, and raw DEFLATE rows of a category compress the same plaintext; every decoder of a format reads the same file. The sequencing BGZF inputs are real BGZF files (a VCF and a BAM), so their plaintext differs from the FASTQ of the other formats. Sanity-class files (under 120 KB) are measured but left out of the summary, since process start-up dominates them.
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="figures/memory-zstd-dark.png">
+    <source media="(prefers-color-scheme: light)" srcset="figures/memory-zstd-light.png">
+    <img src="figures/memory-zstd-light.png" alt="zstd peak memory of every tool, whole-process and net of start-up" width="100%">
+  </picture>
+</p>
+<p align="center"><sub><b>Figure 16.</b> zstd: zipir fast 1.45 MiB against structured-zstd 1's 4.64 MiB; even 3.58 MiB against libzstd 6's 7.08 MiB; dense 4.83 MiB against libzstd 11's 26.59 MiB.</sub></p>
+
+## Scaling with input size
+
+- gzip on `bam`: zlib-ng 5 takes 1.50x zipir even's time at 1 MiB and 1.43x at 64 MiB.
+- gzip on `fastq-synthetic`: zlib-ng 5 takes 1.47x zipir even's time at 1 MiB and 1.47x at 256 MiB.
+- gzip on `mzml`: zlib-ng 5 takes 1.65x zipir even's time at 1 MiB and 1.55x at 256 MiB.
+- gzip on `source-tree`: zlib-ng 5 takes 1.43x zipir even's time at 1 MiB and 1.47x at 256 MiB.
+- BGZF on `bam`: bgzip+libdeflate 5 takes 1.52x zipir even's time at 1 MiB and 1.45x at 64 MiB.
+- BGZF on `fastq-synthetic`: bgzip+libdeflate 5 takes 1.57x zipir even's time at 1 MiB and 1.57x at 256 MiB.
+- BGZF on `mzml`: bgzip+libdeflate 5 takes 1.31x zipir even's time at 1 MiB and 1.31x at 256 MiB.
+- BGZF on `source-tree`: bgzip+libdeflate 5 takes 1.48x zipir even's time at 1 MiB and 1.46x at 256 MiB.
+- zstd on `bam`: libzstd 6 takes 2.65x zipir even's time at 1 MiB and 2.97x at 64 MiB.
+- zstd on `fastq-synthetic`: libzstd 6 takes 2.79x zipir even's time at 1 MiB and 3.01x at 256 MiB.
+- zstd on `mzml`: libzstd 6 takes 2.26x zipir even's time at 1 MiB and 1.89x at 256 MiB.
+- zstd on `source-tree`: libzstd 6 takes 2.44x zipir even's time at 1 MiB and 2.43x at 256 MiB.
+
+Prefixes of three inputs from 1 MiB up. Each rung is one batch holding zipir and, at the middle lane, the codec's anchor, so the comparison the run supports is the anchor's time over zipir's at each rung; zipir's own MB/s is drawn faintly as context. The fast and dense rungs timed zipir alone.
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="figures/scaling-gzip-dark.png">
+    <source media="(prefers-color-scheme: light)" srcset="figures/scaling-gzip-light.png">
+    <img src="figures/scaling-gzip-light.png" alt="gzip time of the anchor over zipir's at each input size, and zipir's speed as context" width="100%">
+  </picture>
+</p>
+<p align="center"><sub><b>Figure 17.</b> gzip: on `bam`, zlib-ng 5 takes 1.50x zipir even's time at 1 MiB and 1.43x at 64 MiB; on `fastq-synthetic`, zlib-ng 5 takes 1.47x zipir even's time at 1 MiB and 1.47x at 256 MiB; on `mzml`, zlib-ng 5 takes 1.65x zipir even's time at 1 MiB and 1.55x at 256 MiB; on `source-tree`, zlib-ng 5 takes 1.43x zipir even's time at 1 MiB and 1.47x at 256 MiB.</sub></p>
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="figures/scaling-bgzf-dark.png">
+    <source media="(prefers-color-scheme: light)" srcset="figures/scaling-bgzf-light.png">
+    <img src="figures/scaling-bgzf-light.png" alt="BGZF time of the anchor over zipir's at each input size, and zipir's speed as context" width="100%">
+  </picture>
+</p>
+<p align="center"><sub><b>Figure 18.</b> BGZF: on `bam`, bgzip+libdeflate 5 takes 1.52x zipir even's time at 1 MiB and 1.45x at 64 MiB; on `fastq-synthetic`, bgzip+libdeflate 5 takes 1.57x zipir even's time at 1 MiB and 1.57x at 256 MiB; on `mzml`, bgzip+libdeflate 5 takes 1.31x zipir even's time at 1 MiB and 1.31x at 256 MiB; on `source-tree`, bgzip+libdeflate 5 takes 1.48x zipir even's time at 1 MiB and 1.46x at 256 MiB.</sub></p>
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="figures/scaling-zstd-dark.png">
+    <source media="(prefers-color-scheme: light)" srcset="figures/scaling-zstd-light.png">
+    <img src="figures/scaling-zstd-light.png" alt="zstd time of the anchor over zipir's at each input size, and zipir's speed as context" width="100%">
+  </picture>
+</p>
+<p align="center"><sub><b>Figure 19.</b> zstd: on `bam`, libzstd 6 takes 2.65x zipir even's time at 1 MiB and 2.97x at 64 MiB; on `fastq-synthetic`, libzstd 6 takes 2.79x zipir even's time at 1 MiB and 3.01x at 256 MiB; on `mzml`, libzstd 6 takes 2.26x zipir even's time at 1 MiB and 1.89x at 256 MiB; on `source-tree`, libzstd 6 takes 2.44x zipir even's time at 1 MiB and 2.43x at 256 MiB.</sub></p>
+
+## Small items
+
+The comparator's time per item over zipir's, per set: compressing at even, the codec's even comparator (zlib-ng 5 in zlib and raw DEFLATE, libzstd 6 in zstd); decompressing, the fastest streaming decoder; the median over the set's item sizes and input levels, with p10 and p90. A dash is a set whose pairs were all flagged.
+
+| Codec | Set | Compress | p10 | p90 | Decompress | p10 | p90 |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| zlib | `bam-pieces` | 1.44x | 1.36x | 1.92x | 1.19x | 1.05x | 1.30x |
+| zlib | `canterbury` | 1.27x | 1.27x | 1.27x | 1.15x | 1.06x | 1.15x |
+| zlib | `fastq-public-pieces` | 1.36x | 1.29x | 2.02x | 1.14x | 1.01x | 1.27x |
+| zlib | `kernel-sources` | 1.38x | 1.38x | 1.38x | 1.10x | 1.02x | 1.11x |
+| zlib | `text-english-pieces` | 1.50x | 1.33x | 1.76x | 1.14x | 1.00x | 1.22x |
+| raw DEFLATE | `bam-pieces` | 1.46x | 1.34x | 1.96x | 1.18x | 1.01x | 1.29x |
+| raw DEFLATE | `canterbury` | 1.35x | 1.35x | 1.35x | 1.12x | 1.05x | 1.14x |
+| raw DEFLATE | `fastq-public-pieces` | 1.36x | 1.23x | 2.01x | 1.13x | 1.02x | 1.22x |
+| raw DEFLATE | `kernel-sources` | 1.43x | 1.43x | 1.43x | 1.12x | 1.07x | 1.15x |
+| raw DEFLATE | `text-english-pieces` | 1.71x | 1.39x | 1.78x | 1.12x | 0.95x | 1.23x |
+| zstd | `bam-pieces` | 2.18x | 1.56x | 2.56x | 0.84x | 0.75x | 0.95x |
+| zstd | `canterbury` | - | - | - | 0.97x | 0.97x | 0.97x |
+| zstd | `fastq-public-pieces` | 2.09x | 1.55x | 2.39x | 0.78x | 0.73x | 0.86x |
+| zstd | `kernel-sources` | 2.37x | 2.37x | 2.37x | 0.82x | 0.79x | 0.83x |
+| zstd | `text-english-pieces` | 2.15x | 1.72x | 2.83x | 0.79x | 0.75x | 0.88x |
+
+Each item is compressed or decompressed on its own, with a 4-byte length before it that no ratio counts. zipir initializes its compressor or decompressor again for every item; the C adapters reset one context between items. A row whose start-up is half its wall time or more, whose rounds spread by half their median or more, or whose net time is not positive, is flagged in `report.json` and set against nothing. Ranges run over every set, item size and input level.
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="figures/items-zlib-dark.png">
+    <source media="(prefers-color-scheme: light)" srcset="figures/items-zlib-light.png">
+    <img src="figures/items-zlib-light.png" alt="zlib time per item of every tool as a multiple of zipir's, over item sizes" width="100%">
+  </picture>
+</p>
+<p align="center"><sub><b>Figure 20.</b> zlib: compressing at even, the peers take 1.27x (zlib-ng) to 2.02x (zlib-ng) zipir's time per item; decompressing, 0.93x (zlib-ng) to 3.66x (Zig std).</sub></p>
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="figures/items-deflate-dark.png">
+    <source media="(prefers-color-scheme: light)" srcset="figures/items-deflate-light.png">
+    <img src="figures/items-deflate-light.png" alt="raw DEFLATE time per item of every tool as a multiple of zipir's, over item sizes" width="100%">
+  </picture>
+</p>
+<p align="center"><sub><b>Figure 21.</b> raw DEFLATE: compressing at even, the peers take 1.23x (zlib-ng) to 2.01x (zlib-ng) zipir's time per item; decompressing, 0.86x (zlib-ng) to 1.29x (zlib-ng).</sub></p>
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="figures/items-zstd-dark.png">
+    <source media="(prefers-color-scheme: light)" srcset="figures/items-zstd-light.png">
+    <img src="figures/items-zstd-light.png" alt="zstd time per item of every tool as a multiple of zipir's, over item sizes" width="100%">
+  </picture>
+</p>
+<p align="center"><sub><b>Figure 22.</b> zstd: compressing at even, the peers take 0.58x (zrip) to 2.83x (libzstd) zipir's time per item; decompressing, 0.67x (libzstd) to 24.58x (Zig std).</sub></p>
 
 ## Method
 
-- **Matched rounds.** All tools for one file and operation run in one Zebrac batch: 3 warmup rounds, then exactly 25 measured rounds, each round running every command once in a changing order. Load on the machine then slows every tool in the same rounds, which keeps the ratios fair. Times are medians of the 25 rounds.
-- **Whole commands.** Each sample is a complete process: start-up, reading the input file, and writing the output to `/dev/null` (or to a pipe Zebrac discards). This is what a user running the command sees, not a library inner loop.
-- **Correctness before timing.** Every tool was qualified on these files before it was timed: decoded bytes match an independent reference (GNU gzip, Python zlib, or a BGZF block walker that shares no code with zipir), and compressed output decodes back to the input with the reference decoder and with the tool itself. During the run, each compressor's output was decoded again and compared with the input.
-- **Same inputs.** Every tool in a batch reads the same file; compression reads the plaintext from the page cache.
-- **One thread.** Every tool runs single-threaded (`bgzip -@1`, no ISA-L threads); zipir is single-threaded by design.
-- **Disturbed batches.** Other work on the machine can slow a block of rounds for every tool in a batch, which widens the spread of the 25 rounds. Each batch is timed once and judged on its medians; a wide spread is shown, not re-timed, because the machine is never quiet. In the 46 batches of this report the largest spread (third quartile over first) is 104.0%; 92 rows exceed 6% (`spread_pct` in `measurements.tsv`).
-- **Consistency.** zipir's results on the same stream in different containers must agree: raw DEFLATE against zlib decode of the same DEFLATE stream, and raw DEFLATE against zlib and gzip compression of the same plaintext (their checksums cost a few percent). This catches a batch slowed as a whole, which keeps a tight spread. Largest difference in this run: 60.8% over 42 pairs.
-- **Shared core.** zipir's user-space cycles per wall second, 3.46 GHz at the median, fell below 60% of that in 8 batches: raw DEFLATE decompression of mzIdentML (1.0 GHz); raw DEFLATE compression of mzIdentML (1.1 GHz); BGZF decompression of Canterbury tar (1.4 GHz); BGZF compression of Canterbury tar (1.6 GHz); BGZF decompression of PRIDE XML (1.7 GHz); raw DEFLATE compression of Silesia tar (1.7 GHz); BGZF compression of PRIDE XML (1.7 GHz); raw DEFLATE decompression of FASTQ (1.8 GHz). There the pinned core was shared with other work, so their MB/s understate every tool's speed; their ratios hold, because every tool ran in the same rounds. Cycles per byte (`cycles` in `measurements.tsv`) do not depend on this.
-
-## Tools and versions
-
-- **zipir** at the commit above: the four `tools/` adapters (`zipir-gzip`, `-zlib`, `-deflate`, `-bgzf`), which import the library directly. Zig 0.16.0, ReleaseFast, `-Dcpu=native`, stripped, single-threaded.
-- **zlib-ng** 2.3.3: the `minigzip` CLI for gzip; for zlib and raw DEFLATE, a small C adapter over its native API (`windowBits` 15 and -15). Static, `WITH_NATIVE_INSTRUCTIONS`, library defaults otherwise.
-- **ISA-L igzip** 2.32.1: the `igzip` CLI, static, one thread, native build.
-- **Zig std** 0.16.0: `std.compress.flate` through a Zig adapter, ReleaseFast, native CPU.
-- **bgzip** from htslib 1.24, `-@1`: once with libdeflate 1.26 (static; the configuration bioconda ships) and once with zlib-ng 2.3.3 in zlib-compatible mode (static). htslib's default compiler flags; the codec libraries use native instructions.
-- **zflate** 1.0.0 (crates.io, pinned by a tracked `Cargo.lock`), a pure-Rust codec on libdeflate's design, for BGZF: a small Rust adapter cuts the input into 65,280-byte blocks, as `bgzip` does for binary data, and checks each block's CRC-32 and size when decoding. rustc 1.98.0, release profile, `target-cpu=native`, one thread.
-- Every build targets this host's CPU (Zen 2: AVX2 is the widest vector extension available). A binary built here assumes AVX2; this report does not describe older x86-64 CPUs.
-
-## Run conditions
-
-- Host: AMD Ryzen 9 3950X, 32 logical CPUs, Linux 7.3.6-200.fc44.x86_64 x86_64, CPU governor `schedutil`. CPU flags include AVX2, BMI2, and PCLMULQDQ; there is no AVX-512 or VPCLMULQDQ.
-- Every batch ran pinned to CPU 6 (`taskset -c 6`). The machine was in normal use: the 1-minute load average around the batches ranged from 3.5 to 13.6. Matched rounds keep that load from favoring one tool (see [Method](#method)).
-- Zebrac 0.6.2, Zig 0.16.0, GCC 16.2.1. Files were in the page cache.
+- **Comparators.** Fixed per codec from this run: fast meets the streaming peer whose first timed level is fastest, even and dense the streaming peer whose sweet spot writes the least, at its middle and sweet-spot levels. A peer that holds the whole input (zflate) is shown but is never a comparator. Levels below a peer's first lane (zrip's negative levels, zlib-ng 0, which stores) are not timed.
+- **Ratios.** Every time ratio is between two tools in the same batch, whose rounds interleave, so both share the load of that moment. Equal speed reads each comparator level against zipir in its own batch, carried to the preset through zipir's three presets timed together in the shape's curve batch.
+- **Timing.** Every command is first run once and its output decoded by the format's reference decoder and compared with the input. Then every subject of a batch runs in interleaved rounds (3 to 10, scaled to about 3 s a batch), beside a start-up twin, the same command on an empty input, whose median is subtracted. 14% of the main rows had 3 rounds, and the widest gaps between batches are among them.
+- **Peers.** The prime tier of [`tools/peers.tsv`](../../tools/peers.tsv), each engine once, at its three lanes and one level between each pair of lanes; every peer was built from the same commit and passed `tools/qualify.sh` at every level before it was timed.
 
 ## Limits
 
-- One machine, one CPU model. ARM64 and macOS are compile-tested only; their speed is not measured.
-- Large files (about 125 MB to 235 MB compressed) are not in this run, and BGZF on Silesia (generalized medium) is not either: its compression batch, dominated by `bgzip -l 9` (libdeflate 12) and zflate 12, did not finish within the run's time limit, so its decompression batch did not run. Silesia is measured for gzip, zlib and raw DEFLATE.
-- Peers outside this set (libdeflate's own CLI, GNU gzip, the host zlib, pigz, Rust flate2) passed the correctness checks on the sanity and small files but were not timed in this run.
-- zipir has three levels; peers offer more. The curves compare three points per tool, not full frontiers.
-- The results compare command-line tools, including start-up and file I/O; they do not rank library cores.
+- One host and one core: other CPUs, and several threads, are not measured here.
+- Other work ran beside the run. Ratios inside a batch hold; absolute speeds differ by 3.4% at the median between two batches of the same command and up to 38% at the 90th percentile, so no claim here rests on an absolute speed.
+- Levels above each peer's sweet spot are not run, and zstd levels 12 and up are not compared.
+- Small items are timed for zlib, raw DEFLATE, and zstd only; gzip and BGZF have no small-item mode.
 
-## Files
-
-- [`measurements.tsv`](measurements.tsv): every timed row (file, tool, level, time quartiles, peak RSS, sizes, ratios against zipir, CPU cycles and instructions).
-- [`summary.tsv`](summary.tsv): the values behind the summary figure and table.
-- Generated by [`bench/report.py`](../report.py) from the `prime-lanes` run of [`tools/bench.sh`](../../tools/README.md).
+How the numbers are made, and how to run it again: [`../README.md`](../README.md).

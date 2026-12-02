@@ -21,3 +21,6 @@ plan/
 /tools/zig-pkg/
 
 /assets/idea/
+
+# Benchmark figures: the report tracks the PNGs it shows; figures.py writes SVGs beside them for development.
+/bench/*/figures/*.svg
