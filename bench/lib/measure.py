@@ -114,19 +114,10 @@ PLANS = {
         "shapes": "all", "curves": [], "ladder": [], "ladder_from": 1 << 20, "pairs": True,
     },
     "publish": {
-        "about": "the publication set: public core shapes at their cut, prime peers (each engine once) at their lanes "
-                 "and one level between each pair of lanes, every core ladder timed for zipir and one anchor, for gzip, "
-                 "BGZF and zstd (zlib and raw DEFLATE run gzip's engine with other framing, so their scaling is gzip's)",
-        "tier": "prime", "size": "cut", "warmup": 1, "target": 3.0, "rounds_min": 3, "rounds_max": 10,
-        "shapes": "core", "curves": "core", "curve_levels": "between", "ladder": "core", "ladder_peers": "anchor",
-        "ladder_formats": ["gzip", "bgzf", "zstd"], "ladder_rounds_max": 6, "ladder_from": 1 << 20,
-        "items": "public", "items_formats": ["zlib", "deflate", "zstd"], "items_cap": "1M",
-        "fresh": True, "published": True,
-    },
-    "publish-next": {
-        "about": "the next publication set, proposed: publish with at least 5 rounds a batch, and every ladder rung up to "
-                 "64 MiB timed for zipir beside its comparator in each lane (the fast comparator, else the anchor), so "
-                 "scaling compares inside each batch; the 256 MiB rungs are left out",
+        "about": "the publication set: public core shapes at their cut, prime peers (each engine once) at their lanes and "
+                 "one level between each pair of lanes, at least 5 rounds a batch, and every core ladder rung up to 64 MiB "
+                 "timed for zipir beside its comparator in each lane (the fast comparator, else the anchor), for gzip, BGZF "
+                 "and zstd (zlib and raw DEFLATE run gzip's engine with other framing, so their scaling is gzip's)",
         "tier": "prime", "size": "cut", "warmup": 1, "target": 3.0, "rounds_min": 5, "rounds_max": 10,
         "shapes": "core", "curves": "core", "curve_levels": "between", "ladder": "core", "ladder_peers": "comparators",
         "ladder_formats": ["gzip", "bgzf", "zstd"], "ladder_rounds_max": 6, "ladder_from": 1 << 20, "ladder_to": 64 << 20,
@@ -135,9 +126,9 @@ PLANS = {
     },
     "publish-check": {
         "about": "the publish plan's settings on three core shapes, to check its estimate against a real run",
-        "tier": "prime", "size": "cut", "warmup": 1, "target": 3.0, "rounds_min": 3, "rounds_max": 15,
+        "tier": "prime", "size": "cut", "warmup": 1, "target": 3.0, "rounds_min": 5, "rounds_max": 10,
         "shapes": ["fastq-public", "bam", "text-english"], "curves": ["fastq-public", "bam", "text-english"],
-        "curve_levels": "between", "ladder": ["bam"], "ladder_peers": "anchor",
+        "curve_levels": "between", "ladder": ["bam"], "ladder_peers": "comparators",
         "ladder_formats": ["gzip", "bgzf", "zstd"], "ladder_rounds_max": 6, "ladder_from": 1 << 20, "ladder_to": 16 << 20,
         "items": ["fastq-public-pieces", "bam-pieces"], "items_formats": ["zlib", "deflate", "zstd"], "items_cap": "1M",
     },
@@ -479,8 +470,7 @@ def plan_subjects(spec):
                         cmp_tool = comps.get(fmt, (None, None))[0] if lane == lane_names[0] else anchors.get(fmt)
                         keep = lambda t, cmp_tool=cmp_tool: t.startswith("zipir-") or t == cmp_tool
                     else:
-                        keep = lambda t, lane=lane: t.startswith("zipir-") or (lane == lane_names[1] and (
-                            spec.get("ladder_peers") != "anchor" or t == anchors.get(fmt)))
+                        keep = lambda t, lane=lane: t.startswith("zipir-") or lane == lane_names[1]
                     subs = [Subject("ladder", t, "compress", p["lanes"][lane], lane, p, rung, rung, fmt)
                             for t, p in compressors(fmt) if keep(t) and p["lanes"][lane] not in ("-", "")]
                     groups.append(("ladder", f"compress.{fmt}.{shape}.{rung['size']}.{lane}", subs))
@@ -927,8 +917,8 @@ def run(name, spec, groups, cpu, jobs, zipir=None, sentinels=(), resume=None, ch
         + (f"sentinels: {len(sentinels)} stored peer subjects measured again\n" if sentinels else "")
         + "".join(f"tool {t}: {shown(Path(os.path.realpath(build.BIN / t)))} {build.stamp(Path(os.path.realpath(build.BIN / t)))}\n"
                   for t in tools))
-    # Where the tool definitions came from, and every input by content, so a rebuild of the inputs
-    # (tools/shapes.py for the published set) can be compared with what was timed.
+    # Where the tool definitions came from, and every input by content, so inputs built again by build.py can be
+    # compared with what was timed.
     tools_head = subprocess.run(["git", "-C", str(ROOT), "rev-parse", "--short=12", "HEAD"],
                                 capture_output=True, text=True).stdout.strip()
     inputs = sorted({x.inp["path"] for x in every if not x.empty})

@@ -144,7 +144,7 @@ For zstd, each decode batch is one level file, and the lane tables average the t
 
 Results go to `tools/.local/bench/RUN/FORMAT/OP/CATEGORY.CLASS.{json,tsv}`; where a class holds several files of the format, as zstd's three level files do, the file's name follows the class (`CATEGORY.CLASS.FILE.{json,tsv}`). RUN is `PEER_SET-LEVEL_SET` (for example `prime-lanes`), or `named-TOOL+TOOL-LEVEL_SET` when tools are named. A batch is skipped when its subjects, lanes, binaries, and input are unchanged; `--force` re-times it.
 
-The default run (prime, lanes, sanity and small, all four formats) took 7 minutes 20 seconds on 2026-09-26 (48 batches). Medium files multiply that: decompression of the three medium files took 3.5 minutes, but compression of sequencing and MS medium took 59 minutes, most of it the slow level 9 peers (stdlib gzip 9 and `bgzip -l 9`, which is libdeflate 12). Check `--list` first, and use `--op` and `--category` to limit a run.
+The default run covers the prime peers at their lanes on the sanity and small files of all five formats. Medium files take much longer, compression most of all, because of slow peers at their highest lane (the standard library's gzip 9 and `bgzip -l 8`, which is libdeflate 10). Check `--list` first, and use `--op` and `--category` to limit a run.
 
 ## Report
 

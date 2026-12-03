@@ -49,7 +49,7 @@ The library has no external dependencies, does not create threads, and does not 
 </p>
 <p align="center"><sub>Each codec and preset against the one tool it is measured with, on one core of a Linux x86-64 host (AMD Ryzen 9 3950X). Right of 1x, zipir is ahead: the comparator takes more time, writes more bytes, or holds more memory. For <code>even</code> and <code>dense</code> the size is read at zipir's speed. The <a href="bench/linux-x86-avx2/README.md">benchmark report</a> has every codec in detail.</sub></p>
 
-zipir holds each stream in a workspace of fixed size, allocated before it reads any input: 428,632 bytes for the gzip, zlib and raw DEFLATE compressors, 657,552 for BGZF, and 5,013,952 for zstd, whose window is larger. The whole `zipir` process peaks at 0.61 to 0.77 MiB in the DEFLATE formats and at 4.83 MiB for zstd `dense`.
+zipir holds each stream in a workspace of fixed size, allocated before it reads any input: 428,632 bytes for the gzip, zlib and raw DEFLATE compressors, 657,552 for BGZF, and 5,013,952 for zstd, whose window is larger. The whole `zipir` process peaks at 0.62 to 0.77 MiB in the DEFLATE formats and at 4.83 MiB for zstd `dense`.
 
 ## A few honest tradeoffs
 
