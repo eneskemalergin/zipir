@@ -68,7 +68,7 @@ fn updateRaw(start: u32, bytes: [*]const u8, len: usize) callconv(.c) u32 {
             b += weighted_total;
             offset += vector_chunk;
         } else {
-            while (offset < len and offset < offset + chunk) : (offset += 1) {
+            while (offset < len) : (offset += 1) {
                 a += bytes[offset];
                 b += a;
             }
