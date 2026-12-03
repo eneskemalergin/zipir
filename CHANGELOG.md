@@ -8,6 +8,10 @@ One change needs action:
 
 - **Make files again that several commands wrote through one redirect.** Versions 0.1.2 to 0.5.0 wrote over the other commands' output, as in `{ zipir compress a; zipir compress b; } > both.gz`, and reported no error.
 
+### Changed
+
+- **Speed**: how fast gzip, zlib, raw DEFLATE, and BGZF decode no longer depends on the code around zipir in a program, which could cost a few percent.
+
 ### Fixed
 
 - **Shared output files**:

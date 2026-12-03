@@ -5,13 +5,23 @@
 //! second literal in bits 8 to 15 and the first code's length in bits 24 to 27. With `Pairs.lengths` a length entry
 //! may also carry a literal below 128 in bits 24 to 30 that comes before it, flagged by bit 14, which the match path
 //! stores without a branch; that mode needs one more byte of room. The caller assumes nothing about `out[0..]` past
-//! the returned position.
+//! the returned position. The loop's speed depends on where its code falls in cache lines, so each function that
+//! holds a copy is aligned to `LINE` and starts with `anchor` at the offset that suits its code: then no change to
+//! the code around it can move it.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const options = @import("kernel_options");
 const cpu = @import("cpu.zig");
 
 extern fn zipir_huff_loop_x86_bmi2_run(state: *State, variant: u32) callconv(.c) u32;
+
+pub const LINE = 64;
+
+pub inline fn anchor(comptime offset: u6) void {
+    if (comptime builtin.cpu.arch != .x86_64 or builtin.zig_backend != .stage2_llvm) return;
+    asm volatile (std.fmt.comptimePrint(".nops {d}", .{offset}));
+}
 
 pub const LIT_TABLEBITS = 11;
 pub const DIST_TABLEBITS = 8;

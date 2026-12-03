@@ -829,17 +829,19 @@ fn readDynLensFast(br: *BitReader, clen_tab: []const Entry, out: []u4, prev: *u4
 const varbits = loop.varbits;
 const subtableEntry = loop.subtableEntry;
 
-fn decodeFast(ctx: anytype, h: Huff) DecodeError!bool {
+fn decodeFast(ctx: anytype, h: Huff) align(loop.LINE) DecodeError!bool {
+    loop.anchor(48);
     if (ctx.position() - ctx.stream_start >= WINDOW) return decodeFastImpl(ctx, h, true, .none);
     return decodeFastImpl(ctx, h, false, .none);
 }
 
-fn decodeFastPairs(ctx: anytype, h: Huff) DecodeError!bool {
+fn decodeFastPairs(ctx: anytype, h: Huff) align(loop.LINE) DecodeError!bool {
     if (ctx.position() - ctx.stream_start >= WINDOW) return decodeFastImpl(ctx, h, true, .literals);
     return decodeFastImpl(ctx, h, false, .literals);
 }
 
-fn decodeFastLenPairs(ctx: anytype, h: Huff) DecodeError!bool {
+fn decodeFastLenPairs(ctx: anytype, h: Huff) align(loop.LINE) DecodeError!bool {
+    loop.anchor(32);
     if (ctx.position() - ctx.stream_start >= WINDOW) return decodeFastImpl(ctx, h, true, .lengths);
     return decodeFastImpl(ctx, h, false, .lengths);
 }
