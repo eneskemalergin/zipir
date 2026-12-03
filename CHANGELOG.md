@@ -2,6 +2,14 @@
 
 Changes by version, newest first. Before 1.0, a minor version may change the API; every such change is listed here with what replaces it.
 
+## [Unreleased]
+
+### Fixed
+
+- **Input size** (`zipir compress --format zstd`):
+  - Files that report a size of 0 or 4,096 bytes whatever they hold, as those under `/proc` and `/sys` do, are compressed whole. Version 0.5.0 stopped with `WriteFailed` and wrote nothing.
+  - A file shorter than 128 KiB that grows or shrinks while it is read is compressed as it was read. From 128 KiB on, the command stops with `InputSizeChanged`. Before, both ended in `WriteFailed`, although the output was not at fault.
+
 ## [0.5.0] - 2026-12-02
 
 zipir reads and writes zstd (RFC 8878), in the library and the command, without libzstd. gzip, zlib, raw DEFLATE, BGZF, and tar keep 0.4.0's bytes, errors, API, and workspace sizes. The [benchmark report](bench/linux-x86-avx2/README.md) measures this release against the tools each preset is compared with.

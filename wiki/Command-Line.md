@@ -26,7 +26,8 @@ gzip, zlib, BGZF and zstd all start with bytes that say what they are.
 `compress` writes one gzip member at the `even` preset unless options say otherwise.
 
 - `--format` chooses `gzip`, `zlib`, `deflate` (raw DEFLATE, no header or check), `zstd`, or `bgzf`.
-- With `--format zstd`, a regular input file's size goes into the frame header, as `zstd` writes it, so a reader can size its output before decoding; input from standard input or a pipe has no size there.
+- With `--format zstd`, the frame header records the input's size, as `zstd` writes it, so a reader can size its output before decoding. Input shorter than 128 KiB always has it. From 128 KiB on, a regular file has it, while standard input and a pipe have none, nor does a file that reports no size, as files under `/proc` do.
+- A regular file of 128 KiB or more that grows or shrinks while `--format zstd` reads it stops the command with `InputSizeChanged`, because the header already holds the size the file had at the start. Give a file that is still being written on standard input instead, where no such size is recorded: `zipir compress --format zstd < app.log`. A smaller file is compressed as it was read.
 - `--fast`, `--even`, and `--dense` choose the preset; `--level 1`, `--level 5`, and `--level 9` are older spellings of the same three. [Presets](Presets) says what each one promises, what it is compared with, and when its output bytes may change.
 - `--binary` cuts BGZF blocks at full size, 65,280 bytes of input each; with any other format it is a usage error. Without it, BGZF blocks end at text lines, as `bgzip`'s do, unless the first 64 KiB of input hold a NUL byte.
 
@@ -147,6 +148,7 @@ zipir does not extract archives.
 - `1`: the input or a file failed. Standard error names the reason, for example `zipir: CrcMismatch`:
   - the input is corrupt, truncated, or has trailing data;
   - a file could not be read or written;
+  - a file of 128 KiB or more changed size while it was compressed to zstd (`InputSizeChanged`);
   - a `tar create` path is absolute or has a `..` component (`UnsafePath`);
   - the input has 0 or 1 bytes, which is read as gzip and is `Truncated`.
 - `2`: the arguments are wrong, or `--format auto` could not recognize the input. An x86-64 release binary also exits with `2`, and says so, on a CPU without the x86-64-v3 instruction set.

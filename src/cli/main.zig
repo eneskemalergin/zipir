@@ -2,7 +2,10 @@
 //! creates tar archives in those formats or plain. `--format auto` tries a plain tar header first (tar commands),
 //! then gzip (BGZF by its first member's `BC` subfield), zlib by its header, and zstd by its frame or skippable
 //! frame magic; input under two bytes is truncated gzip. gzip, zlib, raw DEFLATE, and zstd workspaces come from the
-//! page allocator without a fill, so the zstd reader's 8 MiB window cap costs only what a frame touches.
+//! page allocator without a fill, so the zstd reader's 8 MiB window cap costs only what a frame touches. A zstd frame
+//! records the size that a regular file of 128 KiB or more reports; the compressor counts shorter input itself, so a
+//! small wrong report does no harm. A compressor that fails while standard output has no error was given another
+//! number of bytes than the file reported, which is `InputSizeChanged`.
 //! `tar list` prints GNU `tar -tv --full-time`'s line without the owner column, in UTC. `tar create` never follows
 //! symlinks, refuses absolute and `..` names, writes directory contents in byte order of names, and does not detect
 //! hardlinks (`std.Io.File.Stat` has no device number).
@@ -38,6 +41,8 @@ const USAGE =
     \\Output may be partial on failure. Input files are preserved.
     \\
 ;
+
+const ZSTD_PLEDGE_MIN = 1 << 17;
 
 var zstd_window_refused = false;
 
@@ -161,11 +166,12 @@ fn run(io: std.Io, process_args: std.process.Args) !u8 {
                 if (comptime selected == .zstd) {
                     if (!stdin) {
                         const info = try file.stat(io);
-                        if (info.kind == .file) encoder.pledge(info.size);
+                        if (info.kind == .file and info.size >= ZSTD_PLEDGE_MIN) encoder.pledge(info.size);
                     }
                 }
-                try compressAll(&reader.interface, &encoder.writer);
-                _ = try encoder.finish();
+                compressAll(encoder, &reader.interface) catch |err| {
+                    return if (err == error.WriteFailed and stdout.err == null) error.InputSizeChanged else err;
+                };
             },
         }
         try stdout.interface.flush();
@@ -208,8 +214,9 @@ fn decompressAll(decoder: anytype, input: *std.Io.Reader, out: *std.Io.Writer, o
     };
 }
 
-fn compressAll(input: *std.Io.Reader, writer: *std.Io.Writer) !void {
-    _ = try input.streamRemaining(writer);
+fn compressAll(encoder: anytype, input: *std.Io.Reader) !void {
+    _ = try input.streamRemaining(&encoder.writer);
+    _ = try encoder.finish();
 }
 
 const Input = union(enum) { codec: zipir.Format, bgzf, plain };
@@ -279,8 +286,7 @@ fn compressBgzf(io: std.Io, allocator: std.mem.Allocator, file: std.Io.File, out
     const encoder = try allocator.create(zipir.bgzf.Compressor);
     defer allocator.destroy(encoder);
     try encoder.init(out, .{ .preset = preset, .split = split });
-    compressAll(&reader.interface, &encoder.writer) catch |err| return encoder.err orelse err;
-    _ = encoder.finish() catch |err| return encoder.err orelse err;
+    compressAll(encoder, &reader.interface) catch |err| return encoder.err orelse err;
 }
 
 fn bgzfIndex(io: std.Io, allocator: std.mem.Allocator, args: []const [:0]const u8) !u8 {
@@ -526,16 +532,14 @@ fn writeArchive(allocator: std.mem.Allocator, archive: *std.Io.Reader, output: I
                 const encoder = try createWorkspace(zipir.Compressor(known));
                 defer destroyWorkspace(encoder);
                 try encoder.init(stdout, .{ .preset = preset });
-                try compressAll(archive, &encoder.writer);
-                _ = try encoder.finish();
+                try compressAll(encoder, archive);
             },
         },
         .bgzf => {
             const encoder = try allocator.create(zipir.bgzf.Compressor);
             defer allocator.destroy(encoder);
             try encoder.init(stdout, .{ .preset = preset });
-            compressAll(archive, &encoder.writer) catch |err| return encoder.err orelse err;
-            _ = encoder.finish() catch |err| return encoder.err orelse err;
+            compressAll(encoder, archive) catch |err| return encoder.err orelse err;
         },
         .plain => _ = try archive.streamRemaining(stdout),
     }

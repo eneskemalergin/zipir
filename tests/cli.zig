@@ -1,6 +1,7 @@
-//! Checks command output, failures, format selection, and file preservation.
+//! Checks command output, failures, format selection, recorded input sizes, and file preservation.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const options = @import("options");
 
 test "[cli] - [gzip]: command status and byte streams preserve source files" {
@@ -81,6 +82,8 @@ test "[cli] - [format]: --format selects the codec and auto detects gzip, zlib, 
     const zlib = "\x78\x5e\x73\x04\x00\x00\x42\x00\x42";
     const raw = "\x73\x04\x00";
     const zstd = "\x28\xb5\x2f\xfd\x24\x01\x0b\x00\x00\x41\x84\xb6\x95\xd0";
+    const zstd_empty = "\x28\xb5\x2f\xfd\x24\x00\x01\x00\x00\x99\xe9\xd8\x51";
+    const zstd_block = "\x28\xb5\x2f\xfd\xa4\x00\x00\x02\x00\x02\x00\x10\x00\x01\x00\x00\x73\x50\x95\x7a";
     const zstd_wide = "\x28\xb5\x2f\xfd\x00\x70\x01\x00\x00";
     const unknown = "zipir: unknown input format; use --format\n";
     try tmp.dir.writeFile(io, .{ .sub_path = "plain", .data = "A" });
@@ -91,11 +94,14 @@ test "[cli] - [format]: --format selects the codec and auto detects gzip, zlib, 
     try tmp.dir.writeFile(io, .{ .sub_path = "wide.zst", .data = zstd_wide });
     try tmp.dir.writeFile(io, .{ .sub_path = "empty", .data = "" });
     try tmp.dir.writeFile(io, .{ .sub_path = "text", .data = "hello" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "block", .data = &@as([131072]u8, @splat(0)) });
     const cases = .{
         .{ &.{ executable, "compress", "--format", "gzip", "plain" }, @as(u8, 0), gzip, "" },
         .{ &.{ executable, "compress", "--format", "zlib", "plain" }, @as(u8, 0), zlib, "" },
         .{ &.{ executable, "compress", "--level", "9", "--format", "deflate", "plain" }, @as(u8, 0), raw, "" },
         .{ &.{ executable, "compress", "--format", "zstd", "plain" }, @as(u8, 0), zstd, "" },
+        .{ &.{ executable, "compress", "--format", "zstd", "empty" }, @as(u8, 0), zstd_empty, "" },
+        .{ &.{ executable, "compress", "--format", "zstd", "block" }, @as(u8, 0), zstd_block, "" },
         .{ &.{ executable, "decompress", "a.zst" }, @as(u8, 0), "A", "" },
         .{ &.{ executable, "test", "--format", "zstd", "a.zst" }, @as(u8, 0), "", "" },
         .{ &.{ executable, "decompress", "wide.zst" }, @as(u8, 1), "", "zipir: WindowTooLarge\nzipir: the frame needs a window over 8 MiB, as zstd --long and --ultra write; decompress it with zstd -d, or in a program with zipir.zstd.SliceDecoder, which takes any window\n" },
@@ -132,6 +138,72 @@ test "[cli] - [format]: --format selects the codec and auto detects gzip, zlib, 
         try std.testing.expectEqual(std.process.Child.Term{ .exited = 2 }, bad.term);
         try std.testing.expectEqualStrings("", bad.stdout);
         try std.testing.expectEqualStrings(help.stdout, bad.stderr);
+    }
+}
+
+test "[cli] - [zstd size]: a kernel file that reports a size it does not hold is compressed whole" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    const io = std.testing.io;
+    const allocator = std.testing.allocator;
+    const executable = try std.Io.Dir.cwd().realPathFileAlloc(io, options.executable, allocator);
+    defer allocator.free(executable);
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    for ([_][]const u8{ "/proc/version", "/sys/devices/system/cpu/online" }) |path| {
+        const file = std.Io.Dir.openFileAbsolute(io, path, .{}) catch |err| switch (err) {
+            error.FileNotFound => continue,
+            else => return err,
+        };
+        defer file.close(io);
+        var buffer: [4096]u8 = undefined;
+        var reader = file.readerStreaming(io, &.{});
+        const held = buffer[0..try reader.interface.readSliceShort(&buffer)];
+        try std.testing.expect(held.len != 0);
+        const frame = try std.process.run(allocator, io, .{ .argv = &.{ executable, "compress", "--format", "zstd", path } });
+        defer allocator.free(frame.stdout);
+        defer allocator.free(frame.stderr);
+        try std.testing.expectEqualStrings("", frame.stderr);
+        try std.testing.expectEqual(std.process.Child.Term{ .exited = 0 }, frame.term);
+        try tmp.dir.writeFile(io, .{ .sub_path = "held.zst", .data = frame.stdout });
+        const plain = try std.process.run(allocator, io, .{ .argv = &.{ executable, "decompress", "held.zst" }, .cwd = .{ .dir = tmp.dir } });
+        defer allocator.free(plain.stdout);
+        defer allocator.free(plain.stderr);
+        try std.testing.expectEqualStrings("", plain.stderr);
+        try std.testing.expectEqualStrings(held, plain.stdout);
+    }
+}
+
+fn expectFailure(io: std.Io, child: *std.process.Child, message: []const u8) !void {
+    var buffer: [64]u8 = undefined;
+    var stderr = child.stderr.?.readerStreaming(io, &.{});
+    const len = try stderr.interface.readSliceShort(&buffer);
+    try std.testing.expectEqualStrings(message, buffer[0..len]);
+    try std.testing.expectEqual(std.process.Child.Term{ .exited = 1 }, try child.wait(io));
+}
+
+test "[cli] - [zstd size]: a file cut or extended after its size is recorded is InputSizeChanged" {
+    const io = std.testing.io;
+    const allocator = std.testing.allocator;
+    const executable = try std.Io.Dir.cwd().realPathFileAlloc(io, options.executable, allocator);
+    defer allocator.free(executable);
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const noise = try allocator.alloc(u8, 1 << 21);
+    defer allocator.free(noise);
+    var prng = std.Random.DefaultPrng.init(0);
+    prng.random().bytes(noise);
+    for ([_]u64{ noise.len - 1, noise.len + 1 }) |changed| {
+        try tmp.dir.writeFile(io, .{ .sub_path = "noise", .data = noise });
+        const file = try tmp.dir.openFile(io, "noise", .{ .mode = .read_write });
+        defer file.close(io);
+        var child = try std.process.spawn(io, .{ .argv = &.{ executable, "compress", "--format", "zstd", "noise" }, .cwd = .{ .dir = tmp.dir }, .stdin = .ignore, .stdout = .pipe, .stderr = .pipe });
+        defer child.kill(io);
+        var buffer: [4096]u8 = undefined;
+        var stdout = child.stdout.?.readerStreaming(io, &buffer);
+        _ = try stdout.interface.peekByte();
+        try file.setLength(io, changed);
+        _ = try stdout.interface.discardRemaining();
+        try expectFailure(io, &child, "zipir: InputSizeChanged\n");
     }
 }
 
@@ -263,6 +335,27 @@ test "[cli] - [failure]: what a command decoded or listed before an error reache
     try std.testing.expect(std.mem.endsWith(u8, listed.stdout, " d/a.txt\n"));
     try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, listed.stdout, "\n"));
     try std.testing.expectEqualStrings("zipir: Truncated\n", listed.stderr);
+}
+
+test "[cli] - [failure]: an output without room is WriteFailed when compressing to any format" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    const io = std.testing.io;
+    const allocator = std.testing.allocator;
+    const executable = try std.Io.Dir.cwd().realPathFileAlloc(io, options.executable, allocator);
+    defer allocator.free(executable);
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var noise: [200_000]u8 = undefined;
+    var prng = std.Random.DefaultPrng.init(0);
+    prng.random().bytes(&noise);
+    try tmp.dir.writeFile(io, .{ .sub_path = "noise", .data = &noise });
+    const full = try std.Io.Dir.openFileAbsolute(io, "/dev/full", .{ .mode = .write_only });
+    defer full.close(io);
+    for ([_][]const u8{ "gzip", "zlib", "deflate", "zstd", "bgzf" }) |format| {
+        var child = try std.process.spawn(io, .{ .argv = &.{ executable, "compress", "--format", format, "noise" }, .cwd = .{ .dir = tmp.dir }, .stdin = .ignore, .stdout = .{ .file = full }, .stderr = .pipe });
+        defer child.kill(io);
+        try expectFailure(io, &child, "zipir: WriteFailed\n");
+    }
 }
 
 test "[cli] - [tar]: create, list, and test agree in every format, with the end-block policy and path checks" {
