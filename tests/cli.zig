@@ -1,4 +1,5 @@
-//! Checks command output, failures, format selection, recorded input sizes, and file preservation.
+//! Checks command output, also into files that several runs share, failures, format selection, recorded input
+//! sizes, and file preservation.
 
 const std = @import("std");
 const builtin = @import("builtin");
@@ -335,6 +336,54 @@ test "[cli] - [failure]: what a command decoded or listed before an error reache
     try std.testing.expect(std.mem.endsWith(u8, listed.stdout, " d/a.txt\n"));
     try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, listed.stdout, "\n"));
     try std.testing.expectEqualStrings("zipir: Truncated\n", listed.stderr);
+}
+
+test "[cli] - [output]: runs that share an output file, or append to one, write one after another with their messages" {
+    const io = std.testing.io;
+    const allocator = std.testing.allocator;
+    const executable = try std.Io.Dir.cwd().realPathFileAlloc(io, options.executable, allocator);
+    defer allocator.free(executable);
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(io, .{ .sub_path = "a.gz", .data = "\x1f\x8b\x08\x00\x00\x00\x00\x00\x00\xff\x73\x04\x00\x8b\x9e\xd9\xd3\x01\x00\x00\x00" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "big", .data = &@as([1 << 20]u8, @splat('b')) });
+    const archive = try std.process.run(allocator, io, .{ .argv = &.{ executable, "tar", "create", "--format", "none", "a.gz" }, .cwd = .{ .dir = tmp.dir } });
+    defer allocator.free(archive.stdout);
+    defer allocator.free(archive.stderr);
+    try tmp.dir.writeFile(io, .{ .sub_path = "no-end.tar", .data = archive.stdout[0..1024] });
+    try tmp.dir.writeFile(io, .{ .sub_path = "shared", .data = "" });
+    const shared = try tmp.dir.openFile(io, "shared", .{ .mode = .write_only });
+    defer shared.close(io);
+    const appended: std.Io.File = .{
+        .handle = try std.posix.openat(tmp.dir.handle, "appended", .{ .ACCMODE = .WRONLY, .CREAT = true, .APPEND = true, .CLOEXEC = true }, 0o600),
+        .flags = .{ .nonblocking = false },
+    };
+    defer appended.close(io);
+    var expected: std.Io.Writer.Allocating = .init(allocator);
+    defer expected.deinit();
+    for ([_][]const []const u8{
+        &.{ executable, "decompress", "a.gz" },
+        &.{ executable, "tar", "create", "--format", "none", "big" },
+        &.{ executable, "tar", "list", "no-end.tar" },
+        &.{ executable, "test", "missing" },
+        &.{ executable, "compress", "a.gz" },
+    }) |argv| {
+        const apart = try std.process.run(allocator, io, .{ .argv = argv, .cwd = .{ .dir = tmp.dir } });
+        defer allocator.free(apart.stdout);
+        defer allocator.free(apart.stderr);
+        try expected.writer.print("{s}{s}|", .{ apart.stdout, apart.stderr });
+        for ([_]std.Io.File{ shared, appended }) |file| {
+            var child = try std.process.spawn(io, .{ .argv = argv, .cwd = .{ .dir = tmp.dir }, .stdin = .ignore, .stdout = .{ .file = file }, .stderr = .{ .file = file } });
+            defer child.kill(io);
+            try std.testing.expectEqual(apart.term, try child.wait(io));
+            try file.writeStreamingAll(io, "|");
+        }
+    }
+    for ([_][]const u8{ "shared", "appended" }) |name| {
+        const held = try tmp.dir.readFileAlloc(io, name, allocator, .unlimited);
+        defer allocator.free(held);
+        try std.testing.expectEqualSlices(u8, expected.written(), held);
+    }
 }
 
 test "[cli] - [failure]: an output without room is WriteFailed when compressing to any format" {

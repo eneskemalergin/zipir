@@ -4,8 +4,15 @@ Changes by version, newest first. Before 1.0, a minor version may change the API
 
 ## [Unreleased]
 
+One change needs action:
+
+- **Make files again that several commands wrote through one redirect.** Versions 0.1.2 to 0.5.0 wrote over the other commands' output, as in `{ zipir compress a; zipir compress b; } > both.gz`, and reported no error.
+
 ### Fixed
 
+- **Shared output files**:
+  - `zipir` writes after what its output file already holds, and the next command writes after it. Files that a single run wrote, pipes, and `>>` on Linux were right before.
+  - The same holds for messages, so a log keeps the errors of every run, and `2>&1` into a file keeps both the output and the warnings.
 - **Input size** (`zipir compress --format zstd`):
   - Files that report a size of 0 or 4,096 bytes whatever they hold, as those under `/proc` and `/sys` do, are compressed whole. Version 0.5.0 stopped with `WriteFailed` and wrote nothing.
   - A file shorter than 128 KiB that grows or shrinks while it is read is compressed as it was read. From 128 KiB on, the command stops with `InputSizeChanged`. Before, both ended in `WriteFailed`, although the output was not at fault.

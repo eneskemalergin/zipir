@@ -23,7 +23,13 @@ gzip, zlib, BGZF and zstd all start with bytes that say what they are.
 
 ## compress
 
-`compress` writes one gzip member at the `even` preset unless options say otherwise.
+`compress` writes one gzip member at the `even` preset unless options say otherwise. Runs that share one output file write one after another, and joined gzip members or zstd frames are a valid stream:
+
+```console
+$ for name in notes.txt notes.txt; do zipir compress "$name"; done > twice.txt.gz
+$ zipir decompress twice.txt.gz | wc -l
+4
+```
 
 - `--format` chooses `gzip`, `zlib`, `deflate` (raw DEFLATE, no header or check), `zstd`, or `bgzf`.
 - With `--format zstd`, the frame header records the input's size, as `zstd` writes it, so a reader can size its output before decoding. Input shorter than 128 KiB always has it. From 128 KiB on, a regular file has it, while standard input and a pipe have none, nor does a file that reports no size, as files under `/proc` do.

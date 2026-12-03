@@ -5,10 +5,11 @@
 //! page allocator without a fill, so the zstd reader's 8 MiB window cap costs only what a frame touches. A zstd frame
 //! records the size that a regular file of 128 KiB or more reports; the compressor counts shorter input itself, so a
 //! small wrong report does no harm. A compressor that fails while standard output has no error was given another
-//! number of bytes than the file reported, which is `InputSizeChanged`.
-//! `tar list` prints GNU `tar -tv --full-time`'s line without the owner column, in UTC. `tar create` never follows
-//! symlinks, refuses absolute and `..` names, writes directory contents in byte order of names, and does not detect
-//! hardlinks (`std.Io.File.Stat` has no device number).
+//! number of bytes than the file reported, which is `InputSizeChanged`. Standard output and error are written at the
+//! position they share with other commands. `tar list` prints GNU `tar -tv --full-time`'s line without the owner
+//! column, in UTC. `tar create` never follows symlinks, refuses absolute and `..` names, writes directory contents in
+//! byte order of names, does not detect hardlinks (`std.Io.File.Stat` has no device number), and copies file data
+//! itself, because the kernel's file copy refuses an output opened to append.
 
 const std = @import("std");
 const zipir = @import("zipir");
@@ -53,14 +54,17 @@ pub fn main(init: std.process.Init.Minimal) void {
     var threaded: std.Io.Threaded = .init_single_threaded;
     const io = threaded.io();
     const status = run(io, init.args) catch |err| failed: {
-        var buffer: [256]u8 = undefined;
-        var stderr = std.Io.File.stderr().writer(io, &buffer);
-        stderr.interface.print("zipir: {s}\n", .{@errorName(err)}) catch {};
-        if (zstd_window_refused) stderr.interface.writeAll(WINDOW_HINT) catch {};
-        stderr.interface.flush() catch {};
+        report(io, "zipir: {s}\n{s}", .{ @errorName(err), if (zstd_window_refused) WINDOW_HINT else "" }) catch {};
         break :failed @as(u8, 1);
     };
     if (status != 0) std.process.exit(status);
+}
+
+fn report(io: std.Io, comptime format: []const u8, args: anytype) !void {
+    var buffer: [1024]u8 = undefined;
+    var stderr = std.Io.File.stderr().writerStreaming(io, &buffer);
+    try stderr.interface.print(format, args);
+    try stderr.interface.flush();
 }
 
 fn run(io: std.Io, process_args: std.process.Args) !u8 {
@@ -68,7 +72,7 @@ fn run(io: std.Io, process_args: std.process.Args) !u8 {
     const args = try process_args.toSlice(allocator);
     defer allocator.free(args);
     var output_buffer: [4096]u8 = undefined;
-    var stdout = std.Io.File.stdout().writer(io, &output_buffer);
+    var stdout = std.Io.File.stdout().writerStreaming(io, &output_buffer);
     errdefer stdout.interface.flush() catch {};
     if (args.len <= 1 or (args.len == 2 and std.mem.eql(u8, args[1], "--version"))) {
         try stdout.interface.print("zipir {d}.{d}.{d}\n", .{
@@ -247,10 +251,7 @@ fn detect(reader: *std.Io.Reader, archive: bool) !?Input {
 }
 
 fn unknownFormat(io: std.Io) !u8 {
-    var buffer: [128]u8 = undefined;
-    var stderr = std.Io.File.stderr().writer(io, &buffer);
-    try stderr.interface.writeAll("zipir: unknown input format; use --format\n");
-    try stderr.interface.flush();
+    try report(io, "zipir: unknown input format; use --format\n", .{});
     return 2;
 }
 
@@ -329,10 +330,7 @@ fn decompressBgzf(io: std.Io, allocator: std.mem.Allocator, reader: *std.Io.Read
     try decompressAll(decoder, reader, writer, .{ .max_output_bytes = max_output_bytes, .require_eof_marker = verify });
     try writer.flush();
     if (decoder.framing.eof_marker) return;
-    var buffer: [128]u8 = undefined;
-    var stderr = std.Io.File.stderr().writer(io, &buffer);
-    try stderr.interface.writeAll("zipir: warning: EOF marker is absent. The input may be truncated\n");
-    try stderr.interface.flush();
+    try report(io, "zipir: warning: EOF marker is absent. The input may be truncated\n", .{});
 }
 
 fn tarCommand(io: std.Io, allocator: std.mem.Allocator, args: []const [:0]const u8, stdout: *std.Io.Writer) !u8 {
@@ -404,10 +402,7 @@ fn tarCommand(io: std.Io, allocator: std.mem.Allocator, args: []const [:0]const 
     try stdout.flush();
     if (summary.end_marker) return 0;
     if (verify) return error.MissingEndMarker;
-    var buffer: [128]u8 = undefined;
-    var stderr = std.Io.File.stderr().writer(io, &buffer);
-    try stderr.interface.writeAll("zipir: warning: end-of-archive blocks are absent. The archive may be truncated\n");
-    try stderr.interface.flush();
+    try report(io, "zipir: warning: end-of-archive blocks are absent. The archive may be truncated\n", .{});
     return 0;
 }
 
@@ -647,14 +642,11 @@ const Tree = struct {
                 const file = try cwd.openFile(self.io, path, .{});
                 self.file = file;
                 self.file_reader = file.readerStreaming(self.io, &self.read_buffer);
-                if (stat.size < 1 << 20) self.file_reader.mode = .streaming_simple;
+                self.file_reader.mode = .streaming_simple;
                 return .{ .name = path, .link_name = "", .kind = .file, .size = stat.size, .mode = mode, .mtime = 0 };
             },
             else => {
-                var buffer: [256]u8 = undefined;
-                var stderr = std.Io.File.stderr().writer(self.io, &buffer);
-                try stderr.interface.print("zipir: warning: skipped {s}: not a file, directory, or link\n", .{path});
-                try stderr.interface.flush();
+                try report(self.io, "zipir: warning: skipped {s}: not a file, directory, or link\n", .{path});
                 return null;
             },
         }
@@ -671,9 +663,6 @@ const Tree = struct {
 };
 
 fn usage(io: std.Io) !u8 {
-    var buffer: [1024]u8 = undefined;
-    var stderr = std.Io.File.stderr().writer(io, &buffer);
-    try stderr.interface.writeAll(USAGE);
-    try stderr.interface.flush();
+    try report(io, "{s}", .{USAGE});
     return 2;
 }
