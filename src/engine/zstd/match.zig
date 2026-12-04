@@ -1,15 +1,15 @@
 //! zstd match finding over a two-segment history, following libzstd 1.5.7 (BSD; notice in `NOTICE`). Input
-//! positions are `u32` indices from the frame start. `History` maps an index to the ring: indices from `prefix_lo`
-//! up sit at `ring[index - prefix_base]`, and indices in `[ext_lo, prefix_lo)` at `ring[index - ext_base]`; a match
-//! into the older segment is counted across its end into the prefix. Finders append to a `Store` and leave the
-//! block's trailing literals to the caller; hash tables hold indices and are never cleared, since an index below the
-//! history's low bound is treated as empty. From 8192 rows up, `Lazy` keeps rows of sixteen 32-bit entries, one
-//! cache line each: an 11-bit tag over the low `POSITION_BITS` of an index, so a candidate is a distance of under
-//! 2 MiB and is accepted only by comparing its bytes; smaller tables keep one-byte tags beside whole indices.
-//! `Store.lits` and the ring each need 32 bytes of slack: literals are copied 16 bytes at a time. A caller running
-//! `Lazy` under two key lengths shares one table: on 8 blocks of every 64 a search counts the row entries with its
-//! tag, and `blockDone` flips `long_key` and empties the rows: on over 7 with repeat offsets under a tenth of the
-//! sequences, or over 10; off under `back_line`, 4.4 until a flip off is undone by the next count, then lower.
+//! positions are `u32` indices from the frame start; before they run out, `lower` moves them down by a multiple of
+//! 2 MiB. `History` maps an index to the ring: indices from `prefix_lo` up sit at `ring[index - prefix_base]`, those
+//! in `[ext_lo, prefix_lo)` at `ring[index - ext_base]`; a match into the older segment is counted across its end
+//! into the prefix. Finders append to a `Store` and leave the block's trailing literals to the caller; hash tables
+//! are never cleared, since an index below the history's low bound reads as empty. From 8192 rows up, `Lazy` keeps
+//! rows of sixteen 32-bit entries, one cache line each: an 11-bit tag over the low `POSITION_BITS` of an index, so a
+//! candidate is a distance of under 2 MiB, accepted only by comparing its bytes; smaller tables keep one-byte tags
+//! beside whole indices. `Store.lits` and the ring need 32 bytes of slack for 16-byte copies. A caller running `Lazy`
+//! under two key lengths shares one table: on 8 blocks of every 64 a search counts the row entries with its tag, and
+//! `blockDone` flips `long_key` and empties the rows: on over 7 with repeat offsets under a tenth of the sequences,
+//! or over 10; off under `back_line`, 4.4 until a flip off is undone by the next count, then lower.
 
 const std = @import("std");
 const encode = @import("encode.zig");
@@ -141,6 +141,10 @@ pub inline fn hash(p: [*]const u8, comptime bytes: u32, comptime log: u32) usize
     return @intCast(((read64(p) << (64 - 8 * bytes)) *% primes[bytes]) >> (64 - log));
 }
 
+fn lowerTable(table: []u32, by: u32) void {
+    for (table) |*index| index.* -|= by;
+}
+
 pub fn Fast(comptime log: u32, comptime min_match: u32) type {
     return struct {
         const Self = @This();
@@ -151,6 +155,10 @@ pub fn Fast(comptime log: u32, comptime min_match: u32) type {
 
         pub fn clear(self: *Self) void {
             copy.zero(std.mem.asBytes(&self.table));
+        }
+
+        pub fn lower(self: *Self, by: u32) void {
+            lowerTable(&self.table, by);
         }
 
         inline fn at(base: [*]const u8, index: u32) [*]const u8 {
@@ -338,6 +346,11 @@ pub fn Double(comptime long_log: u32, comptime short_log: u32, comptime min_matc
         pub fn clear(self: *Self) void {
             copy.zero(std.mem.asBytes(&self.long));
             copy.zero(std.mem.asBytes(&self.short));
+        }
+
+        pub fn lower(self: *Self, by: u32) void {
+            lowerTable(&self.long, by);
+            lowerTable(&self.short, by);
         }
 
         pub fn compress(self: *Self, comptime two: bool, history: *const History, start: u32, end: u32, store: *Store) u32 {
@@ -567,6 +580,12 @@ pub fn Lazy(comptime row_log: u32, comptime min_match: u32) type {
             self.next = 0;
             self.skipping = false;
             self.cache_from = std.math.maxInt(u32) - 8;
+        }
+
+        pub fn lower(self: *Self, by: u32) void {
+            comptime std.debug.assert(WIDE);
+            std.debug.assert(by & POSITION_MASK == 0);
+            self.next -|= by;
         }
 
         inline fn rowHash(h: *const History, index: u32) u32 {

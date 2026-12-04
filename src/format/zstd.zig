@@ -384,8 +384,12 @@ pub const CompressError = std.Io.Writer.Error;
 const COMPRESS_WINDOW_LOG_MAX = 21;
 const COMPRESS_RING = (1 << COMPRESS_WINDOW_LOG_MAX) + BLOCK_MAX;
 
+const POSITION_LIMIT = 1 << 31;
+const POSITION_KEEP = 1 << 22;
+
 comptime {
     std.debug.assert(COMPRESS_WINDOW_LOG_MAX <= match.POSITION_BITS);
+    std.debug.assert(POSITION_KEEP > COMPRESS_RING and POSITION_LIMIT + COMPRESS_RING + BLOCK_MAX < 1 << 32);
 }
 const SEQ_MAX = BLOCK_MAX / 4;
 const PART_BYTES = [3]u32{ 0, 512, 256 };
@@ -920,11 +924,26 @@ pub const Compressor = struct {
             self.ext_base = self.prefix_base;
             self.prefix_lo = self.block_start;
             self.prefix_base = self.block_start;
+            if (self.block_start >= POSITION_LIMIT) self.lowerPositions();
             at = 0;
         }
         if (self.ext_lo < self.prefix_lo) self.ext_lo = @max(self.ext_lo, self.ext_base + at + BLOCK_MAX);
         self.writer.buffer = self.ring[at..][0..BLOCK_MAX];
         self.writer.end = 0;
+    }
+
+    fn lowerPositions(self: *Compressor) void {
+        const by = (self.block_start - POSITION_KEEP) & ~@as(u32, (1 << match.POSITION_BITS) - 1);
+        self.block_start -= by;
+        self.prefix_lo -= by;
+        self.prefix_base -= by;
+        self.ext_lo -= by;
+        self.ext_base -= by;
+        switch (self.preset) {
+            .fast => self.whole(FastFinder).lower(by),
+            .even => self.whole(DoubleFinder).lower(by),
+            .dense => self.whole(LazyFinder).lower(by),
+        }
     }
 
     fn drain(w: *std.Io.Writer, data: []const []const u8, splat: usize) format.CompressError!usize {
@@ -1030,4 +1049,56 @@ test "[regression] - [zstd reader]: a match past the window after a ring wrap is
     try std.testing.expectError(error.ReadFailed, decoder.reader.streamRemaining(&out.writer));
     try std.testing.expectEqual(@as(?DecompressError, error.BadOffset), decoder.err);
     try std.testing.expectEqual(@as(usize, 140 * 1024), out.written().len);
+}
+
+test "[regression] - [zstd compressor]: a frame is the same whatever position it starts at, across the point where positions move down" {
+    const allocator = std.testing.allocator;
+    const encoder = try allocator.create(Compressor);
+    defer allocator.destroy(encoder);
+    const decoder = try allocator.create(SliceDecoder);
+    defer allocator.destroy(decoder);
+    var rng = std.Random.DefaultPrng.init(32);
+    const random = rng.random();
+    var words: [512][10]u8 = undefined;
+    for (&words) |*word| for (word) |*c| {
+        c.* = random.intRangeAtMost(u8, 'a', 'z');
+    };
+    var text: [3 * 20_001]u8 = undefined;
+    var filled: usize = 0;
+    while (filled < text.len) {
+        const word = words[random.uintLessThan(usize, words.len)][0 .. 4 + random.uintLessThan(usize, 7)];
+        const n = @min(word.len, text.len - filled);
+        @memcpy(text[filled..][0..n], word[0..n]);
+        filled += n;
+    }
+    const plain = try allocator.alloc(u8, (1 << COMPRESS_WINDOW_LOG_MAX) + text.len);
+    defer allocator.free(plain);
+    const out = try allocator.alloc(u8, plain.len);
+    defer allocator.free(out);
+    @memset(plain[0 .. plain.len - text.len], 0);
+    @memcpy(plain[plain.len - text.len ..], &text);
+    for ([_]Preset{ .fast, .even, .dense }) |preset| {
+        const window = @as(u32, 1) << windowLog(preset);
+        const input = plain[plain.len - text.len - window ..];
+        var frames: [2]std.Io.Writer.Allocating = .{ .init(allocator), .init(allocator) };
+        defer for (&frames) |*frame| frame.deinit();
+        for (&frames, [_]u32{ 0, POSITION_LIMIT - window }) |*frame, from| {
+            try encoder.init(&frame.writer, .{ .preset = preset });
+            encoder.block_start = from;
+            encoder.prefix_lo = from;
+            encoder.prefix_base = from;
+            encoder.ext_lo = from;
+            encoder.ext_base = from;
+            try encoder.writer.writeAll(input[0..window]);
+            for (0..3) |k| {
+                try encoder.writer.writeAll(input[window + k * text.len / 3 ..][0 .. text.len / 3]);
+                try encoder.writer.flush();
+            }
+            _ = try encoder.finish();
+            try std.testing.expect(encoder.block_start < POSITION_LIMIT);
+        }
+        try std.testing.expectEqualSlices(u8, frames[0].written(), frames[1].written());
+        try std.testing.expectEqual(input.len, try decoder.decode(frames[1].written(), out));
+        try std.testing.expectEqualSlices(u8, input, out[0..input.len]);
+    }
 }

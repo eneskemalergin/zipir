@@ -667,6 +667,34 @@ test "[edge] - [zstd round trip]: empty, one byte, and block-boundary inputs rou
     try pair.roundTrip(plain[0..support.pick(usize, 5_000, 300_000, 300_000)], .fast, 1);
 }
 
+test "[edge] - [zstd round trip]: a frame past 4 GiB round-trips at every preset" {
+    const allocator = std.testing.allocator;
+    const lead = support.pick(u64, 1 << 20, (4 << 30) - (8 << 20), (4 << 30) - (8 << 20));
+    const tail = try makePlain(allocator, support.pick(usize, 40_000, 12 << 20, 12 << 20));
+    defer allocator.free(tail);
+    const zeros = [_]u8{0} ** (1 << 17);
+    const pair = try Pair.init();
+    defer pair.deinit();
+    for ([_]zipir.Preset{ .fast, .even, .dense }) |preset| {
+        var compressed: std.Io.Writer.Allocating = .init(allocator);
+        defer compressed.deinit();
+        try pair.encoder.init(&compressed.writer, .{ .preset = preset });
+        for (0..lead / zeros.len) |_| try pair.encoder.writer.writeAll(&zeros);
+        try pair.encoder.writer.writeAll(tail);
+        try std.testing.expectEqual(lead + tail.len, try pair.encoder.finish());
+        var input = std.Io.Reader.fixed(compressed.written());
+        pair.decoder.init(&input, .{});
+        for (0..lead / zeros.len) |_| try std.testing.expect(std.mem.eql(u8, &zeros, try pair.decoder.reader.take(zeros.len)));
+        var at: usize = 0;
+        while (at < tail.len) {
+            const n = @min(tail.len - at, zeros.len);
+            try std.testing.expectEqualSlices(u8, tail[at..][0..n], try pair.decoder.reader.take(n));
+            at += n;
+        }
+        try std.testing.expectError(error.EndOfStream, pair.decoder.reader.takeByte());
+    }
+}
+
 test "[integration] - [zstd reader]: peeks of up to 128 KiB return the stream across ring wraps" {
     const allocator = std.testing.allocator;
     const plain = try makePlain(allocator, support.pick(usize, 1_400_000, 3_000_000, 12_000_000));
