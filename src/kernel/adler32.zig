@@ -26,6 +26,10 @@ pub const Adler32 = struct {
     pub fn final(self: Adler32) u32 {
         return self.state;
     }
+
+    pub fn hash(bytes: []const u8) u32 {
+        return updateDispatched(1, bytes);
+    }
 };
 
 inline fn useAvx2() bool {

@@ -170,6 +170,8 @@ test "[integration] - [package]: the public checks equal a member's trailer and 
     crc.update(TEXT[1000..]);
     var adler = zipir.Adler32.init();
     adler.update(TEXT);
+    try std.testing.expectEqual(crc.final(), zipir.Crc32.hash(TEXT));
+    try std.testing.expectEqual(adler.final(), zipir.Adler32.hash(TEXT));
     inline for (.{ .gzip, .zlib }) |format| {
         const compressor = try allocator.create(zipir.Compressor(format));
         defer allocator.destroy(compressor);

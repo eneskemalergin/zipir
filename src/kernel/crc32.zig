@@ -105,6 +105,10 @@ pub const Crc32 = struct {
     pub fn final(self: Crc32) u32 {
         return finish(self.state);
     }
+
+    pub fn hash(bytes: []const u8) u32 {
+        return finish(updateState(0xffffffff, bytes));
+    }
 };
 
 const HAVE_ARM_CRC = options.kernel_backend != .portable and switch (builtin.cpu.arch) {
@@ -181,7 +185,7 @@ test "[property] - [crc]: every length up to 300 at every 16-byte alignment matc
             const data = bytes[offset..][0..length];
             const expected = oracle.final();
             if (length < 300) oracle.update(bytes[offset + length ..][0..1]);
-            try std.testing.expectEqual(expected, finish(updateState(0xffffffff, data)));
+            try std.testing.expectEqual(expected, Crc32.hash(data));
             try std.testing.expectEqual(expected, finish(updatePortable(0xffffffff, data)));
             @memset(&copied, 0xa5);
             const start = 31 - offset;

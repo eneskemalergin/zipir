@@ -1,6 +1,6 @@
 //! The zipir package root: the public API. `gzip` re-exports only gzip's public API; the header and trailer helpers
 //! it shares with BGZF stay internal. `Crc32` (gzip's CRC-32) and `Adler32` (zlib's) are the checks the codecs use,
-//! with their CPU-chosen kernels, exposed as `init`, `update`, and `final` only.
+//! with their CPU-chosen kernels, exposed as `init`, `update`, and `final`, or `hash` for one buffer.
 
 const std = @import("std");
 const gzip_format = @import("format/gzip.zig");
@@ -36,6 +36,10 @@ pub const Crc32 = struct {
     pub fn final(self: Crc32) u32 {
         return self.check.final();
     }
+
+    pub fn hash(bytes: []const u8) u32 {
+        return crc32.Crc32.hash(bytes);
+    }
 };
 
 pub const Adler32 = struct {
@@ -51,6 +55,10 @@ pub const Adler32 = struct {
 
     pub fn final(self: Adler32) u32 {
         return self.check.final();
+    }
+
+    pub fn hash(bytes: []const u8) u32 {
+        return adler32.Adler32.hash(bytes);
     }
 };
 

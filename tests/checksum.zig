@@ -14,6 +14,8 @@ test "[unit] - [checksum]: the reference vectors match" {
     try std.testing.expectEqual(@as(u32, 0x11e60398), adler.final());
     try std.testing.expectEqual(@as(u32, 0), zipir.Crc32.init().final());
     try std.testing.expectEqual(@as(u32, 1), zipir.Adler32.init().final());
+    try std.testing.expectEqual(@as(u32, 0), zipir.Crc32.hash(""));
+    try std.testing.expectEqual(@as(u32, 1), zipir.Adler32.hash(""));
 }
 
 test "[property] - [checksum]: every length, alignment, and split equals std's checks" {
@@ -30,6 +32,8 @@ test "[property] - [checksum]: every length, alignment, and split equals std's c
             const crc_expected = std.hash.Crc32.hash(data);
             var adler_expected: std.hash.Adler32 = .{};
             adler_expected.update(data);
+            try std.testing.expectEqual(crc_expected, zipir.Crc32.hash(data));
+            try std.testing.expectEqual(adler_expected.adler, zipir.Adler32.hash(data));
             for ([_]usize{ 1, 13, 64, 4096 }) |chunk| {
                 var crc = zipir.Crc32.init();
                 var adler = zipir.Adler32.init();
