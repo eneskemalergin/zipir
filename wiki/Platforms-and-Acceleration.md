@@ -42,7 +42,7 @@ Acceleration is x86-64 first: every speed number I publish is from Linux x86-64 
 
 - The default build targets the CPU you build on.
 - `-Dcpu=baseline` targets the oldest CPU of the architecture. On x86-64 the binary still picks PCLMUL, AVX2, and the BMI2 decode loop at run time; the ARM64 release binaries are built this way.
-- `-Dcpu=x86_64_v3` is what the x86-64 release binaries use. The kernels are compiled in, zstd and the encoders use the newer instructions throughout, and on Linux the command checks the CPU when it starts.
+- `-Dcpu=x86_64_v3` is what the x86-64 release binaries use. Adler-32 and the decode loop are compiled in, and zstd and the encoders use the newer instructions throughout. CRC-32 is still picked at run time, because the set does not include PCLMUL. On Linux the command checks the CPU when it starts.
 - `-Dkernel-backend=portable` forces every kernel onto its portable path, for testing or for comparing speed. A dependent passes it as `.@"kernel-backend" = .portable`.
 - `-Doptimize=ReleaseFast` is the release mode; it also strips the command.
 

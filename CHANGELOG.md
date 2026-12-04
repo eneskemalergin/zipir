@@ -4,26 +4,28 @@ Changes by version, newest first. Before 1.0, a minor version may change the API
 
 ## [Unreleased]
 
+## [0.5.1] - 2026-12-03
+
+The `zipir` command no longer loses data when several commands write into one file: it adds its output after what is already there. Compressed and decoded bytes are the same as in 0.5.0, and programs that use the library need no change.
+
 One change needs action:
 
-- **Make files again that several commands wrote through one redirect.** Versions 0.1.2 to 0.5.0 wrote over the other commands' output, as in `{ zipir compress a; zipir compress b; } > both.gz`, and reported no error.
+- **Make files again that several commands wrote together.** An example is a loop that compresses many files into one. In versions 0.1.2 to 0.5.0, such a file holds only part of the data. Files that a single run wrote, and output that went through a pipe, are not affected.
 
 ### Added
 
-- **Checks in one call** (`zipir.Crc32.hash`, `zipir.Adler32.hash`): the check of one buffer, without `init`, `update`, and `final`.
+- **Checksums in one call** (`zipir.Crc32.hash`, `zipir.Adler32.hash`): each returns the checksum of one buffer.
 
 ### Changed
 
-- **Speed**: `zipir.Crc32` is much faster on buffers under a few hundred bytes, and a little faster on longer ones. Reading gzip and BGZF is slightly faster, and no longer depends on the code around zipir in a program, which could cost a few percent.
+- **Speed**: the library computes CRC-32 checksums of short buffers much faster. Reading gzip and BGZF files is slightly faster, and no longer slows down a little in some programs that embed zipir.
 
 ### Fixed
 
-- **Shared output files**:
-  - `zipir` writes after what its output file already holds, and the next command writes after it. Files that a single run wrote, pipes, and `>>` on Linux were right before.
-  - The same holds for messages, so a log keeps the errors of every run, and `2>&1` into a file keeps both the output and the warnings.
-- **Input size** (`zipir compress --format zstd`):
-  - Files that report a size of 0 or 4,096 bytes whatever they hold, as those under `/proc` and `/sys` do, are compressed whole. Version 0.5.0 stopped with `WriteFailed` and wrote nothing.
-  - A file shorter than 128 KiB that grows or shrinks while it is read is compressed as it was read. From 128 KiB on, the command stops with `InputSizeChanged`. Before, both ended in `WriteFailed`, although the output was not at fault.
+- **Files shared by several commands**: zipir writes after what the file already holds, and the next command continues after it. The same holds for messages, so an error log keeps those of every run. The [command line page](https://github.com/eneskemalergin/zipir/wiki/Command-Line#compress) shows how several runs write one file.
+- **Files with an unreliable size** (`zipir compress --format zstd`):
+  - Files that do not report their true size, such as those under `/proc` and `/sys`, are compressed whole. Version 0.5.0 stopped with an error.
+  - A file that changes while it is read no longer ends in an error that blames the output. A file under 128 KiB is compressed as it was read, and for a longer one the command stops with `InputSizeChanged`.
 
 ## [0.5.0] - 2026-12-02
 
@@ -186,7 +188,8 @@ The first version under the name zipir (it began as z-flate). It was tagged but 
 - Streaming zlib decompression with RFC 1950 header checks, Adler-32 (an AVX2 kernel when the CPU has it), a trailing-data policy, and an output limit.
 - The `zipir compress`, `decompress`, and `test` commands for gzip.
 
-[Unreleased]: https://github.com/eneskemalergin/zipir/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/eneskemalergin/zipir/compare/v0.5.1...HEAD
+[0.5.1]: https://github.com/eneskemalergin/zipir/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/eneskemalergin/zipir/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/eneskemalergin/zipir/compare/v0.3.2...v0.4.0
 [0.3.2]: https://github.com/eneskemalergin/zipir/compare/v0.3.1...v0.3.2
