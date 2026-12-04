@@ -1,9 +1,11 @@
 //! zstd entropy decoding (RFC 8878, sections 4.1 and 4.2), following libzstd 1.5.7 (BSD; notice in `NOTICE`): the
 //! backward bit reader, FSE table descriptions and tables, and Huffman literal tables and streams. A stream is valid
 //! only when it ends with every bit read, which `BackwardBits.ended` checks; bits read past the start are zero, so a
-//! damaged stream yields bounded garbage and then fails that check. Every table is built in caller storage and every
-//! count, log, and weight read from input is checked against the format's limits first (`error.Corrupt`). `verify1`
-//! and `verify4` accept exactly the literal streams `decode1` and `decode4` accept, without storing a symbol.
+//! damaged stream yields bounded garbage and then fails that check. A two-symbol cell met at the last symbol counts
+//! only its first code, whose length is the size of the run of cells that start with that symbol. Every table is
+//! built in caller storage and every count, log, and weight read from input is checked against the format's limits
+//! first (`error.Corrupt`). `verify1` and `verify4` accept exactly the literal streams `decode1` and `decode4`
+//! accept, without storing a symbol.
 
 const std = @import("std");
 const zstd = std.compress.zstd;
@@ -763,17 +765,28 @@ fn streamX2(table: *const [HUF_TABLE_CELLS]X2Cell, log: u5, bits: *BackwardBits,
         while (p + 2 <= end) p += symbolX2(table, shift, bits, out, p);
     }
     if (p < end) {
-        const cell = table[@intCast(bits.look(shift))];
-        out[p] = @truncate(cell.seq);
-        if (cell.len == 1) {
-            bits.skip(cell.bits);
-        } else if (bits.consumed < 64) {
-            bits.skip(cell.bits);
-            if (bits.consumed > 64) bits.consumed = 64;
-        }
+        out[p] = lastX2(table, shift, bits);
         p += 1;
     }
     return p;
+}
+
+fn lastX2(table: *const [HUF_TABLE_CELLS]X2Cell, shift: u6, bits: *BackwardBits) u8 {
+    const index: usize = @intCast(bits.look(shift));
+    const cell = table[index];
+    bits.skip(if (cell.len == 1) cell.bits else firstBits(table, shift, index));
+    return @truncate(cell.seq);
+}
+
+fn firstBits(table: *const [HUF_TABLE_CELLS]X2Cell, shift: u6, index: usize) u32 {
+    const first: u8 = @truncate(table[index].seq);
+    var bits: u32 = shift;
+    while (bits > 1) : (bits -= 1) {
+        const run = @as(usize, 2) << @intCast(shift - bits);
+        const from = index & ~(run - 1);
+        if (@as(u8, @truncate(table[from].seq)) != first or @as(u8, @truncate(table[from + run - 1].seq)) != first) break;
+    }
+    return bits;
 }
 
 pub fn verify1(table: *const Huffman, t: HufTable, count: usize, src: []const u8) Error!void {
@@ -819,13 +832,7 @@ fn skipSymbols(table: *const Huffman, t: HufTable, bits: *BackwardBits, count: u
             }
             if (left == 1) {
                 _ = bits.reload();
-                const cell = table.x2[@intCast(bits.look(shift))];
-                if (cell.len == 1) {
-                    bits.skip(cell.bits);
-                } else if (bits.consumed < 64) {
-                    bits.skip(cell.bits);
-                    if (bits.consumed > 64) bits.consumed = 64;
-                }
+                _ = lastX2(&table.x2, shift, bits);
             }
         },
     }
@@ -841,4 +848,58 @@ test "[unit] - [zstd fse]: predefined tables match the RFC 8878 appendix cells" 
     try std.testing.expectEqual(@as(u32, 1), PREDEFINED_OF[0].base);
     try std.testing.expectEqual(@as(u8, 0), PREDEFINED_OF[0].extra_bits);
     try std.testing.expectEqual(@as(u8, 5), PREDEFINED_OF[0].nb_bits);
+}
+
+test "[property] - [zstd huffman]: tables of one and two symbols accept the same streams with the same bytes" {
+    var random = std.Random.DefaultPrng.init(0x4055);
+    const rng = random.random();
+    var accepted: usize = 0;
+    for (0..60) |_| {
+        var lengths: [24]u8 = undefined;
+        const count = rng.intRangeAtMost(u32, 2, lengths.len);
+        const log = rng.intRangeAtMost(u5, @intCast(std.math.log2_int_ceil(u32, count)), HUF_FAST_LOG);
+        @memset(&lengths, 0);
+        var used: usize = 1;
+        while (used < count) : (used += 1) {
+            var at = rng.uintLessThan(usize, used);
+            while (lengths[at] == log) at = (at + 1) % used;
+            lengths[at] += 1;
+            lengths[used] = lengths[at];
+        }
+        var weights: [256]u8 = @splat(0);
+        var rank: [HUF_MAX_LOG + 1]u32 = @splat(0);
+        const longest = std.mem.max(u8, lengths[0..count]);
+        for (weights[0..count], lengths[0..count]) |*w, length| {
+            w.* = longest + 1 - length;
+            rank[w.*] += 1;
+        }
+        var one: Huffman = undefined;
+        var two: Huffman = undefined;
+        const t1 = buildX1(&one, &weights, count, @intCast(longest), &rank);
+        const t2 = buildX2(&two, &weights, count, @intCast(longest), &rank);
+        for (0..60) |_| {
+            var src: [12]u8 = undefined;
+            const stream = src[0..rng.intRangeAtMost(usize, 1, src.len)];
+            rng.bytes(stream);
+            var end: usize = 0;
+            var bits = BackwardBits.init(stream) catch continue;
+            while (bits.reload() != .overflow and !bits.ended()) : (end += 1) {
+                bits.skip(one.x1[@intCast(bits.look(@intCast(t1.log)))].bits);
+            }
+            for ([_]usize{ end -| 2, end -| 1, end, end + 1, end + 2 }) |size| {
+                if (size == 0) continue;
+                var a: [100]u8 = undefined;
+                var b: [100]u8 = undefined;
+                const single = decode1(&one, t1, a[0..size], stream);
+                try std.testing.expectEqual(single, decode1(&two, t2, b[0..size], stream));
+                try std.testing.expectEqual(single, verify1(&one, t1, size, stream));
+                try std.testing.expectEqual(single, verify1(&two, t2, size, stream));
+                if (single) {
+                    try std.testing.expectEqualSlices(u8, a[0..size], b[0..size]);
+                    accepted += 1;
+                } else |_| {}
+            }
+        }
+    }
+    try std.testing.expect(accepted > 500);
 }

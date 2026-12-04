@@ -4,6 +4,10 @@ Changes by version, newest first. Before 1.0, a minor version may change the API
 
 ## [Unreleased]
 
+### Fixed
+
+- **Damaged zstd frames**: literals whose Huffman stream does not end exactly at its last symbol are `BadHuffman`, in the reader and in `zstd.SliceDecoder`. Versions 0.5.0 and 0.5.1 accepted some of them, and returned wrong bytes without an error when the frame had no checksum.
+
 ## [0.5.1] - 2026-12-03
 
 The `zipir` command no longer loses data when several commands write into one file: it adds its output after what is already there. Compressed and decoded bytes are the same as in 0.5.0, and programs that use the library need no change.
