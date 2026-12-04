@@ -62,7 +62,7 @@ pub const Result = enum(u32) { more, end, bad_symbol, bad_distance };
 pub const HAS_BACKEND = options.huff_loop_x86_bmi2 == .object;
 
 pub fn useBackend() bool {
-    return cpu.has(.bmi2) and cpu.has(.bmi);
+    return cpu.has(.{ .bmi = true, .bmi2 = true });
 }
 
 pub fn backend(state: *State, comptime full_history: bool, comptime pairs: Pairs) Error!bool {

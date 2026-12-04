@@ -9,7 +9,7 @@ const pclmul = if (options.crc32_x86_pclmul == .direct) @import("crc32_x86_pclmu
 extern fn zipir_crc32_x86_pclmul_update(crc_in: u32, data: [*]const u8, len: usize) callconv(.c) u32;
 extern fn zipir_crc32_x86_pclmul_copy_update(crc_in: u32, data: [*]const u8, dest: [*]u8, len: usize) callconv(.c) u32;
 
-const PCLMUL_MIN_BULK: usize = 64;
+const PCLMUL_MIN: usize = 16;
 
 const POLY: u32 = 0xEDB88320;
 
@@ -33,35 +33,44 @@ const TABLES = blk: {
     break :blk t;
 };
 
-inline fn tail(crc0: u32, data: []const u8) u32 {
-    var crc = crc0;
-    for (data) |b| {
-        crc = TABLES[0][(crc ^ b) & 0xff] ^ (crc >> 8);
+inline fn lookup(word: u32, comptime size: usize, comptime after: usize) u32 {
+    var crc: u32 = 0;
+    inline for (0..size) |i| crc ^= TABLES[after + size - 1 - i][@as(u8, @truncate(word >> 8 * i))];
+    return crc;
+}
+
+inline fn tableStep(comptime Word: type, crc: u32, bytes: *const [@sizeOf(Word)]u8) u32 {
+    const size = @sizeOf(Word);
+    if (size == 8) {
+        const low = crc ^ std.mem.readInt(u32, bytes[0..4], .little);
+        return lookup(low, 4, 4) ^ lookup(std.mem.readInt(u32, bytes[4..8], .little), 4, 0);
+    }
+    const word = crc ^ std.mem.readInt(Word, bytes, .little);
+    return if (size == 4) lookup(word, 4, 0) else crc >> 8 * size ^ lookup(word, size, 0);
+}
+
+inline fn steps(comptime step: anytype, crc_in: u32, data: []const u8) u32 {
+    var crc = crc_in;
+    var i: usize = 0;
+    while (data.len - i >= 8) : (i += 8) crc = step(u64, crc, data[i..][0..8]);
+    if (i == data.len) return crc;
+    inline for (.{ u32, u16, u8 }) |Word| {
+        const size = @sizeOf(Word);
+        if (data.len & size != 0) {
+            crc = step(Word, crc, data[i..][0..size]);
+            i += size;
+        }
     }
     return crc;
 }
 
 fn updatePortable(crc_in: u32, data: []const u8) u32 {
-    var crc = crc_in;
-    var i: usize = 0;
-    while (i + 8 <= data.len) : (i += 8) {
-        const word = crc ^ std.mem.readInt(u64, data[i..][0..8], .little);
-        crc =
-            TABLES[7][@as(u8, @truncate(word))] ^
-            TABLES[6][@as(u8, @truncate(word >> 8))] ^
-            TABLES[5][@as(u8, @truncate(word >> 16))] ^
-            TABLES[4][@as(u8, @truncate(word >> 24))] ^
-            TABLES[3][@as(u8, @truncate(word >> 32))] ^
-            TABLES[2][@as(u8, @truncate(word >> 40))] ^
-            TABLES[1][@as(u8, @truncate(word >> 48))] ^
-            TABLES[0][@as(u8, @truncate(word >> 56))];
-    }
-    return tail(crc, data[i..]);
+    return steps(tableStep, crc_in, data);
 }
 
 inline fn usePclmul() bool {
     if (comptime options.crc32_x86_pclmul == .absent) return false;
-    return cpu.has(.pclmul) and cpu.has(.sse4_1);
+    return cpu.has(.{ .pclmul = true, .sse4_1 = true });
 }
 
 inline fn pclmulUpdate(crc_in: u32, data: []const u8) u32 {
@@ -103,39 +112,35 @@ const HAVE_ARM_CRC = options.kernel_backend != .portable and switch (builtin.cpu
     else => false,
 };
 
+inline fn armStep(comptime Word: type, crc_in: u32, bytes: *const [@sizeOf(Word)]u8) u32 {
+    const instruction = switch (Word) {
+        u64 => "crc32x w0, w1, x2",
+        u32 => "crc32w w0, w1, w2",
+        u16 => "crc32h w0, w1, w2",
+        u8 => "crc32b w0, w1, w2",
+        else => unreachable,
+    };
+    return asm (instruction
+        : [result] "={w0}" (-> u32),
+        : [previous] "{w1}" (crc_in),
+          [word] "{x2}" (@as(u64, std.mem.readInt(Word, bytes, .little))),
+    );
+}
+
 fn updateArm(crc_in: u32, data: []const u8) u32 {
-    if (comptime !HAVE_ARM_CRC) return updatePortable(crc_in, data);
-    var value = crc_in;
-    var i: usize = 0;
-    while (data.len - i >= 8) : (i += 8) {
-        const word = std.mem.readInt(u64, data[i..][0..8], .little);
-        value = asm ("crc32x w0, w1, %[word]"
-            : [result] "={w0}" (-> u32),
-            : [previous] "{w1}" (value),
-              [word] "r" (word),
-        );
-    }
-    return tail(value, data[i..]);
+    return steps(armStep, crc_in, data);
 }
 
 fn updateState(crc_in: u32, data: []const u8) u32 {
-    if (comptime HAVE_ARM_CRC) return updateArm(crc_in, data);
     if (data.len == 0) return crc_in;
-    if (data.len >= PCLMUL_MIN_BULK and usePclmul()) {
-        const bulk = data.len & ~@as(usize, 15);
-        return tail(pclmulUpdate(crc_in, data[0..bulk]), data[bulk..]);
-    }
+    if (comptime HAVE_ARM_CRC) return updateArm(crc_in, data);
+    if (data.len >= PCLMUL_MIN and usePclmul()) return pclmulUpdate(crc_in, data);
     return updatePortable(crc_in, data);
 }
 
 fn copyUpdateState(crc_in: u32, data: []const u8, dest: []u8) u32 {
     std.debug.assert(data.len == dest.len);
-    if (data.len >= PCLMUL_MIN_BULK and usePclmul()) {
-        const bulk = data.len & ~@as(usize, 15);
-        const value = pclmulCopyUpdate(crc_in, data[0..bulk], dest[0..bulk]);
-        @memcpy(dest[bulk..], data[bulk..]);
-        return tail(value, data[bulk..]);
-    }
+    if (data.len >= PCLMUL_MIN and usePclmul()) return pclmulCopyUpdate(crc_in, data, dest);
     @memcpy(dest, data);
     return updateState(crc_in, data);
 }
@@ -161,6 +166,29 @@ test "[property] - [crc]: native and portable incremental paths match independen
                 try std.testing.expectEqual(expected, finish(native));
                 try std.testing.expectEqual(expected, finish(portable));
             }
+        }
+    }
+}
+
+test "[property] - [crc]: every length up to 300 at every 16-byte alignment matches independent CRC, whole and copied" {
+    var bytes: [300 + 16]u8 = undefined;
+    var copied: [300 + 48]u8 = undefined;
+    var random = std.Random.DefaultPrng.init(0x5407);
+    random.fill(&bytes);
+    for (0..16) |offset| {
+        var oracle = std.hash.crc.Crc32IsoHdlc.init();
+        for (0..301) |length| {
+            const data = bytes[offset..][0..length];
+            const expected = oracle.final();
+            if (length < 300) oracle.update(bytes[offset + length ..][0..1]);
+            try std.testing.expectEqual(expected, finish(updateState(0xffffffff, data)));
+            try std.testing.expectEqual(expected, finish(updatePortable(0xffffffff, data)));
+            @memset(&copied, 0xa5);
+            const start = 31 - offset;
+            try std.testing.expectEqual(expected, finish(copyUpdateState(0xffffffff, data, copied[start..][0..length])));
+            try std.testing.expectEqualSlices(u8, data, copied[start..][0..length]);
+            try std.testing.expect(std.mem.allEqual(u8, copied[0..start], 0xa5));
+            try std.testing.expect(std.mem.allEqual(u8, copied[start + length ..], 0xa5));
         }
     }
 }
@@ -193,7 +221,7 @@ test "[property] - [crc]: fused copies preserve bytes, incremental CRC and exact
     }
 }
 
-test "[property] - [crc]: the PCLMUL backend matches the portable fold at every bulk length and alignment" {
+test "[property] - [crc]: the PCLMUL backend matches the portable path past every lane and end" {
     if (comptime options.crc32_x86_pclmul == .absent) return error.SkipZigTest;
     if (!cpu.features().pclmul or !cpu.features().sse4_1) return error.SkipZigTest;
     var bytes: [4096 + 64]u8 = undefined;
@@ -202,8 +230,8 @@ test "[property] - [crc]: the PCLMUL backend matches the portable fold at every 
     random.fill(&bytes);
     for ([_]usize{ 0, 1, 15, 63 }) |alignment| {
         const data = bytes[alignment..][0..4096];
-        var length: usize = PCLMUL_MIN_BULK;
-        while (length <= data.len) : (length += 16) {
+        var length: usize = PCLMUL_MIN;
+        while (length <= data.len) : (length += 13) {
             const expected = updatePortable(0xffffffff, data[0..length]);
             try std.testing.expectEqual(expected, pclmulUpdate(0xffffffff, data[0..length]));
             @memset(&copied, 0xa5);

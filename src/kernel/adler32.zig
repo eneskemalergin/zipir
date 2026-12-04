@@ -30,7 +30,7 @@ pub const Adler32 = struct {
 
 inline fn useAvx2() bool {
     if (comptime options.adler32_x86_avx2 == .absent) return false;
-    return cpu.has(.avx2);
+    return cpu.has(.{ .avx2 = true });
 }
 
 inline fn avx2Update(start: u32, bytes: []const u8) u32 {

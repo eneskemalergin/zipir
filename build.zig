@@ -157,10 +157,10 @@ fn backendObject(
     features: []const std.Target.x86.Feature,
 ) *std.Build.Step.Compile {
     var query = target.query;
-    query.cpu_model = .baseline;
-    query.cpu_features_add = .empty;
-    query.cpu_features_sub = .empty;
-    for (features) |feature| query.cpu_features_add.addFeature(@intFromEnum(feature));
+    for (features) |feature| {
+        query.cpu_features_add.addFeature(@intFromEnum(feature));
+        query.cpu_features_sub.removeFeature(@intFromEnum(feature));
+    }
     const object_options = b.addOptions();
     object_options.addOption(bool, "as_object", true);
     const module = b.createModule(.{

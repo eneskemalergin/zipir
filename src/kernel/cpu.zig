@@ -4,8 +4,6 @@ const std = @import("std");
 const builtin = @import("builtin");
 const options = @import("kernel_options");
 
-pub const Feature = enum { sse4_1, pclmul, avx2, bmi, bmi2 };
-
 pub const Features = packed struct(u8) {
     sse4_1: bool = false,
     pclmul: bool = false,
@@ -17,19 +15,25 @@ pub const Features = packed struct(u8) {
 
 var cached_features: std.atomic.Value(u16) = .init(0);
 
-pub inline fn has(comptime feature: Feature) bool {
+pub inline fn has(comptime wanted: Features) bool {
     if (comptime options.kernel_backend == .portable) return false;
-    if (comptime guaranteed(feature)) return true;
+    if (comptime guaranteed(wanted)) return true;
     if (comptime builtin.cpu.arch != .x86_64) return false;
-    return @field(features(), @tagName(feature));
+    const mask: u16 = comptime @as(u8, @bitCast(wanted));
+    const cached = cached_features.load(.monotonic);
+    return cached & mask == mask or (cached == 0 and @as(u8, @bitCast(features())) & mask == mask);
 }
 
-fn guaranteed(comptime feature: Feature) bool {
+fn guaranteed(comptime wanted: Features) bool {
     if (builtin.cpu.arch != .x86_64) return false;
-    return std.Target.x86.featureSetHas(builtin.cpu.features, @field(std.Target.x86.Feature, @tagName(feature)));
+    for (std.meta.fields(Features)) |field| {
+        if (field.type != bool or !@field(wanted, field.name)) continue;
+        if (!std.Target.x86.featureSetHas(builtin.cpu.features, @field(std.Target.x86.Feature, field.name))) return false;
+    }
+    return true;
 }
 
-pub fn features() Features {
+pub noinline fn features() Features {
     const cached = cached_features.load(.monotonic);
     if (cached != 0) return @bitCast(@as(u8, @truncate(cached)));
 
@@ -108,20 +112,22 @@ test "[unit] - [cpu]: AVX state requires OSXSAVE and XMM/YMM state" {
 test "[unit] - [cpu]: detection agrees with every feature the build target guarantees" {
     if (comptime builtin.cpu.arch != .x86_64) return error.SkipZigTest;
     const detected = features();
-    inline for (std.meta.fields(Feature)) |field| {
-        if (comptime guaranteed(@enumFromInt(field.value))) try std.testing.expect(@field(detected, field.name));
+    inline for (0..5) |bit| {
+        const one: Features = comptime @bitCast(@as(u8, 1 << bit));
+        if (comptime guaranteed(one)) try std.testing.expect(@as(u8, @bitCast(detected)) & 1 << bit != 0);
     }
     try std.testing.expectEqual(detected, features());
 }
 
 test "[unit] - [cpu]: has() follows the portable override, then target guarantees, then detection" {
-    const detected = features();
-    inline for (std.meta.fields(Feature)) |field| {
-        const feature: Feature = @enumFromInt(field.value);
+    const detected: u8 = @bitCast(features());
+    @setEvalBranchQuota(4_000);
+    inline for (0..32) |bits| {
+        const wanted: Features = comptime @bitCast(@as(u8, bits));
         const expected = if (options.kernel_backend == .portable)
             false
         else
-            guaranteed(feature) or (builtin.cpu.arch == .x86_64 and @field(detected, field.name));
-        try std.testing.expectEqual(expected, has(feature));
+            (comptime guaranteed(wanted)) or (builtin.cpu.arch == .x86_64 and detected & bits == bits);
+        try std.testing.expectEqual(expected, has(wanted));
     }
 }

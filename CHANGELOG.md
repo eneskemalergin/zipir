@@ -10,7 +10,7 @@ One change needs action:
 
 ### Changed
 
-- **Speed**: how fast gzip, zlib, raw DEFLATE, and BGZF decode no longer depends on the code around zipir in a program, which could cost a few percent.
+- **Speed**: `zipir.Crc32` is much faster on buffers under a few hundred bytes, and a little faster on longer ones. Reading gzip and BGZF is slightly faster, and no longer depends on the code around zipir in a program, which could cost a few percent.
 
 ### Fixed
 
