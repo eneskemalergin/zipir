@@ -31,9 +31,9 @@ GNU_GZIP_VERSION=1.14
 GNU_GZIP_BIN=/usr/bin/gzip
 PIGZ_VERSION=2.8
 PIGZ_BIN=/usr/bin/pigz
-LIBDEFLATE_VERSION=1.26
-LIBDEFLATE_URL=https://github.com/ebiggers/libdeflate/archive/refs/tags/v1.26.tar.gz
-LIBDEFLATE_SHA256=bba03fffc5538576213675ce6968fcff6ce2e67d82e4d5febea2d05f9f13cf85
+LIBDEFLATE_VERSION=1.27
+LIBDEFLATE_URL=https://github.com/ebiggers/libdeflate/archive/refs/tags/v1.27.tar.gz
+LIBDEFLATE_SHA256=ba2050017be82bac2b18b0bb0e27f1991fc2365cbe5ad5582e05371c617ab1cb
 ISAL_VERSION=2.32.1
 ISAL_URL=https://github.com/intel/isa-l/archive/refs/tags/v2.32.1.tar.gz
 ISAL_SHA256=d9f7179ab0e14a3db9b610fac22793854a1435e8423ec9ce07f4cbedc5f92f5e
@@ -48,9 +48,9 @@ SYSTEM_ZLIB_VERSION=1.3.1.zlib-ng
 HTSLIB_VERSION=1.24
 HTSLIB_URL=https://github.com/samtools/htslib/releases/download/1.24/htslib-1.24.tar.bz2
 HTSLIB_SHA256=28a8de191381c7a97a35675ceac76fa1ea95e7b678d6a2e9d600a7874e4077de
-ZSTD_VERSION=1.5.7
-ZSTD_URL=https://github.com/facebook/zstd/releases/download/v1.5.7/zstd-1.5.7.tar.gz
-ZSTD_SHA256=eb33e51f49a15e023950cd7825ca74a4a2b43db8354825ac24fc1b7ee09e6fa3
+ZSTD_VERSION=1.6.0
+ZSTD_URL=https://github.com/facebook/zstd/releases/download/v1.6.0/zstd-1.6.0.tar.gz
+ZSTD_SHA256=2ba599ae2a257976278e7e71e998433a387bfd18aa7b78678229fd5d84f5e9b8
 STD_ZSTD_VERSION=0.16.0
 ZEFIRO_VERSION=1.0.0
 RUST_ZSTD_VERSION=0.4.1
@@ -136,6 +136,14 @@ version_for() {
         zrip) printf '%s\n' "$ZRIP_VERSION" ;;
         klauspost-zstd) printf '%s\n' "$KLAUSPOST_ZSTD_VERSION" ;;
         *) usage_error "unknown tool: $1" ;;
+    esac
+}
+
+# The compression library inside a timed bgzip peer, whose own version is htslib's; empty for every other tool.
+backend_for() {
+    case "$1" in
+        bgzip-libdeflate) printf 'libdeflate %s\n' "$LIBDEFLATE_VERSION" ;;
+        bgzip-zlib-ng) printf 'zlib-ng %s\n' "$ZLIB_NG_VERSION" ;;
     esac
 }
 
@@ -360,7 +368,7 @@ if not d.eof or d.unused_data:
 PY
 }
 
-# Reference zstd decoder: the pinned zstd CLI (libzstd 1.5.7), which verifies every content checksum
+# Reference zstd decoder: the pinned zstd CLI (libzstd 1.6.0), which verifies every content checksum
 # present and rejects truncated frames and bytes after the last frame.
 zstd_decode() {
     [[ -x "$ZSTD_CLI" ]] || die "zstd reference missing: run tools/install.sh zstd-cli"

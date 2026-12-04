@@ -111,8 +111,9 @@ bin_target() {
 
 # publish NAME BINARY SOURCE COMPILER PROFILE: installs BINARY (empty for host tools) with a receipt.
 publish() {
-    local name="$1" binary="$2" source="$3" compiler="$4" profile="$5" version dest
+    local name="$1" binary="$2" source="$3" compiler="$4" profile="$5" version backend dest
     version="$(version_for "$name")"
+    backend="$(backend_for "$name")"
     dest="$INSTALLS_DIR/$name/$version"
     mkdir -p "$LOCAL_DIR/stage" "$INSTALLS_DIR/$name"
     STAGE="$(mktemp -d "$LOCAL_DIR/stage/$name.XXXXXX")"
@@ -123,6 +124,7 @@ publish() {
     {
         printf 'schema\tzipir-tool-receipt-v1\n'
         printf 'name\t%s\nversion\t%s\nsource\t%s\n' "$name" "$version" "$source"
+        [[ -z "$backend" ]] || printf 'backend\t%s\n' "$backend"
         printf 'compiler\t%s\njobs\t%s\nbuild_profile\t%s\n' "$compiler" "$TOOL_JOBS" "$profile"
         git_state | sed 's/^commit/suite_commit/; s/^dirty/suite_dirty/'
         if [[ "$name" =~ ^(std|zipir)- ]]; then printf 'source_mtime\t%s\n' "$(zig_source_mtime "$name")"; fi
@@ -149,8 +151,9 @@ assert_links() {
 }
 
 check_target() {
-    local name="$1" version path forbidden=""
+    local name="$1" version backend path forbidden=""
     version="$(version_for "$name")"
+    backend="$(backend_for "$name")"
     path="$INSTALLS_DIR/$name/$version/bin/$name"
     [[ -f "$INSTALLS_DIR/$name/$version/receipt.tsv" ]] || {
         printf 'missing: %s %s\n' "$name" "$version" >&2
@@ -158,6 +161,8 @@ check_target() {
     }
     grep -Fqx $'schema\tzipir-tool-receipt-v1' "$INSTALLS_DIR/$name/$version/receipt.tsv" || return 1
     grep -Fqx "version"$'\t'"$version" "$INSTALLS_DIR/$name/$version/receipt.tsv" || return 1
+    [[ -z "$backend" ]] || grep -Fqx "backend"$'\t'"$backend" "$INSTALLS_DIR/$name/$version/receipt.tsv" ||
+        { printf 'stale: %s was not built with %s; run tools/install.sh %s\n' "$name" "$backend" "$name" >&2 && return 1; }
     case "$name" in
         gnu-gzip | pigz)
             path="$(tool_path "$name")"
@@ -308,7 +313,7 @@ build_klauspost_zstd() {
 # libzstd's command-line tool: the zstd-cli peer, and the zstd reference of the corpus and of qualify.
 # Built without zlib, lzma, and lz4, so it links no host compression library.
 build_zstd_cli() {
-    local source="$LOCAL_DIR/build/zstd/source"
+    local source="$LOCAL_DIR/build/zstd-$ZSTD_VERSION/source"
     require_command make cc
     fetch_source "$ZSTD_URL" "$ZSTD_SHA256" "$source"
     printf 'build: libzstd %s CLI (no zlib, lzma, or lz4)\n' "$ZSTD_VERSION"
@@ -320,7 +325,7 @@ build_zstd_cli() {
 
 # libzstd through its C API: the adapter links the static library built from the same source tree.
 build_libzstd_api() {
-    local source="$LOCAL_DIR/build/zstd/source" build="$LOCAL_DIR/build/zstd/api"
+    local source="$LOCAL_DIR/build/zstd-$ZSTD_VERSION/source" build="$LOCAL_DIR/build/zstd-$ZSTD_VERSION/api"
     require_command make cc
     fetch_source "$ZSTD_URL" "$ZSTD_SHA256" "$source"
     mkdir -p "$build"
