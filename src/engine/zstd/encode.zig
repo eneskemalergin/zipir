@@ -1442,6 +1442,37 @@ pub fn restateOffsets(seen: *[3]u32, made: *[3]u32, seqs: []Sequence, long: Long
     made.* = ours;
 }
 
+test "[property] - [zstd entropy]: normalized counts fill the table and give every symbol that occurs a share" {
+    var rng = std.Random.DefaultPrng.init(2048);
+    const r = rng.random();
+    var done: usize = 0;
+    for (0..3000) |_| {
+        var count: [entropy.ML_MAX + 1]u32 = @splat(0);
+        const width = r.intRangeAtMost(usize, 2, count.len);
+        const most = @as(u32, 1) << r.uintAtMost(u5, 11);
+        for (count[0..width]) |*c| {
+            if (r.uintLessThan(u8, 3) != 0) c.* = 1 + r.uintLessThan(u32, most);
+        }
+        count[0] += 1;
+        count[width - 1] += 1;
+        var total: usize = 0;
+        for (count) |c| total += c;
+        const log = optimalLog(entropy.Kind.ml.maxLog(), total, @intCast(width - 1), 2);
+        for ([_]bool{ false, true }) |low_prob| {
+            var norm: [entropy.ML_MAX + 1]i16 = undefined;
+            normalize(norm[0..width], log, count[0..width], total, low_prob) catch continue;
+            var sum: u32 = 0;
+            for (norm[0..width], count[0..width]) |share, c| {
+                try std.testing.expect(if (c == 0) share == 0 else share > 0 or (low_prob and share == -1));
+                sum += @abs(share);
+            }
+            try std.testing.expectEqual(@as(u32, 1) << @intCast(log), sum);
+            done += 1;
+        }
+    }
+    try std.testing.expect(done > 5000);
+}
+
 test "[unit] - [zstd split]: the fixed-point c log2 c is within 0.002 bit per count of the exact value" {
     var c: u32 = 1;
     while (c <= BLOCK_MAX) : (c += 1) {

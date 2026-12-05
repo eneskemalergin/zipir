@@ -292,13 +292,18 @@ fn encodePledged(allocator: std.mem.Allocator, encoder: *zstd.Compressor, preset
 
 test "[property] - [zstd round trip]: a pledged size is in the frame header at every preset, and the blocks match an unpledged frame's" {
     const allocator = std.testing.allocator;
-    const plain = try makePlain(allocator, 3_000_000);
+    const plain = try allocator.alloc(u8, 3_000_000);
     defer allocator.free(plain);
+    const mixed = try makePlain(allocator, support.pick(usize, 20_000, plain.len, plain.len));
+    defer allocator.free(mixed);
+    @memcpy(plain[0..mixed.len], mixed);
+    @memset(plain[mixed.len..], 'z');
     const encoder = try allocator.create(zstd.Compressor);
     defer allocator.destroy(encoder);
     for ([_]zipir.Preset{ .fast, .even, .dense }) |preset| {
-        const window: u64 = if (preset == .fast) 512 * 1024 else 2 * 1024 * 1024;
-        for ([_]usize{ 200, 300_000, 524_288, 524_289, 2_097_152, 2_097_153, 3_000_000 }) |len| {
+        const window: usize = if (preset == .fast) 512 * 1024 else 2 * 1024 * 1024;
+        const sizes = [_]usize{ 200, 300_000, window, window + 1, 524_288, 524_289, 2_097_152, 2_097_153, 3_000_000 };
+        for (sizes[0..support.pick(usize, 4, sizes.len, sizes.len)]) |len| {
             const pledged = try encodePledged(allocator, encoder, preset, plain[0..len], len);
             defer allocator.free(pledged);
             const loose = try encodeOne(allocator, encoder, preset, plain[0..len]);
@@ -307,8 +312,9 @@ test "[property] - [zstd round trip]: a pledged size is in the frame header at e
             try std.testing.expectEqual(@as(?u64, len), head.size);
             try std.testing.expectEqual(len <= window, head.single);
             try std.testing.expectEqualSlices(u8, loose[readHeader(loose).len..], pledged[head.len..]);
-            try expectSlice(pledged, plain[0..len]);
-            try expectReader(pledged, plain[0..len], 65_536, 40_000);
+            const twice = support.pick(bool, false, true, true);
+            if (head.single or twice) try expectSlice(pledged, plain[0..len]);
+            if (!head.single or twice) try expectReader(pledged, plain[0..len], 65_536, 40_000);
         }
     }
 }
@@ -502,10 +508,154 @@ fn encodeFlushed(allocator: std.mem.Allocator, encoder: *zstd.Compressor, preset
     return allocator.dupe(u8, out.written());
 }
 
+fn copyBack(plain: []u8, at: usize, n: usize, distance: usize) void {
+    for (plain[at..][0..n], at..) |*b, i| b.* = plain[i - distance];
+}
+
+const REPEATS = [3]usize{ 173, 172, 911 };
+const LETTERS = [2]*const [16]u8{ "eeeettaaooinsh \n", "00001123456789.," };
+
+fn fillRows(plain: []u8, from: usize, end: usize, letters: *const [16]u8, r: std.Random) void {
+    var at = from;
+    while (at < end) {
+        const n = @min(end - at, 6 + r.uintLessThan(usize, 12));
+        copyBack(plain, at, n, REPEATS[r.uintLessThan(usize, 3)]);
+        at += n;
+        const gap = @min(end - at, r.uintLessThan(usize, 33));
+        for (plain[at..][0..gap]) |*b| b.* = letters[r.uintLessThan(usize, 16)];
+        at += gap;
+    }
+}
+
+fn fillStripes(plain: []u8, from: usize, end: usize, r: std.Random) void {
+    const grain = 4096;
+    var at = from;
+    while (at < end) {
+        const line = @min(end, from + ((at - from) / grain + 1 + r.uintLessThan(usize, 2)) * grain + 10);
+        fillRows(plain, at, @max(at, line - 40), LETTERS[r.uintLessThan(usize, 2)], r);
+        copyBack(plain, @max(at, line - 40), @min(40, line - at), REPEATS[2]);
+        at = @min(end, line + r.intRangeAtMost(usize, grain - 30, grain + 1500));
+        const short = 8 + r.uintLessThan(usize, 4);
+        const last = end - at < grain;
+        if (last) at = end - @min(80, end - line);
+        r.bytes(plain[line..if (last) end else at]);
+        if (at == line) return;
+        copyBack(plain, at, short, at - line + 60 + r.uintLessThan(usize, 200));
+        if (last) return;
+        copyBack(plain, at + short, 12, REPEATS[1]);
+        at += short + 12;
+    }
+}
+
+test "[property] - [zstd round trip]: parts after a raw part decode to the offsets and tables the parse chose, in their block and the next" {
+    const allocator = std.testing.allocator;
+    const encoder = try allocator.create(zstd.Compressor);
+    defer allocator.destroy(encoder);
+    const plain = try allocator.alloc(u8, 48 << 10);
+    defer allocator.free(plain);
+    const more = support.pick(u64, 0, 500, 20_000);
+    var raw: usize = 0;
+    for (0..3 + more) |k| {
+        var rng = std.Random.DefaultPrng.init(if (k < 3) ([_]u64{ 61, 13_492, 26_919 })[k] else k);
+        const r = rng.random();
+        r.bytes(plain[0..1000]);
+        fillRows(plain, 1000, 8 << 10, LETTERS[0], r);
+        fillStripes(plain, 8 << 10, 40 << 10, r);
+        fillRows(plain, 40 << 10, 48 << 10, LETTERS[0], r);
+        for ([_]zipir.Preset{ .even, .dense }) |preset| {
+            var stream: std.Io.Writer.Allocating = .init(allocator);
+            defer stream.deinit();
+            try encoder.init(&stream.writer, .{ .preset = preset });
+            for ([_][]const u8{ plain[0 .. 8 << 10], plain[8 << 10 .. 40 << 10], plain[40 << 10 ..] }) |block| {
+                try encoder.writer.writeAll(block);
+                try encoder.writer.flush();
+            }
+            _ = try encoder.finish();
+            raw += countBlocks(stream.written()).raw;
+            try expectSlice(stream.written(), plain);
+        }
+    }
+    try std.testing.expect(raw > 3);
+}
+
+test "[edge] - [zstd round trip]: literal runs at the lengths where their header changes form round-trip at every preset" {
+    const allocator = std.testing.allocator;
+    const encoder = try allocator.create(zstd.Compressor);
+    defer allocator.destroy(encoder);
+    const plain = try allocator.alloc(u8, 16_385 + 64);
+    defer allocator.free(plain);
+    var rng = std.Random.DefaultPrng.init(4096);
+    const r = rng.random();
+    for ([_]usize{ 31, 32, 63, 64, 255, 256, 1023, 1024, 4095, 4096, 16_383, 16_384 }) |run| {
+        for (0..3) |kind| {
+            if (kind == 0) r.bytes(plain[0..run]) else for (plain[0..run]) |*b| {
+                b.* = if (kind == 1) LETTERS[0][r.uintLessThan(usize, 16)] else @clz(r.int(u64));
+            }
+            copyBack(plain, run, 64, run);
+            for ([_]zipir.Preset{ .fast, .even, .dense }) |preset| {
+                const stream = try encodeOne(allocator, encoder, preset, plain[0 .. run + 64]);
+                defer allocator.free(stream);
+                try expectSlice(stream, plain[0 .. run + 64]);
+            }
+        }
+    }
+}
+
+test "[edge] - [zstd round trip]: a block of over 32,511 sequences round-trips at every preset" {
+    const allocator = std.testing.allocator;
+    const block = 131_072;
+    const encoder = try allocator.create(zstd.Compressor);
+    defer allocator.destroy(encoder);
+    const plain = try allocator.alloc(u8, 2 * block);
+    defer allocator.free(plain);
+    var rng = std.Random.DefaultPrng.init(32_511);
+    const r = rng.random();
+    for (plain[0 .. block + 1000], 0..) |*b, i| b.* = (r.int(u8) & 0xFE) | @as(u8, @intCast(i & 1));
+    copyBack(plain, block + 1000, 12, block + 1000);
+    copyBack(plain, block + 1012, 12, block + 899);
+    var at: usize = block + 1024;
+    while (at < plain.len) : (at += 8) {
+        copyBack(plain, at, 4, block + 1000);
+        copyBack(plain, at + 4, 4, block + 899);
+    }
+    for ([_]zipir.Preset{ .fast, .even, .dense }) |preset| {
+        const stream = try encodeOne(allocator, encoder, preset, plain);
+        defer allocator.free(stream);
+        try expectSlice(stream, plain);
+    }
+}
+
+test "[edge] - [zstd round trip]: a literal run over 64 KiB in a part after a raw part round-trips" {
+    const allocator = std.testing.allocator;
+    const encoder = try allocator.create(zstd.Compressor);
+    defer allocator.destroy(encoder);
+    const plain = try allocator.alloc(u8, 136_072);
+    defer allocator.free(plain);
+    var rng = std.Random.DefaultPrng.init(73);
+    const r = rng.random();
+    r.bytes(plain[0..1000]);
+    fillRows(plain, 1000, 16_354, LETTERS[0], r);
+    copyBack(plain, 16_354, 40, REPEATS[2]);
+    r.bytes(plain[16_394..24_700]);
+    copyBack(plain, 24_700, 10, 8500);
+    fillRows(plain, 24_710, 40_000, LETTERS[0], r);
+    r.bytes(plain[40_000..105_600]);
+    copyBack(plain, 105_600, 100, 70_000);
+    fillRows(plain, 105_700, plain.len, LETTERS[0], r);
+    var raw: usize = 0;
+    for ([_]zipir.Preset{ .even, .dense }) |preset| {
+        const stream = try encodeOne(allocator, encoder, preset, plain);
+        defer allocator.free(stream);
+        raw += countBlocks(stream).raw;
+        try expectSlice(stream, plain);
+    }
+    try std.testing.expect(raw > 0);
+}
+
 test "[property] - [zstd round trip]: blocks of text around noise are cut into parts, raw ones among them, and round-trip at even and dense" {
     const allocator = std.testing.allocator;
     const block = 131_072;
-    const len = support.pick(usize, 8 * block, 48 * block, 160 * block);
+    const len = support.pick(usize, 2 * block, 48 * block, 160 * block);
     const plain = try allocator.alloc(u8, len);
     defer allocator.free(plain);
     var rng = std.Random.DefaultPrng.init(21);
@@ -635,10 +785,11 @@ test "[property] - [zstd round trip]: on numbered lines dense takes the 5-byte k
 
 test "[property] - [zstd round trip]: short reads, records after them, and reads again round-trip at dense with the same frame from a reused compressor" {
     const allocator = std.testing.allocator;
-    const reads = support.pick(usize, 4 << 20, 6 << 20, 14 << 20);
+    const reads = support.pick(usize, 36 << 12, 6 << 20, 14 << 20);
     const records = support.pick(usize, 0, 10 << 20, 26 << 20);
     const more = support.pick(usize, 0, 4 << 20, 6 << 20);
     const plain = try allocator.alloc(u8, reads + records + more);
+    const block = support.pick(usize, 1 << 12, plain.len, plain.len);
     defer allocator.free(plain);
     var rng = std.Random.DefaultPrng.init(4);
     const r = rng.random();
@@ -649,14 +800,20 @@ test "[property] - [zstd round trip]: short reads, records after them, and reads
     fillReads(plain[reads + records ..], &genome, r);
     const encoder = try allocator.create(zstd.Compressor);
     defer allocator.destroy(encoder);
-    const first = try encodeOne(allocator, encoder, .dense, plain);
+    @memset(std.mem.asBytes(encoder), 0);
+    const first = try encodeFlushed(allocator, encoder, .dense, plain, block);
     defer allocator.free(first);
     try expectSlice(first, plain);
     try expectReader(first, plain, 4096, 70_000);
-    const again = try encodeOne(allocator, encoder, .dense, plain);
+    const again = try encodeFlushed(allocator, encoder, .dense, plain, block);
     defer allocator.free(again);
     try std.testing.expectEqualSlices(u8, first, again);
-    const even = try encodeOne(allocator, encoder, .even, plain);
+    if (support.pick(bool, true, false, false)) return;
+    @memset(std.mem.asBytes(encoder), 0xFF);
+    const other = try encodeFlushed(allocator, encoder, .dense, plain, block);
+    defer allocator.free(other);
+    try std.testing.expectEqualSlices(u8, first, other);
+    const even = try encodeFlushed(allocator, encoder, .even, plain, block);
     defer allocator.free(even);
     try std.testing.expect(first.len < even.len);
 }

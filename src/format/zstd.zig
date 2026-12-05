@@ -1102,3 +1102,27 @@ test "[regression] - [zstd compressor]: a frame is the same whatever position it
         try std.testing.expectEqualSlices(u8, input, out[0..input.len]);
     }
 }
+
+test "[edge] - [zstd compressor]: no match reaches past the window, where the ring still holds older bytes" {
+    const allocator = std.testing.allocator;
+    const encoder = try allocator.create(Compressor);
+    defer allocator.destroy(encoder);
+    var noise: [3700]u8 = undefined;
+    var rng = std.Random.DefaultPrng.init(19);
+    rng.random().bytes(&noise);
+    for ([_]Preset{ .fast, .even, .dense }) |preset| {
+        const window = @as(usize, 1) << windowLog(preset);
+        const plain = try allocator.alloc(u8, window + 2 * BLOCK_MAX);
+        defer allocator.free(plain);
+        @memset(plain, 0);
+        @memcpy(plain[2 * BLOCK_MAX - noise.len ..][0..noise.len], &noise);
+        @memcpy(plain[plain.len - 3000 ..], noise[0..3000]);
+        @memset(&encoder.seqs, .{ .off_base = 0, .lit_len = 0, .ml_base = 0 });
+        var frame: std.Io.Writer.Allocating = .init(allocator);
+        defer frame.deinit();
+        try encoder.init(&frame.writer, .{ .preset = preset });
+        try encoder.writer.writeAll(plain);
+        _ = try encoder.finish();
+        for (encoder.seqs) |q| try std.testing.expect(q.off_base <= window + 3);
+    }
+}
