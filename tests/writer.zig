@@ -134,6 +134,36 @@ test "[edge] - [writer]: a contiguous request of 32 KiB fits at every fill" {
     }
 }
 
+test "[edge] - [writer]: room asked for at a full block and left unused changes no byte" {
+    const allocator = std.testing.allocator;
+    const plain = try allocator.alloc(u8, 3 * 131_072);
+    defer allocator.free(plain);
+    const mixed = try makePlain(allocator, support.pick(usize, 10_000, plain.len, plain.len));
+    defer allocator.free(mixed);
+    @memcpy(plain[0..mixed.len], mixed);
+    @memset(plain[mixed.len..], 'z');
+    inline for (FORMATS) |format| {
+        const encoder = try allocator.create(zipir.Compressor(format));
+        defer allocator.destroy(encoder);
+        for ([_]usize{ 32_768, 65_536, 131_072, 262_144, 393_216 }) |len| {
+            for (PRESETS) |preset| {
+                const whole = try write(allocator, encoder, plain[0..len], preset, .{ .sizes = len });
+                defer allocator.free(whole);
+                for ([_]usize{ 0, 1, 5000, 32_768 }) |room| {
+                    var out: std.Io.Writer.Allocating = .init(allocator);
+                    defer out.deinit();
+                    try encoder.init(&out.writer, .{ .preset = preset });
+                    var source = std.Io.Reader.fixed(plain[0..len]);
+                    if (room == 0) _ = try source.streamRemaining(&encoder.writer) else try encoder.writer.writeAll(plain[0..len]);
+                    _ = try encoder.writer.writableSliceGreedy(room);
+                    _ = try encoder.finish();
+                    try std.testing.expectEqualSlices(u8, whole, out.written());
+                }
+            }
+        }
+    }
+}
+
 test "[integration] - [writer]: flush makes everything written so far decodable" {
     const allocator = std.testing.allocator;
     const plain = try makePlain(allocator, 150_000);

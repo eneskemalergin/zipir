@@ -358,8 +358,9 @@ test "[failure] - [zstd round trip]: a contiguous request over 32 KiB fits only 
     try std.testing.expectError(error.WriteFailed, encoder.finish());
     out.clearRetainingCapacity();
     try encoder.init(&out.writer, .{ .preset = .even });
-    try encoder.writer.writeAll(plain[0..100_000]);
-    try encoder.writer.writeAll(plain[100_000..300_000]);
+    try encoder.writer.writeAll(plain[0..131_072]);
+    @memcpy(try encoder.writer.writableSlice(40_000), plain[131_072..][0..40_000]);
+    try encoder.writer.writeAll(plain[171_072..]);
     _ = try encoder.finish();
     try expectSlice(out.written(), plain);
 }

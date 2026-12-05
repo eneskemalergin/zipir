@@ -114,7 +114,7 @@ For zlib, `decode` checks the header and the Adler-32; for either format it reje
 
 `zipir.zstd` reads and writes zstd frames (RFC 8878) through the same reader and writer as above. Its reader takes frames whose window is at most 8 MiB, which covers every level of the `zstd` command up to 19 without `--long`; [Formats and limits](Formats-and-Limits#zstd) has what it checks and rejects.
 
-The `Compressor` writes one frame with a content checksum; input shorter than 128 KiB is written as a single frame segment that records its size. Unlike the DEFLATE compressors, `encoder.writer.flush()` ends the current block without restarting the history, and it also flushes your output writer.
+The `Compressor` writes one frame with a content checksum; input of up to 128 KiB is written as a single frame segment that records its size. Unlike the DEFLATE compressors, `encoder.writer.flush()` ends the current block without restarting the history, and it also flushes your output writer.
 
 For frames held whole in memory, `zstd.SliceDecoder` decodes every frame of a slice into a buffer you own. The buffer is also the history, so it takes frames of any window:
 

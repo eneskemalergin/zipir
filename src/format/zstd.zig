@@ -5,11 +5,11 @@
 //! of up to 128 KiB always fits. `Compressor` is a `std.Io.Writer`; `finish` writes the last block and the checksum and
 //! returns the plain byte count; `writer.flush()` ends the current block. Apart from where `flush` falls, a frame
 //! depends only on its bytes and preset, never on the write sizes: a contiguous request of up to 32 KiB always fits,
-//! handed out of a side buffer when the open block has no room. `init` sets a type up in place and assumes it stays
-//! at that address while `reader` or `writer` is used; on `ReadFailed`, `err` holds the reason. A nonzero dictionary
-//! ID is `DictionaryUnsupported`; a content checksum is always verified. `output` past the returned length, and all
-//! of it after an error, is unspecified. `fast` writes frames with a 512 KiB window, `even` and `dense` with 2 MiB;
-//! one workspace serves every preset.
+//! out of a side buffer when the open block has no room, and a full block is written only once more bytes come or the
+//! frame ends. `init` sets a type up in place and assumes it stays at that address while `reader` or `writer` is used;
+//! on `ReadFailed`, `err` holds the reason. A nonzero dictionary ID is `DictionaryUnsupported`; a content checksum is
+//! always verified. `output` past the returned length, and all of it after an error, is unspecified. `fast` writes
+//! frames with a 512 KiB window, `even` and `dense` with 2 MiB; one workspace serves every preset.
 
 const std = @import("std");
 const copy = @import("../kernel/copy.zig");
@@ -394,6 +394,7 @@ comptime {
 const SEQ_MAX = BLOCK_MAX / 4;
 const PART_BYTES = [3]u32{ 0, 512, 256 };
 const CARRY_MAX = 32768;
+const CARRY_MIN = 4096;
 
 fn windowLog(preset: Preset) u5 {
     return switch (preset) {
@@ -980,12 +981,12 @@ pub const Compressor = struct {
         if (preserve > 0 or capacity > BLOCK_MAX) return error.WriteFailed;
         errdefer self.close();
         try self.absorb();
-        if (w.end == w.buffer.len) try self.compressPending(false);
+        if (w.end == w.buffer.len and capacity > CARRY_MAX) try self.compressPending(false);
         if (w.buffer.len - w.end >= capacity) return;
         if (capacity > CARRY_MAX) return error.WriteFailed;
         self.carried = @intCast(w.end);
         self.carrying = true;
-        w.buffer = self.carry[0..capacity];
+        w.buffer = self.carry[0..@max(capacity, CARRY_MIN)];
         w.end = 0;
     }
 

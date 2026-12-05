@@ -32,7 +32,7 @@ $ zipir decompress twice.txt.gz | wc -l
 ```
 
 - `--format` chooses `gzip`, `zlib`, `deflate` (raw DEFLATE, no header or check), `zstd`, or `bgzf`.
-- With `--format zstd`, the frame header records the input's size, as `zstd` writes it, so a reader can size its output before decoding. Input shorter than 128 KiB always has it. From 128 KiB on, a regular file has it, while standard input and a pipe have none, nor does a file that reports no size, as files under `/proc` do.
+- With `--format zstd`, the frame header records the input's size, as `zstd` writes it, so a reader can size its output before decoding. Input of up to 128 KiB always has it. Above that, a regular file has it, while standard input and a pipe have none, nor does a file that reports no size, as files under `/proc` do.
 - A regular file of 128 KiB or more that grows or shrinks while `--format zstd` reads it stops the command with `InputSizeChanged`, because the header already holds the size the file had at the start. Give a file that is still being written on standard input instead, where no such size is recorded: `zipir compress --format zstd < app.log`. A smaller file is compressed as it was read.
 - `--fast`, `--even`, and `--dense` choose the preset; `--level 1`, `--level 5`, and `--level 9` are older spellings of the same three. [Presets](Presets) says what each one promises, what it is compared with, and when its output bytes may change.
 - `--binary` cuts BGZF blocks at full size, 65,280 bytes of input each; with any other format it is a usage error. Without it, BGZF blocks end at text lines, as `bgzip`'s do, unless the first 64 KiB of input hold a NUL byte.
