@@ -1358,6 +1358,7 @@ test "[property] - [deflate encoder]: BGZF block output does not depend on stale
         for (&stale.head, 0..) |*slot, i| slot.* = @truncate(i *% 2654435761 +% 7);
         for (&stale.previous, 0..) |*slot, i| slot.* = @truncate(i *% 40503 +% 29);
         for ([_]usize{ input.len, 20000, 4096, 4097, 300, 3, 0 }) |len| {
+            @memset(&clean.window, 0);
             var want_writer = std.Io.Writer.fixed(&expected);
             var want_check: NoCheck = .{};
             try clean.encodeBlock(NoCheck, input[0..len], &want_writer, &want_check, preset);
@@ -1405,6 +1406,7 @@ test "[property] - [deflate encoder]: output does not depend on stale chain entr
         for (&stale.head, 0..) |*slot, i| slot.* = @truncate(i *% 2654435761 +% 99);
         for (&stale.previous, 0..) |*slot, i| slot.* = @truncate(i *% 40503 +% 17);
         for ([_]usize{ input.len, WINDOW / 3, 4096, 300, 3, 0 }) |len| {
+            @memset(&clean.window, 0);
             var want_writer = std.Io.Writer.fixed(&expected);
             var want_check: NoCheck = .{};
             try clean.encodeSlice(NoCheck, input[0..len], &want_writer, &want_check, preset, false);
@@ -1453,6 +1455,25 @@ test "[property] - [deflate encoder]: bit output matches scalar packing at write
             try std.testing.expectEqualSlices(u8, &(@as([8]u8, @splat(0xa5))), storage[0..8]);
             for (storage[8 + capacity ..]) |value| try std.testing.expectEqual(@as(u8, 0xa5), value);
         }
+    }
+}
+
+test "[edge] - [deflate encoder]: a stored block starts at the next byte after any number of bits" {
+    const encoder = try std.testing.allocator.create(Encoder);
+    defer std.testing.allocator.destroy(encoder);
+    var plan: Encoder.Plan = undefined;
+    plan.dynamic = std.math.maxInt(u64);
+    plan.fixed = std.math.maxInt(u64);
+    for (0..8) |before| {
+        var out: [16]u8 = undefined;
+        var writer = std.Io.Writer.fixed(&out);
+        var bits: BitWriter = .{ .writer = &writer };
+        try bits.put(0, @intCast(before));
+        try std.testing.expect(try encoder.emitPlanned(&bits, &plan, "abc", &.{}, true));
+        const header = [2]u8{ @as(u8, 1) << @intCast(before), 0 };
+        const got = writer.buffered();
+        try std.testing.expectEqualSlices(u8, header[0..if (before > 5) 2 else 1], got[0 .. got.len - 7]);
+        try std.testing.expectEqualStrings("\x03\x00\xfc\xffabc", got[got.len - 7 ..]);
     }
 }
 

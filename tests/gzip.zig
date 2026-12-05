@@ -198,7 +198,7 @@ test "[edge] - [gzip decompressor]: strict trailing data empty members and fixed
     try std.testing.expectEqual(@as(u64, 0), try support.decompressAll(decoder, &reader, &writer, .{ .max_output_bytes = 0 }));
     reader = std.Io.Reader.fixed(seed);
     try std.testing.expectError(error.WriteFailed, support.decompressAll(decoder, &reader, &writer, .{}));
-    inline for (.{ "x", "tail", "\x00", "\x1f" }) |suffix| {
+    inline for (.{ "x", "tail", "\x00", "\x1f", "\x1fx", "x\x8b" }) |suffix| {
         var input: [16]u8 = undefined;
         var source = support.Source.init(seed.* ++ suffix, &input, 1);
         var sink: std.Io.Writer.Discarding = .init(&.{});

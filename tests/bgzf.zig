@@ -46,7 +46,7 @@ fn standard() !*Fixture {
     var text: [60000]u8 = undefined;
     for (&text, 0..) |*b, i| b.* = "ACGT\n"[(i * 7 + i / 13) % 5];
     try f.add(text[0..60000], "");
-    try f.add("second block", "XY\x03\x00abc");
+    try f.add("second block", "XY\x03\x00\x1f\x8b\x07");
     try f.add("", "ZZ\x00\x00");
     f.addEof();
     return f;
@@ -173,6 +173,19 @@ test "[failure] - [bgzf decompressor]: an extra subfield that overruns XLEN is B
         var scanner = bgzf.scan(&source.reader, .{});
         try std.testing.expectError(error.BadHeader, scanner.next());
     }
+}
+
+test "[edge] - [bgzf]: an empty extra subfield after BC is skipped, and such a block is not the EOF marker" {
+    const bytes = "\x1f\x8b\x08\x04\x00\x00\x00\x00\x00\xff\x0a\x00BC\x02\x00\x1f\x00ZZ\x00\x00\x03" ++ "\x00" ** 9;
+    const reader = try std.testing.allocator.create(bgzf.Decompressor);
+    defer std.testing.allocator.destroy(reader);
+    try std.testing.expectEqual(Summary{ .bytes = 0, .blocks = 1, .eof_marker = false }, try decode(reader, bytes, 3, .{}, ""));
+    var buffer: [16]u8 = undefined;
+    var source = support.Source.init(bytes, &buffer, 3);
+    var scanner = bgzf.scan(&source.reader, .{});
+    try std.testing.expectEqual(bgzf.Block{ .coffset = 0, .size = bytes.len, .data_size = 0 }, (try scanner.next()).?);
+    try std.testing.expectEqual(@as(?bgzf.Block, null), try scanner.next());
+    try std.testing.expect(!scanner.eof_marker);
 }
 
 test "[property] - [bgzf scan]: blocks, sizes, the EOF marker, and trailing data match the built stream without decoding" {
@@ -308,6 +321,7 @@ test "[property] - [bgzf decompressor]: reads at every block start and inside bl
     try std.testing.expectError(error.BadVirtualOffset, readAt(reader, &source, .{ .coffset = @intCast(f.starts[1]), .uoffset = 13 }, &one));
     try std.testing.expectError(error.BadVirtualOffset, readAt(reader, &source, .{ .coffset = 5, .uoffset = 0 }, &one));
     try std.testing.expectError(error.BadVirtualOffset, readAt(reader, &source, .{ .coffset = @intCast(f.len), .uoffset = 0 }, &one));
+    try std.testing.expectError(error.BadVirtualOffset, readAt(reader, &source, .{ .coffset = @intCast(f.starts[1] + 16), .uoffset = 0 }, &one));
 }
 
 fn standardOffset(f: *const Fixture, at: u64) bgzf.VirtualOffset {
@@ -408,8 +422,18 @@ test "[failure] - [bgzf decompressor]: tell reports a position the block log dro
     reader.init(&input, .{});
     _ = try reader.reader.peek(150);
     try std.testing.expectError(error.PositionUnavailable, reader.tell());
-    reader.reader.toss(149);
-    try std.testing.expectEqual(bgzf.VirtualOffset{ .coffset = @intCast(starts[149]), .uoffset = 0 }, try reader.tell());
+    var known: usize = 0;
+    for (starts[0..150]) |start| {
+        if (reader.tell()) |offset| {
+            try std.testing.expectEqual(bgzf.VirtualOffset{ .coffset = @intCast(start), .uoffset = 0 }, offset);
+            known += 1;
+        } else |err| {
+            try std.testing.expectEqual(error.PositionUnavailable, err);
+            try std.testing.expectEqual(@as(usize, 0), known);
+        }
+        reader.reader.toss(1);
+    }
+    try std.testing.expect(known > 1);
 }
 
 test "[failure] - [bgzf decompressor]: a read stops after its range, so damage in a later block fails only reads that reach it" {
@@ -484,6 +508,7 @@ test "[edge] - [bgzf compressor]: empty input is exactly the EOF marker, and a f
     const writer = try std.testing.allocator.create(bgzf.Compressor);
     defer std.testing.allocator.destroy(writer);
     var out: [140000]u8 = undefined;
+    try std.testing.expectEqualStrings("\x1f\x8b\x08\x04\x00\x00\x00\x00\x00\xff\x06\x00BC\x02\x00\x1b\x00\x03" ++ "\x00" ** 9, EOF);
     try std.testing.expectEqualSlices(u8, EOF, try compress(writer, "", .{}, 1, &out));
     var plain: [bgzf.BLOCK_INPUT]u8 = undefined;
     var rng = std.Random.DefaultPrng.init(1717);
@@ -557,6 +582,7 @@ test "[unit] - [bgzf splitter]: line mode gives header lines their own blocks an
         .{ "@read\nACGT\n+\nIIII\n", &[_]usize{ 6, 12 } },
         .{ "plain text without a final newline", &[_]usize{34} },
         .{ "a\nb", &[_]usize{ 2, 1 } },
+        .{ "@h\n" ++ "x" ** (bgzf.BLOCK_INPUT - 1) ++ "\n@a\nb\n", &[_]usize{ 3, bgzf.BLOCK_INPUT, 5 } },
     };
     inline for (cases) |case| {
         var splitter: bgzf.BlockSplitter = .init(.lines);
@@ -574,6 +600,37 @@ test "[unit] - [bgzf splitter]: line mode gives header lines their own blocks an
     var lines: bgzf.BlockSplitter = .init(.lines);
     try std.testing.expectEqual(@as(?usize, null), lines.next("#h\nrow\n", false));
     try std.testing.expectEqual(@as(?usize, 3), lines.next("#h\nrow\n", true));
+}
+
+test "[property] - [bgzf splitter]: a line-mode block ends after its last newline wherever that stands" {
+    var bytes: [bgzf.BlockSplitter.LOOKAHEAD]u8 = @splat('x');
+    for (1..100) |back| {
+        const at = bgzf.BLOCK_INPUT - back;
+        bytes[at] = '\n';
+        var splitter: bgzf.BlockSplitter = .init(.lines);
+        try std.testing.expectEqual(@as(?usize, at + 1), splitter.next(&bytes, false));
+        bytes[at] = 'x';
+    }
+}
+
+test "[edge] - [bgzf compressor]: noise over 244 byte values is coded, not stored, and round-trips whatever its tail" {
+    const writer = try std.testing.allocator.create(bgzf.Compressor);
+    defer std.testing.allocator.destroy(writer);
+    const decoder = try std.testing.allocator.create(bgzf.BlockDecoder);
+    defer std.testing.allocator.destroy(decoder);
+    var plain: [bgzf.BLOCK_INPUT]u8 = undefined;
+    var rng = std.Random.DefaultPrng.init(244);
+    for (&plain) |*b| b.* = rng.random().uintLessThan(u8, 244);
+    var out: [bgzf.MAX_BLOCK + EOF.len]u8 = undefined;
+    var decoded: [bgzf.MAX_BLOCK]u8 = undefined;
+    for ([_]zipir.Preset{ .fast, .even, .dense }) |preset| {
+        for ([_]usize{ plain.len, 40_006, 40_007 }) |n| {
+            const stream = try compress(writer, plain[0..n], .{ .preset = preset }, 4099, &out);
+            try std.testing.expect(stream.len - EOF.len < n);
+            try std.testing.expectEqual(n, try decoder.decodeBlock(stream[0 .. stream.len - EOF.len], &decoded));
+            try std.testing.expectEqualSlices(u8, plain[0..n], decoded[0..n]);
+        }
+    }
 }
 
 test "[failure] - [bgzf compressor]: flush ends a block early and write failures propagate" {

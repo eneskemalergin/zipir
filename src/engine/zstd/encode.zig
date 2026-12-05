@@ -1450,8 +1450,10 @@ test "[property] - [zstd entropy]: normalized counts fill the table and give eve
         var count: [entropy.ML_MAX + 1]u32 = @splat(0);
         const width = r.intRangeAtMost(usize, 2, count.len);
         const most = @as(u32, 1) << r.uintAtMost(u5, 11);
+        const skewed = r.boolean();
         for (count[0..width]) |*c| {
-            if (r.uintLessThan(u8, 3) != 0) c.* = 1 + r.uintLessThan(u32, most);
+            const top = if (skewed) @as(u32, 1) << r.uintAtMost(u5, 11) else most;
+            if (r.uintLessThan(u8, 3) != 0) c.* = 1 + r.uintLessThan(u32, top);
         }
         count[0] += 1;
         count[width - 1] += 1;
@@ -1471,6 +1473,37 @@ test "[property] - [zstd entropy]: normalized counts fill the table and give eve
         }
     }
     try std.testing.expect(done > 5000);
+}
+
+test "[property] - [zstd huffman]: every count table gives a complete code within the limit, and no symbol a longer one than a rarer symbol" {
+    var rng = std.Random.DefaultPrng.init(1100);
+    const r = rng.random();
+    var limited: usize = 0;
+    for (0..400) |_| {
+        var count: [256]u32 = @splat(0);
+        const width = r.intRangeAtMost(usize, 2, count.len);
+        for (count[0..width]) |*c| {
+            if (r.uintLessThan(u8, 4) != 0) c.* = 1 + r.uintLessThan(u32, @as(u32, 1) << r.uintAtMost(u5, 16));
+        }
+        count[0] += 1;
+        count[width - 1] += 1;
+        var code: HufCode = undefined;
+        buildHuffman(&code, &count, @intCast(width - 1), HUF_LOG_MAX);
+        limited += @intFromBool(code.log == HUF_LOG_MAX);
+        var used: u32 = 0;
+        var rarest: [HUF_LOG_MAX + 1]u32 = @splat(std.math.maxInt(u32));
+        for (count, code.bits) |c, bits| {
+            try std.testing.expectEqual(c == 0, bits == 0);
+            if (c == 0) continue;
+            used += @as(u32, 1) << @intCast(code.log - bits);
+            rarest[bits] = @min(rarest[bits], c);
+        }
+        try std.testing.expectEqual(@as(u32, 1) << code.log, used);
+        for (count, code.bits) |c, bits| {
+            for (rarest[1..@max(bits, 1)]) |shorter| try std.testing.expect(c <= shorter);
+        }
+    }
+    try std.testing.expect(limited > 100);
 }
 
 test "[unit] - [zstd split]: the fixed-point c log2 c is within 0.002 bit per count of the exact value" {
@@ -1522,18 +1555,22 @@ test "[unit] - [zstd split]: after a raw part, restated repeat codes decode to t
     for (0..200) |_| {
         const start: [3]u32 = .{ 2 + r.uintLessThan(u32, 9), 12 + r.uintLessThan(u32, 9), 22 + r.uintLessThan(u32, 9) };
         var parse: RepeatHistory = .{ .first = start[0], .second = start[1], .third = start[2] };
-        for (&seqs, &wanted) |*q, *offset| {
-            q.* = .{ .off_base = 1 + r.uintLessThan(u32, 3), .lit_len = if (r.boolean()) 0 else 1 + r.uintLessThan(u16, 9), .ml_base = r.uintLessThan(u16, 30) };
+        const long_at = r.uintLessThan(usize, seqs.len);
+        for (&seqs, &wanted, 0..) |*q, *offset, i| {
+            q.* = .{ .off_base = 1 + r.uintLessThan(u32, 3), .lit_len = if (i != long_at and r.boolean()) 0 else 1 + r.uintLessThan(u16, 9), .ml_base = r.uintLessThan(u16, 30) };
             if (r.uintLessThan(u8, 4) == 0 or (q.lit_len == 0 and q.off_base == 3 and parse.first == 1)) q.off_base = 4 + r.uintLessThan(u32, 60);
             offset.* = parse.take(q.*);
         }
         const raw = r.uintLessThan(usize, seqs.len);
+        const long_run = seqs[long_at].lit_len;
+        seqs[long_at].lit_len = 0;
         var made = start;
-        replayOffsets(&made, seqs[0..raw], .none, 0);
+        replayOffsets(&made, seqs[0..raw], if (long_at < raw) .lit else .none, long_at);
         var seen = start;
         var codes: usize = 0;
         for (seqs[raw..]) |q| codes += @intFromBool(q.off_base <= 3);
-        restateOffsets(&seen, &made, seqs[raw..], .none, 0);
+        restateOffsets(&seen, &made, seqs[raw..], if (long_at < raw) .none else .lit, long_at -| raw);
+        seqs[long_at].lit_len = long_run;
         for (seqs[raw..]) |q| codes -= @intFromBool(q.off_base <= 3);
         rewritten += codes;
         try std.testing.expectEqual([3]u32{ parse.first, parse.second, parse.third }, made);

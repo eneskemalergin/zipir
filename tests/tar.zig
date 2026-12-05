@@ -196,6 +196,16 @@ test "[edge] - [tar reader]: a checksum summed over signed bytes is accepted, as
     try std.testing.expectError(error.BadHeaderChecksum, transcribe(&archive, 512, &storage));
 }
 
+test "[edge] - [tar reader]: a number padded with spaces is read, and a blank one is 0" {
+    var archive: [4 * 512]u8 = @splat(0);
+    header(archive[0..512], "padded", '0', "          3");
+    @memcpy(archive[512..515], "abc");
+    header(archive[1024..1536], "blank", '0', "           ");
+    var storage: [256]u8 = undefined;
+    const result = try transcribe(&archive, 512, &storage);
+    try std.testing.expectEqualStrings(std.fmt.comptimePrint("file 3 644 {d} padded|abc;file 0 644 {d} blank|;", .{ MTIME, MTIME }), result.transcript);
+}
+
 test "[unit] - [tar]: isHeader accepts header blocks with a right checksum and nothing else" {
     try std.testing.expect(tar.isHeader(GNU[0..512]));
     try std.testing.expect(tar.isHeader(BASE256[0..512]));
@@ -263,6 +273,26 @@ test "[failure] - [tar reader]: checksums, numbers, sparse entries, and names th
     try std.testing.expectError(error.NameTooLong, read(GNU, 512, &visitor, .{ .name = &wide, .link = &link119 }));
 }
 
+fn paxFile(records: []const u8) ![3 * 512]u8 {
+    var archive: [3 * 512]u8 = @splat(0);
+    var size: [11]u8 = undefined;
+    _ = try std.fmt.bufPrint(&size, "{o:0>11}", .{records.len});
+    header(archive[0..512], "pax", 'x', &size);
+    @memcpy(archive[512..][0..records.len], records);
+    header(archive[1024..1536], "file", '0', "00000000000");
+    return archive;
+}
+
+test "[edge] - [tar reader]: the shortest pax record is read, and an empty value takes back an earlier one" {
+    var storage: [256]u8 = undefined;
+    for ([_][2][]const u8{ .{ "5 a=\n12 path=abc\n", "abc" }, .{ "12 path=abc\n8 path=\n", "file" }, .{ "8 size=\n", "file" } }) |case| {
+        const archive = try paxFile(case[0]);
+        const result = try transcribe(&archive, 3, &storage);
+        var expected: [64]u8 = undefined;
+        try std.testing.expectEqualStrings(try std.fmt.bufPrint(&expected, "file 0 644 {d} {s}|;", .{ MTIME, case[1] }), result.transcript);
+    }
+}
+
 test "[failure] - [tar reader]: malformed pax records are BadPax" {
     var storage: [1024]u8 = undefined;
     const cases = [_][]const u8{
@@ -270,12 +300,7 @@ test "[failure] - [tar reader]: malformed pax records are BadPax" {
         "5 =x\n",    "3 a\n",       "29 size=99999999999999999999\n", "9 path=x\n1",
     };
     for (cases) |records| {
-        var archive: [3 * 512]u8 = @splat(0);
-        var size: [11]u8 = undefined;
-        _ = try std.fmt.bufPrint(&size, "{o:0>11}", .{records.len});
-        header(archive[0..512], "pax", 'x', &size);
-        @memcpy(archive[512..][0..records.len], records);
-        header(archive[1024..1536], "file", '0', "00000000000");
+        const archive = try paxFile(records);
         try std.testing.expectError(error.BadPax, transcribe(&archive, 3, &storage));
     }
 }
@@ -441,6 +466,37 @@ test "[edge] - [tar writer]: the output depends only on the entries and the mtim
     var storage: [256]u8 = undefined;
     try std.testing.expectEqualStrings("file 6 644 -86400 d/a.txt|hello\n;", (try transcribe(dated, 512, &storage)).transcript);
     try std.testing.expect(std.mem.find(u8, zero, "30071") == null);
+}
+
+test "[unit] - [tar writer]: every header has the POSIX magic, owner 0 without names, and device numbers 0" {
+    const files = sampleFiles();
+    var out: [16384]u8 = undefined;
+    const archive = try writeArchive(&files, &.{}, out.len, .{}, &out);
+    var headers: usize = 0;
+    var at: usize = 0;
+    while (at < archive.len) : (at += 512) {
+        const block = archive[at..][0..512];
+        if (!tar.isHeader(block)) continue;
+        headers += 1;
+        try std.testing.expectEqualStrings("0000000\x00" ** 2, block[108..124]);
+        try std.testing.expectEqualStrings("ustar\x0000" ++ "\x00" ** 64 ++ "0000000\x00" ** 2, block[257..345]);
+        if (std.mem.startsWith(u8, block, "././@LongLink")) try std.testing.expectEqualStrings("0000000\x00", block[100..108]);
+    }
+    try std.testing.expectEqual(files.len + 2, headers);
+}
+
+test "[edge] - [tar writer]: a long name is split at a slash where both parts fit, and else gets blocks of its own" {
+    const cases = .{
+        .{ "p" ** 155 ++ "/" ++ "q" ** 100, 1 }, .{ "p" ** 156 ++ "/" ++ "q" ** 99, 3 }, .{ "p" ** 154 ++ "/" ++ "q" ** 101, 3 },
+        .{ "p" ** 120 ++ "/q", 1 },              .{ "p" ** 120 ++ "/", 3 },
+    };
+    inline for (cases) |case| {
+        var out: [4096]u8 = undefined;
+        const archive = try writeArchive(&.{.{ .entry = entry(case[0], .symlink, 0, "t") }}, &.{}, out.len, .{}, &out);
+        try std.testing.expectEqual(@as(usize, (case[1] + 2) * 512), archive.len);
+        var storage: [512]u8 = undefined;
+        try std.testing.expectEqualStrings("symlink 0 777 0 " ++ case[0] ++ " -> t|;", (try transcribe(archive, 512, &storage)).transcript);
+    }
 }
 
 test "[edge] - [tar writer]: a size of 8 GiB or more is written base-256 and read back" {

@@ -25,6 +25,7 @@ const CORPUS = [_][2][]const u8{
 const WRAP_FRAME = @embedFile("data/synthetic/zstd-wrap.3.zst");
 const MAGIC = [_]u8{ 0x28, 0xb5, 0x2f, 0xfd };
 const SKIPPABLE = [_]u8{ 0x5a, 0x2a, 0x4d, 0x18, 3, 0, 0, 0, 'x', 'y', 'z' };
+const FOUR_OF_SIX = "\x66\x00\x03\x80\x10\x01\x00\x01\x00\x01\x00\x05\x06\x07\x01\x00";
 
 fn expectSlice(stream: []const u8, plain: []const u8) !void {
     const allocator = std.testing.allocator;
@@ -1057,6 +1058,9 @@ test "[edge] - [zstd]: the format's errata and permissive-decoder frames decode 
     const valid = comptime .{
         .{ frame("\x00\x00\x1d\x00\x00\x00\x80\x00"), "" },
         .{ frame("\x00\x00\x15\x00\x00\x00\x00"), "" },
+        .{ frame("\x00\x00\x1d\x00\x00\x08A\x00"), "A" },
+        .{ frame("\x00\x00\x85\x00\x00" ++ FOUR_OF_SIX), "\x00\x01\x01\x00\x01\x01" },
+        .{ &SKIPPABLE, "" },
         .{ frame("\x20\x27\xc5\x00\x00\x80\xf3\xf1\xf0\xec\xeb\xc6\xc5\xc7\xf0\x9d\x43\x00\x00\x00\xe0\xe0\x06\x58\x01\x00\x60\x3e\x52"), tiny_fse },
     };
     inline for (valid) |case| {
@@ -1070,6 +1074,7 @@ test "[failure] - [zstd]: a block's damage is reported before an output limit it
         .{ frame("\x00\x38\x2d\x00\x00\x45\x06\x41\x01\x03"), 64, error.BadSequences },
         .{ frame("\x00\x00\x45\x00\x00\x08\x00\x02\x00\x2f\x43\x0b\xae"), 0, error.BadOffset },
         .{ frame("\x00\x00\x55\x00\x00\x72\x80\x01\x04\x20\x7e\x1f\x02\xaa\x00"), 3, error.BadHuffman },
+        .{ frame("\x00\x00\x85\x00\x00" ++ FOUR_OF_SIX), 3, error.OutputLimitExceeded },
     };
     inline for (cases) |case| {
         try std.testing.expectEqual(@as(anyerror, case[2]), sliceError(case[0], case[1]));
@@ -1078,9 +1083,12 @@ test "[failure] - [zstd]: a block's damage is reported before an output limit it
 }
 
 test "[failure] - [zstd]: a window above the reader's cap is WindowTooLarge and the slice decoder takes it" {
-    const stream = comptime frame("\x00\x70" ++ "\x09\x00\x00A");
-    try std.testing.expectEqual(error.WindowTooLarge, readerError(stream, .{}));
-    try expectSlice(stream, "A");
+    const block = "\x09\x00\x00A";
+    inline for (.{ "\x00\x70", "\x00\xaf" }) |head| {
+        try std.testing.expectEqual(error.WindowTooLarge, readerError(comptime frame(head ++ block), .{}));
+        try expectSlice(comptime frame(head ++ block), "A");
+    }
+    try std.testing.expectEqual(error.WindowTooLarge, sliceError(comptime frame("\x00\xb0" ++ block), 64));
 }
 
 test "[failure] - [zstd]: output limits stop the slice decoder and the reader" {

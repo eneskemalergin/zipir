@@ -1121,7 +1121,7 @@ fn expectCanonical(table: []const u32, table_bits: u32, lens: []const u4, result
 
 test "[property] - [deflate tables]: rejected trees leave the table as it was" {
     const sentinel: u32 = 0x5a5a_a5a5;
-    for ([_][]const u4{ &.{ 1, 1, 1 }, &.{ 2, 2, 2 }, &.{ 1, 2, 2, 2 }, &.{2} }) |lens| {
+    for ([_][]const u4{ &.{ 1, 1, 1 }, &.{ 2, 2, 2 }, &.{ 1, 2, 2, 2 }, &.{2}, &.{ 2, 2 }, &.{ 1, 3 } }) |lens| {
         var table: [LIT_ENOUGH]u32 = @splat(sentinel);
         try std.testing.expectError(error.BadHuffman, buildTable(&table, lens, &LIT_RESULTS, LIT_TABLEBITS, true, false));
         for (table) |entry| try std.testing.expectEqual(sentinel, entry);
@@ -1501,6 +1501,58 @@ test "[edge] - [deflate decoder]: streams whose last code ends at the end of inp
         session.begin(&br, &check);
         try std.testing.expectEqual(Stop.end, try session.run());
         try std.testing.expectEqualSlices(u8, case[1], decoder.buffer[0..session.out_pos]);
+    }
+}
+
+test "[edge] - [deflate decoder]: the fast loop reads nothing past its input at any length and bit offset" {
+    const page = std.heap.pageSize();
+    const pages = try std.heap.page_allocator.alignedAlloc(u8, .fromByteUnits(std.heap.page_size_max), 2 * std.heap.page_size_max);
+    defer std.heap.page_allocator.free(pages);
+    const barrier: []align(std.heap.page_size_min) u8 = @alignCast(pages[page..][0..page]);
+    try std.process.protectMemory(barrier, .{});
+    defer std.process.protectMemory(barrier, .{ .read = true, .write = true }) catch unreachable;
+    const decoder = try std.testing.allocator.create(Decoder);
+    defer std.testing.allocator.destroy(decoder);
+    const tables = &decoder.tables;
+    tables.lit[0] = (2048 << 16) | EXCEPTIONAL | SUBTABLE | (4 << 8) | LIT_TABLEBITS;
+    tables.lit[2048] = LIT_RESULTS[284] + (4 << 8) + 4;
+    tables.lit[1024] = LIT_RESULTS['A'] + (LIT_TABLEBITS << 8) + LIT_TABLEBITS;
+    tables.dist[0] = (256 << 16) | EXCEPTIONAL | SUBTABLE | (7 << 8) | DIST_TABLEBITS;
+    tables.dist[256] = DIST_RESULTS[29] + (7 << 8) + 7;
+    const h: Huff = .{ .lit = &tables.lit, .dist = &tables.dist, .lit_mask = 2047 };
+    const widest = struct {
+        const BITS = 2 * LIT_TABLEBITS + 48;
+
+        fn bit(i: usize) u1 {
+            return @intFromBool(i % BITS == LIT_TABLEBITS - 1 or i % BITS == 2 * LIT_TABLEBITS - 1);
+        }
+    };
+    for (0..2 * FAST_READ) |len| {
+        for (0..64) |offset| {
+            const input = pages[page - len .. page];
+            for (input, 0..) |*byte, i| {
+                byte.* = 0;
+                for (0..8) |k| byte.* |= @as(u8, widest.bit(offset + 8 * i + k)) << @intCast(k);
+            }
+            var bits: u64 = 0;
+            for (0..offset) |k| bits |= @as(u64, widest.bit(k)) << @intCast(k);
+            var reader = std.Io.Reader.fixed(input);
+            var br: BitReader = .{ .reader = &reader, .src = input, .bits = bits, .nbits = @intCast(offset) };
+            var check: TestCheck = .{};
+            var ctx: Session(TestCheck) = .{
+                .br = &br,
+                .check = &check,
+                .tables = tables,
+                .storage = &decoder.buffer,
+                .out = &decoder.buffer,
+                .out_pos = WINDOW,
+                .max_output_bytes = std.math.maxInt(u64),
+            };
+            try std.testing.expect(!try decodeFastImpl(&ctx, h, true, .none));
+            try std.testing.expect(input.len - br.i < FAST_READ);
+            const units = (ctx.out_pos - WINDOW) / (2 + 227);
+            try std.testing.expectEqual(offset + 8 * br.i, widest.BITS * units + br.nbits);
+        }
     }
 }
 
