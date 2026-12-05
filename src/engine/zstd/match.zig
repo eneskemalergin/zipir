@@ -4,12 +4,12 @@
 //! in `[ext_lo, prefix_lo)` at `ring[index - ext_base]`; a match into the older segment is counted across its end
 //! into the prefix. Finders append to a `Store` and leave the block's trailing literals to the caller; hash tables
 //! are never cleared, since an index below the history's low bound reads as empty. From 8192 rows up, `Lazy` keeps
-//! rows of sixteen 32-bit entries, one cache line each: an 11-bit tag over the low `POSITION_BITS` of an index, so a
+//! sixteen 32-bit entries a row, one cache line: an 11-bit tag over the low `POSITION_BITS` of an index, so a
 //! candidate is a distance of under 2 MiB, accepted only by comparing its bytes; smaller tables keep one-byte tags
-//! beside whole indices. `Store.lits` and the ring need 32 bytes of slack for 16-byte copies. A caller running `Lazy`
-//! under two key lengths shares one table: on 8 blocks of every 64 a search counts the row entries with its tag, and
-//! `blockDone` flips `long_key` and empties the rows: on over 7 with repeat offsets under a tenth of the sequences,
-//! or over 10; off under `back_line`, 4.4 until a flip off is undone by the next count, then lower.
+//! beside whole indices. `Store.lits` and the ring need 32 bytes of slack for 16-byte copies. Two key lengths share
+//! `Lazy`'s table: on blocks 2 to 5 and 8 of every 64 a search counts the entries with its tag, and `blockDone` turns
+//! `key.long` on over 7 with repeat offsets under a tenth of the sequences, or over 10, and off under `back_line`,
+//! 4.4 until a turn off is undone by the next count, then lower. `refill` then enters the newer segment again.
 
 const std = @import("std");
 const encode = @import("encode.zig");
@@ -530,6 +530,8 @@ pub fn Double(comptime long_log: u32, comptime short_log: u32, comptime min_matc
     };
 }
 
+pub const Key = packed struct(u8) { long: bool = false, counting: bool = false, unused: u6 = 0 };
+
 pub const POSITION_BITS = 21;
 const POSITION_MASK = (1 << POSITION_BITS) - 1;
 
@@ -543,6 +545,9 @@ pub fn Lazy(comptime row_log: u32, comptime min_match: u32) type {
         const TALLY_FROM = 16;
         const TALLY_BLOCKS = 8;
         const TALLY_PERIOD = 64;
+        const EARLY_FROM = 2;
+        const EARLY_BLOCKS = 4;
+        const REFILL = 1 << 19;
         const BACK_LINE = 44;
         const BACK_FLOOR = 20;
         const NO_PROBE = 255;
@@ -562,13 +567,13 @@ pub fn Lazy(comptime row_log: u32, comptime min_match: u32) type {
         same_tag: u32,
         sequences: u32,
         repeats: u32,
-        long_key: bool,
+        key: Key,
         back_line: u8,
         probe: u8,
 
         pub fn clear(self: *Self) void {
             self.blocks = 0;
-            self.long_key = false;
+            self.key = .{};
             self.back_line = BACK_LINE;
             self.probe = NO_PROBE;
             if (WIDE) {
@@ -714,43 +719,60 @@ pub fn Lazy(comptime row_log: u32, comptime min_match: u32) type {
             self.next = ip + 1;
         }
 
-        pub fn tallying(self: *const Self) bool {
-            const at = self.blocks % TALLY_PERIOD;
-            return at >= TALLY_FROM and at < TALLY_FROM + TALLY_BLOCKS;
+        fn tallyStarts(self: *const Self) bool {
+            return self.blocks % TALLY_PERIOD == TALLY_FROM or self.blocks == EARLY_FROM;
         }
 
-        pub fn blockDone(self: *Self, seqs: []const encode.Sequence) void {
-            if (self.tallying()) {
-                const at = self.blocks % TALLY_PERIOD;
-                if (at == TALLY_FROM) {
-                    self.sequences = 0;
-                    self.repeats = 0;
-                }
-                self.sequences += @intCast(seqs.len);
-                for (seqs) |q| self.repeats += @intFromBool(q.off_base <= 3);
-                if (at + 1 == TALLY_FROM + TALLY_BLOCKS) {
-                    const tags: u64 = self.same_tag;
-                    const searches: u64 = self.searches;
-                    var turn: bool = undefined;
-                    if (self.long_key) {
-                        turn = tags * 10 < searches * self.back_line;
-                        if (turn) self.probe = @intCast(tags * 10 / searches);
-                    } else {
-                        turn = tags > 7 * searches and (@as(u64, self.repeats) * 10 < self.sequences or tags > 10 * searches);
-                        if (turn and self.probe != NO_PROBE) self.back_line = if (self.back_line == BACK_FLOOR) 0 else @max(BACK_FLOOR, self.probe * 4 / 5);
-                        self.probe = NO_PROBE;
-                    }
-                    if (turn) {
-                        self.long_key = !self.long_key;
-                        if (WIDE) copy.zero(std.mem.asBytes(&self.rows));
-                    }
-                }
-            }
+        fn tallyEnds(self: *const Self) bool {
+            return self.blocks % TALLY_PERIOD == TALLY_FROM + TALLY_BLOCKS - 1 or self.blocks == EARLY_FROM + EARLY_BLOCKS - 1;
+        }
+
+        pub fn blockDone(self: *Self, seqs: []const encode.Sequence) bool {
+            const turned = self.key.counting and self.countBlock(seqs);
             self.blocks +%= 1;
+            const at = self.blocks % TALLY_PERIOD;
+            const early = self.blocks >= EARLY_FROM and self.blocks < EARLY_FROM + EARLY_BLOCKS;
+            self.key.counting = early or (at >= TALLY_FROM and at < TALLY_FROM + TALLY_BLOCKS);
+            return turned;
+        }
+
+        fn countBlock(self: *Self, seqs: []const encode.Sequence) bool {
+            if (self.tallyStarts()) {
+                self.sequences = 0;
+                self.repeats = 0;
+            }
+            self.sequences += @intCast(seqs.len);
+            for (seqs) |q| self.repeats += @intFromBool(q.off_base <= 3);
+            if (!self.tallyEnds()) return false;
+            const tags: u64 = self.same_tag;
+            const searches: u64 = self.searches;
+            var turn: bool = undefined;
+            if (self.key.long) {
+                turn = tags * 10 < searches * self.back_line;
+                if (turn) self.probe = @intCast(tags * 10 / searches);
+            } else {
+                const repeats: u64 = self.repeats;
+                const few = repeats * 10 < self.sequences;
+                turn = tags > 7 * searches and (few or tags > 10 * searches);
+                if (self.blocks < TALLY_FROM) turn = turn and repeats * 2 < self.sequences;
+                if (turn and self.probe != NO_PROBE) self.back_line = if (self.back_line == BACK_FLOOR) 0 else @max(BACK_FLOOR, self.probe * 4 / 5);
+                self.probe = NO_PROBE;
+            }
+            if (!turn) return false;
+            self.key.long = !self.key.long;
+            if (WIDE) copy.zero(std.mem.asBytes(&self.rows));
+            return self.blocks < TALLY_FROM;
+        }
+
+        pub noinline fn refill(self: *Self, h: *const History, end: u32) void {
+            var i = @max(h.prefix_lo, end -| REFILL);
+            if (i + 16 <= end) self.fill(h, i);
+            while (i + 16 <= end) : (i += 1) self.put(self.take(h, i), i);
+            self.next = i;
         }
 
         pub fn compress(self: *Self, comptime two: bool, comptime tally: bool, history: *const History, start: u32, end: u32, store: *Store) u32 {
-            if (tally and self.blocks % TALLY_PERIOD == TALLY_FROM) {
+            if (tally and self.tallyStarts()) {
                 self.searches = 0;
                 self.same_tag = 0;
             }
@@ -862,6 +884,35 @@ pub fn Lazy(comptime row_log: u32, comptime min_match: u32) type {
 
 inline fn highbit(x: u32) u32 {
     return 31 - @clz(x);
+}
+
+test "[unit] - [zstd match]: a refill enters the last 512 KiB before a block's end and nothing older" {
+    const allocator = std.testing.allocator;
+    const Rows = Lazy(15, 7);
+    const rows = try allocator.create(Rows);
+    defer allocator.destroy(rows);
+    const from = 5000;
+    const end = from + Rows.REFILL + 1000;
+    const ring = try allocator.alloc(u8, end + 32);
+    defer allocator.free(ring);
+    var rng = std.Random.DefaultPrng.init(15);
+    rng.random().bytes(ring);
+    const h: History = .{ .ring = ring, .prefix_lo = 0, .prefix_base = 0, .ext_lo = 0, .ext_base = 0, .window = 1 << 21, .base = ring.ptr };
+    rows.clear();
+    rows.refill(&h, end);
+    var held: usize = 0;
+    for (rows.rows) |row| {
+        for (row[1..]) |entry| held += @intFromBool(entry != 0);
+    }
+    const entered = rows.next - (end - Rows.REFILL);
+    try std.testing.expect(held <= entered and held * 10 > entered * 7);
+    try std.testing.expect(rows.next + 16 > end and rows.next <= end);
+    var index: u32 = rows.next - 40_000;
+    while (index < rows.next) : (index += 101) {
+        const v = Rows.rowHash(&h, index);
+        const row = rows.rows[v >> Rows.TAG_BITS][1..];
+        try std.testing.expect(std.mem.indexOfScalar(u32, row, (v << POSITION_BITS) | index) != null);
+    }
 }
 
 test "[unit] - [zstd match]: count agrees with a byte-by-byte count at every limit and mismatch" {

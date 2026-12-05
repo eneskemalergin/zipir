@@ -508,8 +508,8 @@ const KEPT_AT = std.mem.alignForward(usize, SMALL_ROOM, @alignOf(Kept));
 const TABLES_SIZE = @max(@sizeOf(FastFinder), @sizeOf(DoubleFinder), @sizeOf(LazyFinder), KEPT_AT + @sizeOf(Kept));
 
 comptime {
-    std.debug.assert(@sizeOf(LongKeyFinder) == @sizeOf(LazyFinder) and @offsetOf(LongKeyFinder, "long_key") == @offsetOf(LazyFinder, "long_key"));
-    std.debug.assert(@sizeOf(ShortKeyFinder) == @sizeOf(LazyFinder) and @offsetOf(ShortKeyFinder, "long_key") == @offsetOf(LazyFinder, "long_key"));
+    std.debug.assert(@sizeOf(LongKeyFinder) == @sizeOf(LazyFinder) and @offsetOf(LongKeyFinder, "key") == @offsetOf(LazyFinder, "key"));
+    std.debug.assert(@sizeOf(ShortKeyFinder) == @sizeOf(LazyFinder) and @offsetOf(ShortKeyFinder, "key") == @offsetOf(LazyFinder, "key"));
 }
 const TABLES_ALIGN = @max(@alignOf(FastFinder), @alignOf(DoubleFinder), @alignOf(LazyFinder), @alignOf(Kept));
 
@@ -698,7 +698,7 @@ pub const Compressor = struct {
 
     fn turnKey(self: *Compressor, seqs: []const zenc.Sequence) bool {
         if (self.blocks >= SHORT_FIRST_CHECKS and self.blocks % SHORT_CHECK_PERIOD != 0) return false;
-        if (self.whole(LazyFinder).long_key) return false;
+        if (self.whole(LazyFinder).key.long) return false;
         const matches: u64 = seqs.len;
         var short: u64 = 0;
         for (seqs) |q| short += @intFromBool(q.ml_base <= 3);
@@ -711,8 +711,8 @@ pub const Compressor = struct {
 
     fn denseParse(self: *Compressor, two: bool, h: *const match.History, start: u32, n: u32, store: *match.Store) u32 {
         const state = self.whole(LazyFinder);
-        const tally = state.tallying();
-        if (state.long_key) return if (tally) self.rowParse(LongKeyFinder, true, two, h, start, n, store) else self.rowParse(LongKeyFinder, false, two, h, start, n, store);
+        const tally = state.key.counting;
+        if (state.key.long) return if (tally) self.rowParse(LongKeyFinder, true, two, h, start, n, store) else self.rowParse(LongKeyFinder, false, two, h, start, n, store);
         return if (tally) self.rowParse(LazyFinder, true, two, h, start, n, store) else self.rowParse(LazyFinder, false, two, h, start, n, store);
     }
 
@@ -835,7 +835,9 @@ pub const Compressor = struct {
                     store = .{ .seqs = &self.seqs, .lits = &self.lits, .rep = self.rep };
                     anchor = self.keyedParse(two, &h, start, n, &store);
                 }
-                if (self.preset == .dense and !small and !self.short_key) self.whole(LazyFinder).blockDone(self.seqs[0..store.n]);
+                if (self.preset == .dense and !last and !self.short_key) {
+                    if (self.whole(LazyFinder).blockDone(self.seqs[0..store.n])) self.whole(LongKeyFinder).refill(&h, start + n);
+                }
                 if (!small) self.blocks +%= 1;
                 const tail = h.prefix(anchor)[0 .. start + n - anchor];
                 @memcpy(self.lits[store.lit_len..][0..tail.len], tail);
@@ -1125,4 +1127,29 @@ test "[edge] - [zstd compressor]: no match reaches past the window, where the ri
         _ = try encoder.finish();
         for (encoder.seqs) |q| try std.testing.expect(q.off_base <= window + 3);
     }
+}
+
+test "[property] - [zstd compressor]: reads of a genome turn to the long key after six blocks, and the next block still finds its matches" {
+    const allocator = std.testing.allocator;
+    const encoder = try allocator.create(Compressor);
+    defer allocator.destroy(encoder);
+    var rng = std.Random.DefaultPrng.init(7);
+    const r = rng.random();
+    var genome: [20_000]u8 = undefined;
+    for (&genome) |*base| base.* = "ACGT"[r.uintLessThan(usize, 4)];
+    var frame: std.Io.Writer.Allocating = .init(allocator);
+    defer frame.deinit();
+    try encoder.init(&frame.writer, .{ .preset = .dense });
+    var sizes: [8]usize = undefined;
+    for (&sizes, 0..) |*size, k| {
+        const before = frame.written().len;
+        for (0..160) |_| {
+            try encoder.writer.writeAll(genome[r.uintLessThan(usize, genome.len - 100)..][0..100]);
+            try encoder.writer.writeByte('\n');
+        }
+        try encoder.writer.flush();
+        size.* = frame.written().len - before;
+        try std.testing.expectEqual(k >= 5, encoder.whole(LazyFinder).key.long);
+    }
+    try std.testing.expect(sizes[6] * 4 < sizes[5] * 5);
 }

@@ -4,6 +4,10 @@ Changes by version, newest first. Before 1.0, a minor version may change the API
 
 ## [Unreleased]
 
+### Changed
+
+- **zstd `dense` on frames of about 1 to 16 MiB**: data in which short pieces come back everywhere, such as FASTQ and DNA, is written smaller. Other data keeps its bytes, and every zstd decoder reads the frames.
+
 ### Fixed
 
 - **zstd frames over 4 GiB**: `zstd.Compressor` and `zipir compress --format zstd` write frames of any length. Versions 0.5.0 and 0.5.1 crashed at every preset once one frame took in more than 4 GiB.

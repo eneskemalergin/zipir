@@ -33,7 +33,7 @@ gzip       1977289   1669078   1611528
 zlib       1977277   1669066   1611516
 deflate    1977271   1669060   1611510
 bgzf       1876790   1715138   1675891
-zstd       1850696   1291117   1217342
+zstd       1850696   1291117   1035446
 ```
 
 Each row is one format, and its three numbers are the bytes `fast`, `even` and `dense` write.

@@ -789,7 +789,6 @@ test "[property] - [zstd round trip]: short reads, records after them, and reads
     const records = support.pick(usize, 0, 10 << 20, 26 << 20);
     const more = support.pick(usize, 0, 4 << 20, 6 << 20);
     const plain = try allocator.alloc(u8, reads + records + more);
-    const block = support.pick(usize, 1 << 12, plain.len, plain.len);
     defer allocator.free(plain);
     var rng = std.Random.DefaultPrng.init(4);
     const r = rng.random();
@@ -800,22 +799,24 @@ test "[property] - [zstd round trip]: short reads, records after them, and reads
     fillReads(plain[reads + records ..], &genome, r);
     const encoder = try allocator.create(zstd.Compressor);
     defer allocator.destroy(encoder);
-    @memset(std.mem.asBytes(encoder), 0);
-    const first = try encodeFlushed(allocator, encoder, .dense, plain, block);
-    defer allocator.free(first);
-    try expectSlice(first, plain);
-    try expectReader(first, plain, 4096, 70_000);
-    const again = try encodeFlushed(allocator, encoder, .dense, plain, block);
-    defer allocator.free(again);
-    try std.testing.expectEqualSlices(u8, first, again);
-    if (support.pick(bool, true, false, false)) return;
-    @memset(std.mem.asBytes(encoder), 0xFF);
-    const other = try encodeFlushed(allocator, encoder, .dense, plain, block);
-    defer allocator.free(other);
-    try std.testing.expectEqualSlices(u8, first, other);
-    const even = try encodeFlushed(allocator, encoder, .even, plain, block);
-    defer allocator.free(even);
-    try std.testing.expect(first.len < even.len);
+    for (support.pick([]const usize, &.{ 1 << 12, 1 << 14 }, &.{ 1 << 15, 40 << 20 }, &.{ 1 << 15, 40 << 20 })) |block| {
+        @memset(std.mem.asBytes(encoder), 0);
+        const first = try encodeFlushed(allocator, encoder, .dense, plain, block);
+        defer allocator.free(first);
+        try expectSlice(first, plain);
+        try expectReader(first, plain, 4096, 70_000);
+        const again = try encodeFlushed(allocator, encoder, .dense, plain, block);
+        defer allocator.free(again);
+        try std.testing.expectEqualSlices(u8, first, again);
+        if (support.pick(bool, true, false, false)) continue;
+        @memset(std.mem.asBytes(encoder), 0xFF);
+        const other = try encodeFlushed(allocator, encoder, .dense, plain, block);
+        defer allocator.free(other);
+        try std.testing.expectEqualSlices(u8, first, other);
+        const even = try encodeFlushed(allocator, encoder, .even, plain, block);
+        defer allocator.free(even);
+        try std.testing.expect(first.len < even.len);
+    }
 }
 
 test "[property] - [zstd round trip]: a reused compressor gives the same bytes as a fresh one around a small frame" {
