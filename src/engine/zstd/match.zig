@@ -750,6 +750,10 @@ pub fn Lazy(comptime row_log: u32, comptime min_match: u32) type {
         }
 
         pub fn compress(self: *Self, comptime two: bool, comptime tally: bool, history: *const History, start: u32, end: u32, store: *Store) u32 {
+            if (tally and self.blocks % TALLY_PERIOD == TALLY_FROM) {
+                self.searches = 0;
+                self.same_tag = 0;
+            }
             const local = history.*;
             const h = &local;
             var anchor = start;
@@ -762,10 +766,6 @@ pub fn Lazy(comptime row_log: u32, comptime min_match: u32) type {
             var rep2 = store.rep[1];
             if (rep1 > ip -| lo) rep1 = 0;
             if (rep2 > ip -| lo) rep2 = 0;
-            if (tally and self.blocks % TALLY_PERIOD == TALLY_FROM) {
-                self.searches = 0;
-                self.same_tag = 0;
-            }
             if (self.next < h.prefix_lo or self.next > start) self.next = start;
             self.skipping = false;
             self.cache_from = std.math.maxInt(u32) - 8;

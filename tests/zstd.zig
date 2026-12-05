@@ -221,6 +221,36 @@ test "[property] - [zstd round trip]: a reused compressor writes the same frame 
     }
 }
 
+test "[property] - [zstd round trip]: lines flushed one by one give the same frame whatever the compressor's memory held" {
+    const allocator = std.testing.allocator;
+    const encoder = try allocator.create(zstd.Compressor);
+    defer allocator.destroy(encoder);
+    var lines: std.Io.Writer.Allocating = .init(allocator);
+    defer lines.deinit();
+    var ends: [400]usize = undefined;
+    for (&ends, 0..) |*end, k| {
+        try lines.writer.print("{d} {s}\n", .{ k, "ab cd ef gh ij kl"[0 .. k * 7 % 17] });
+        end.* = lines.written().len;
+    }
+    for ([_]zipir.Preset{ .fast, .even, .dense }) |preset| {
+        var frames: [2]std.Io.Writer.Allocating = .{ .init(allocator), .init(allocator) };
+        defer for (&frames) |*stream| stream.deinit();
+        for (&frames, [_]u8{ 0, 0xFF }) |*stream, held| {
+            @memset(std.mem.asBytes(encoder), held);
+            try encoder.init(&stream.writer, .{ .preset = preset });
+            var from: usize = 0;
+            for (ends) |end| {
+                try encoder.writer.writeAll(lines.written()[from..end]);
+                try encoder.writer.flush();
+                from = end;
+            }
+            _ = try encoder.finish();
+        }
+        try std.testing.expectEqualSlices(u8, frames[0].written(), frames[1].written());
+        try expectSlice(frames[0].written(), lines.written());
+    }
+}
+
 test "[edge] - [zstd round trip]: frames that end in one block round-trip at every preset and table size" {
     const allocator = std.testing.allocator;
     const plain = try makePlain(allocator, 131_072);

@@ -7,6 +7,7 @@ Changes by version, newest first. Before 1.0, a minor version may change the API
 ### Fixed
 
 - **zstd frames over 4 GiB**: `zstd.Compressor` and `zipir compress --format zstd` write frames of any length. Versions 0.5.0 and 0.5.1 crashed at every preset once one frame took in more than 4 GiB.
+- **zstd `dense` with many short blocks**: a program that flushes after every few bytes gets the same frame every time. Versions 0.5.0 and 0.5.1 could write other bytes for the same input, depending on what the compressor's memory held before, and a build with safety checks could panic. All of these frames decode to their input.
 - **Damaged zstd frames**: literals whose Huffman stream does not end exactly at its last symbol are `BadHuffman`, in the reader and in `zstd.SliceDecoder`. Versions 0.5.0 and 0.5.1 accepted some of them, and returned wrong bytes without an error when the frame had no checksum.
 
 ## [0.5.1] - 2026-12-03
