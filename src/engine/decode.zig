@@ -8,7 +8,8 @@
 //! literals where both codes fit the root. It pays when a table decodes many symbols; output and errors do not change.
 //! With `pairs_by_lengths` also set, each dynamic block gets pairs only when its literal code lengths cover at least
 //! `PAIR_MASS` of the 2048 root entries with pairs, for owners that do not know a stream's sizes. A `LenPairSession`
-//! also gives those blocks entries that hold a literal below 128 and the length code after it.
+//! also gives those blocks entries that hold a literal below 128 and the length code after it. `runPast(seen)`, once it
+//! has output past `seen`, returns `wait` rather than ask for more input: the `BitReader` goes back to its last `mark`.
 
 const std = @import("std");
 const copy = @import("../kernel/copy.zig");
@@ -98,6 +99,8 @@ pub const BitReader = struct {
     bits: u64 = 0,
     nbits: u32 = 0,
     tossed: u64 = 0,
+    hold: bool = false,
+    held: bool = false,
 
     fn memcpy8Le(src: []const u8) u64 {
         var tmp: [8]u8 align(8) = undefined;
@@ -106,6 +109,10 @@ pub const BitReader = struct {
     }
 
     pub fn refill(self: *BitReader, minimum: usize) !bool {
+        if (self.hold and self.unread() < minimum) {
+            self.held = true;
+            return false;
+        }
         self.putBack();
         self.reader.toss(self.i);
         self.tossed += self.i;
@@ -129,42 +136,46 @@ pub const BitReader = struct {
         return self.tossed + self.i - self.nbits / 8;
     }
 
-    fn need(self: *BitReader, n: u32) !void {
-        try self.fill(n);
-        if (self.nbits < n) return error.Truncated;
+    pub inline fn mark(self: *BitReader, hold: bool) BitReader {
+        self.hold = hold;
+        return if (hold) self.* else undefined;
     }
 
-    fn fill(self: *BitReader, n: u32) !void {
+    pub fn back(self: *BitReader, to: BitReader) bool {
+        if (!self.held) return false;
+        self.reader.seek -= @intCast(self.tossed - to.tossed);
+        self.* = to;
+        return true;
+    }
+
+    fn unread(self: *const BitReader) usize {
+        return self.src.len - self.i + self.nbits / 8;
+    }
+
+    fn more(self: *BitReader) !bool {
+        return self.refill(self.unread() + 1);
+    }
+
+    fn need(self: *BitReader, n: u32) !void {
         while (self.nbits < n) {
-            if (self.i >= self.src.len) {
-                _ = try self.refill(8);
-                if (self.nbits + self.src.len * 8 < n) {
-                    while (self.i < self.src.len) : (self.i += 1) {
-                        self.bits |= @as(u64, self.src[self.i]) << @intCast(self.nbits);
-                        self.nbits += 8;
-                    }
-                    return;
-                }
-            }
-            if (self.src.len - self.i >= 8 and self.nbits <= 56) {
-                const room: u32 = (64 - self.nbits) / 8;
-                const take: u32 = @min(room, 8);
-                const w = memcpy8Le(self.src[self.i..]);
-                const mask: u64 = if (take == 8)
-                    ~@as(u64, 0)
-                else
-                    (@as(u64, 1) << @intCast(take * 8)) - 1;
-                self.bits |= (w & mask) << @intCast(self.nbits);
-                self.nbits += take * 8;
-                self.i += take;
-                continue;
-            }
-            var k: u8 = 0;
-            while (k < 8 and self.nbits <= 56 and self.i < self.src.len) : (k += 1) {
-                self.bits |= @as(u64, self.src[self.i]) << @intCast(self.nbits);
-                self.nbits += 8;
-                self.i += 1;
-            }
+            self.load();
+            if (self.nbits < n and !try self.more()) return error.Truncated;
+        }
+    }
+
+    fn load(self: *BitReader) void {
+        if (self.src.len - self.i >= 8 and self.nbits <= 56) {
+            const take: u32 = (64 - self.nbits) / 8;
+            const word = memcpy8Le(self.src[self.i..]);
+            const mask = if (take == 8) ~@as(u64, 0) else (@as(u64, 1) << @intCast(take * 8)) - 1;
+            self.bits |= (word & mask) << @intCast(self.nbits);
+            self.nbits += take * 8;
+            self.i += take;
+            return;
+        }
+        while (self.nbits <= 56 and self.i < self.src.len) : (self.i += 1) {
+            self.bits |= @as(u64, self.src[self.i]) << @intCast(self.nbits);
+            self.nbits += 8;
         }
     }
 
@@ -260,7 +271,7 @@ comptime {
     std.debug.assert(@sizeOf(Decoder) == 174820);
 }
 
-pub const Stop = enum { end, full };
+pub const Stop = enum { end, full, wait };
 
 const Block = enum { header, stored, fixed, dynamic, end };
 
@@ -303,6 +314,7 @@ fn SessionOf(comptime Check: type, comptime mode: loop.Pairs) type {
         match_left: usize = 0,
 
         pub fn begin(self: *Self, br: *BitReader, check: *Check) void {
+            br.hold = false;
             self.br = br;
             self.check = check;
             self.stream_start = self.position();
@@ -314,9 +326,13 @@ fn SessionOf(comptime Check: type, comptime mode: loop.Pairs) type {
         }
 
         pub fn run(self: *Self) DecodeError!Stop {
-            const stop = try self.decode();
+            return self.runPast(std.math.maxInt(usize));
+        }
+
+        pub fn runPast(self: *Self, seen: usize) DecodeError!Stop {
+            const stop = try self.decode(seen);
             self.catchup();
-            if (stop == .full) self.br.putBack();
+            if (stop != .end) self.br.putBack();
             return stop;
         }
 
@@ -353,7 +369,7 @@ fn SessionOf(comptime Check: type, comptime mode: loop.Pairs) type {
             return .full;
         }
 
-        fn decode(self: *Self) DecodeError!Stop {
+        fn decode(self: *Self, seen: usize) DecodeError!Stop {
             const br = self.br;
             if (self.match_left != 0 and !self.copyMatch()) return self.full();
             while (true) switch (self.block) {
@@ -362,27 +378,19 @@ fn SessionOf(comptime Check: type, comptime mode: loop.Pairs) type {
                         self.block = .end;
                         return .end;
                     }
-                    self.final = try br.get(1) != 0;
-                    switch (try br.get(2)) {
-                        0 => {
-                            br.alignByte();
-                            const len = try br.get(16);
-                            const nlen = try br.get(16);
-                            if (len != (~nlen & 0xffff)) return error.BadStored;
-                            self.stored_left = len;
-                            self.block = .stored;
-                        },
-                        1 => self.block = .fixed,
-                        2 => {
-                            try self.readTables();
-                            self.block = .dynamic;
-                        },
-                        else => return error.BadBlock,
-                    }
+                    const at = br.mark(self.out_pos > seen);
+                    self.openBlock() catch |err| {
+                        if (!br.back(at)) return err;
+                        self.final = false;
+                        return .wait;
+                    };
                 },
                 .stored => {
                     while (self.stored_left != 0) {
-                        if (br.i == br.src.len and !try br.refill(1)) return error.Truncated;
+                        if (br.i == br.src.len) {
+                            const at = br.mark(self.out_pos > seen);
+                            if (!try br.refill(1)) return if (br.back(at)) .wait else error.Truncated;
+                        }
                         if (self.out_pos == self.out.len) return self.full();
                         const n = @min(self.stored_left, br.src.len - br.i, self.out.len - self.out_pos);
                         self.put(try br.getBytes(n));
@@ -390,23 +398,46 @@ fn SessionOf(comptime Check: type, comptime mode: loop.Pairs) type {
                     }
                     self.block = .header;
                 },
-                .fixed => switch (try decodeHuff(self, FIXED_HUFF, .none)) {
+                .fixed => switch (try decodeHuff(self, FIXED_HUFF, .none, seen)) {
                     .end => self.block = .header,
                     .full => return self.full(),
+                    .wait => return .wait,
                 },
                 .dynamic => {
                     const h: Huff = .{ .lit = &self.tables.lit, .dist = &self.tables.dist, .lit_mask = (@as(u64, 1) << @intCast(self.tables.lit_bits)) - 1 };
                     const stop = if (can_pair and self.block_pairs)
-                        try @call(.never_inline, decodeHuff, .{ self, h, mode })
+                        try @call(.never_inline, decodeHuff, .{ self, h, mode, seen })
                     else
-                        try decodeHuff(self, h, .none);
+                        try decodeHuff(self, h, .none, seen);
                     switch (stop) {
                         .end => self.block = .header,
                         .full => return self.full(),
+                        .wait => return .wait,
                     }
                 },
                 .end => return .end,
             };
+        }
+
+        fn openBlock(self: *Self) DecodeError!void {
+            const br = self.br;
+            self.final = try br.get(1) != 0;
+            switch (try br.get(2)) {
+                0 => {
+                    br.alignByte();
+                    const len = try br.get(16);
+                    const nlen = try br.get(16);
+                    if (len != (~nlen & 0xffff)) return error.BadStored;
+                    self.stored_left = len;
+                    self.block = .stored;
+                },
+                1 => self.block = .fixed,
+                2 => {
+                    try self.readTables();
+                    self.block = .dynamic;
+                },
+                else => return error.BadBlock,
+            }
         }
 
         fn readTables(self: *Self) DecodeError!void {
@@ -722,11 +753,16 @@ fn peekFirst(table: []const Entry, width: u4, bits: u64) Entry {
 }
 
 fn decodeClen(br: *BitReader, clen_tab: []const Entry) !u8 {
-    try br.fill(7);
-    const e = peekFirst(clen_tab, 7, br.bits);
-    if (e.kind == .invalid or e.kind == .long or e.nbits > br.nbits) return if (br.nbits < 7) error.Truncated else error.BadHuffman;
-    br.consume(e.nbits);
-    return @intCast(e.payload);
+    while (true) {
+        br.load();
+        const e = peekFirst(clen_tab, 7, br.bits);
+        if (e.kind == .lit and e.nbits <= br.nbits) {
+            br.consume(e.nbits);
+            return @intCast(e.payload);
+        }
+        if (br.nbits >= 7) return error.BadHuffman;
+        if (!try br.more()) return error.Truncated;
+    }
 }
 
 fn readDynLens(br: *BitReader, clen_tab: []const Entry, out: []u4) !void {
@@ -914,59 +950,53 @@ fn lookupCareful(
     return .{ .entry = entry, .bits = used + ((entry >> 8) & 0xf), .ok = true };
 }
 
-fn decodeHuff(ctx: anytype, h: Huff, comptime pairs: loop.Pairs) DecodeError!Stop {
+fn decodeHuff(ctx: anytype, h: Huff, comptime pairs: loop.Pairs, seen: usize) DecodeError!Stop {
+    const br = ctx.br;
+    while (true) {
+        if (br.src.len - br.i >= 8) {
+            if (try @call(.never_inline, switch (pairs) {
+                .none => decodeFast,
+                .literals => decodeFastPairs,
+                .lengths => decodeFastLenPairs,
+            }, .{ ctx, h })) return .end;
+            if (try @call(.never_inline, decodeTail, .{ ctx, h, pairs })) return .end;
+        }
+        const at = br.mark(ctx.out_pos > seen);
+        const stop = decodeSymbol(ctx, h, pairs) catch |err| return if (br.back(at)) .wait else err;
+        if (stop) |s| return s;
+    }
+}
+
+inline fn decodeSymbol(ctx: anytype, h: Huff, comptime pairs: loop.Pairs) DecodeError!?Stop {
     const br = ctx.br;
     const lit_bits: u32 = @intCast(@popCount(h.lit_mask));
-    var more = true;
-    while (true) {
-        if (more and br.src.len - br.i < 8) {
-            if (br.nbits >= 1) {
-                const code = lookupCareful(h.lit, h.lit_mask, lit_bits, br.bits, pairs, lensOf(ctx, pairs));
-                const ends = if (pairs != .none)
-                    code.entry & (LITERAL | END_OF_BLOCK) == END_OF_BLOCK
-                else
-                    code.entry & END_OF_BLOCK != 0;
-                if (code.ok and ends and code.bits <= br.nbits) {
-                    br.consume(code.bits);
-                    return .end;
-                }
-            }
-            more = try br.refill(8);
-        }
-        if (try @call(.never_inline, switch (pairs) {
-            .none => decodeFast,
-            .literals => decodeFastPairs,
-            .lengths => decodeFastLenPairs,
-        }, .{ ctx, h })) return .end;
-        if (try @call(.never_inline, decodeTail, .{ ctx, h, pairs })) return .end;
-        try br.fill(15);
-        const code = lookupCareful(h.lit, h.lit_mask, lit_bits, br.bits, pairs, lensOf(ctx, pairs));
-        if (br.nbits < 15 and (!code.ok or code.bits > br.nbits)) return error.Truncated;
-        if (!code.ok) return error.BadSymbol;
-        const entry = code.entry;
-        if (entry & LITERAL != 0) {
-            if (ctx.out_pos == ctx.out.len) return .full;
-            br.consume(code.bits);
-            ctx.out[ctx.out_pos] = @truncate(entry >> 16);
-            ctx.out_pos += 1;
-            continue;
-        }
-        if (entry & END_OF_BLOCK != 0) {
-            br.consume(code.bits);
-            return .end;
-        }
+    const code = try nextCode(br, h.lit, h.lit_mask, lit_bits, pairs, lensOf(ctx, pairs));
+    const entry = code.entry;
+    if (entry & LITERAL != 0) {
+        if (ctx.out_pos == ctx.out.len) return .full;
         br.consume(code.bits);
-        const extra = (entry & 0xff) - ((entry >> 8) & 0xf);
-        const add = if (extra != 0) try br.get(extra) else 0;
-        const length: usize = (entry >> 16) + add;
-        try br.fill(15);
-        const d = lookupCareful(h.dist, 0xff, DIST_TABLEBITS, br.bits, .none, {});
-        if (br.nbits < 15 and (!d.ok or d.bits > br.nbits)) return error.Truncated;
-        if (!d.ok) return error.BadSymbol;
-        br.consume(d.bits);
-        const dextra = (d.entry & 0xff) - ((d.entry >> 8) & 0xf);
-        const dadd = if (dextra != 0) try br.get(dextra) else 0;
-        if (!try ctx.startMatch((d.entry >> 16) + @as(usize, dadd), length)) return .full;
+        ctx.out[ctx.out_pos] = @truncate(entry >> 16);
+        ctx.out_pos += 1;
+        return null;
+    }
+    br.consume(code.bits);
+    if (entry & END_OF_BLOCK != 0) return .end;
+    const extra = (entry & 0xff) - ((entry >> 8) & 0xf);
+    const length: usize = (entry >> 16) + try br.get(extra);
+    const d = try nextCode(br, h.dist, 0xff, DIST_TABLEBITS, .none, {});
+    br.consume(d.bits);
+    const dextra = (d.entry & 0xff) - ((d.entry >> 8) & 0xf);
+    const distance: usize = (d.entry >> 16) + try br.get(dextra);
+    return if (try ctx.startMatch(distance, length)) null else .full;
+}
+
+inline fn nextCode(br: *BitReader, table: [*]const u32, mask: u64, main_bits: u32, comptime pairs: loop.Pairs, lens: Lens(pairs)) DecodeError!Code {
+    while (true) {
+        if (br.nbits < 15) br.load();
+        const code = lookupCareful(table, mask, main_bits, br.bits, pairs, lens);
+        if (code.ok and code.bits <= br.nbits) return code;
+        if (br.nbits >= 15) return error.BadSymbol;
+        if (!try br.more()) return error.Truncated;
     }
 }
 

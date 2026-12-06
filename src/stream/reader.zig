@@ -1,15 +1,15 @@
-//! The `std.Io.Reader` every decompressor is: decoded bytes are read from the workspace's own buffer. A `Framing`
-//! declares `Check`, `DecompressOptions` (with `trailing_data`), `DecompressError`, `min_input_buffer`, `init`,
-//! `header` (true when a stream follows), and `trailer`. One with `max_stream_bytes` decodes each stream whole before
-//! it is readable (starting one only with room for more than that, so an oversized stream fails its limit) and may
-//! declare `streamError`, `pairs` (asked after each `header`), `VirtualOffset`, and a `seeking` field (`seek`,
-//! `seekUncompressed`, `tell`). An input reader whose buffer is under `min_input_buffer` is read through a staging
-//! buffer in the workspace, which may take bytes past the stream; with `.leave` it is `InputBufferTooSmall`.
-//! `SliceDecoder` decodes one complete stream from a slice into the caller's `output`, which is also the history, and
-//! returns its Framing's `SliceError`, which leaves out the reader's errors; `output` past the returned length, and all
-//! of it after an error, is unspecified, and it must not overlap `input` (asserted). Outputs under `SMALL_OUTPUT` (16
-//! KiB) decode into a stack buffer with the fast loop's room (about 16.3 KiB of stack) and are copied, so running past
-//! `output` is reported in stream order, as the reader reports it. Its workspace is only tables.
+//! The `std.Io.Reader` every decompressor is: decoded bytes are read from the workspace's own buffer, and a call asks
+//! `input` for more only when it has none to return. A `Framing` declares `Check`, `DecompressOptions` (with
+//! `trailing_data`), `DecompressError`, `min_input_buffer`, `init`, `header` (true when a stream follows), and
+//! `trailer`; either is undone and run again when it would ask too early, so it changes its `Framing` last. One with
+//! `max_stream_bytes` decodes each stream whole before it is readable (starting one only with room for more than that,
+//! so an oversized stream fails its limit) and may declare `streamError`, `pairs` (asked after each `header`),
+//! `VirtualOffset`, and a `seeking` field (`seek`, `seekUncompressed`, `tell`). An input whose buffer is under
+//! `min_input_buffer` is read through a staging buffer, which may take bytes past the stream; with `.leave` it is
+//! `InputBufferTooSmall`. `SliceDecoder` decodes one stream into the caller's `output`, which is also the history and
+//! must not overlap `input` (asserted), or fails with the Framing's `SliceError`; `output` past the returned length and
+//! all of it after an error is unspecified. Outputs under `SMALL_OUTPUT` decode on the stack (about 16.3 KiB) with the
+//! fast loop's room and are copied, so running past `output` is reported in stream order, as the reader does.
 
 const std = @import("std");
 const engine = @import("../engine/decode.zig");
@@ -172,7 +172,10 @@ pub fn Decompressor(comptime Framing: type) type {
                     .header => {
                         if (r.buffer.len - self.session.out_pos < (if (whole_streams) min_room else 1)) break;
                         if (positioned and !self.log.makeRoom(self.session.base + r.seek, r.end > start)) break;
-                        const more = self.framing.header(&self.br) catch |e| return self.fault(e, start);
+                        const at = self.br.mark(r.end > start);
+                        const found = self.framing.header(&self.br);
+                        if (self.br.back(at)) break;
+                        const more = found catch |e| return self.fault(e, start);
                         if (!more) {
                             self.phase = .done;
                             self.br.release();
@@ -187,18 +190,20 @@ pub fn Decompressor(comptime Framing: type) type {
                         self.phase = .body;
                     },
                     .body => {
-                        const stop = self.session.run() catch |e| {
+                        const stop = (if (whole_streams) self.session.run() else self.session.runPast(start)) catch |e| {
                             if (!whole_streams) r.end = self.session.out_pos;
                             const renamed = if (@hasDecl(Framing, "streamError")) self.framing.streamError(e, self.session.stream_start) else e;
                             return self.fault(renamed, start);
                         };
-                        if (stop == .full) {
+                        if (stop != .end) {
                             std.debug.assert(!whole_streams);
                             r.end = self.session.out_pos;
                             break;
                         }
+                        const at = self.br.mark(!whole_streams and self.session.out_pos > start);
                         self.framing.trailer(&self.br, &self.check, self.session.position() - self.session.stream_start) catch |e| {
                             if (!whole_streams) r.end = self.session.out_pos;
+                            if (self.br.back(at)) break;
                             return self.fault(e, start);
                         };
                         if (positioned) self.log.add(self.session.stream_start, self.session.position() - self.session.stream_start, self.framing.current.start, self.framing.current.block_size);

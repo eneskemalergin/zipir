@@ -275,6 +275,86 @@ test "[edge] - [reader]: the input stands after the stream when trailing data is
     }
 }
 
+const CODECS = .{ zipir.gzip, zipir.zlib, zipir.deflate, zipir.bgzf, zipir.zstd };
+
+test "[property] - [reader]: at every cut of a stream, all that decodes is readable before the input is asked for more" {
+    const allocator = std.testing.allocator;
+    var plain: [3000]u8 = undefined;
+    var random = std.Random.DefaultPrng.init(3131);
+    for (&plain, 0..) |*b, i| b.* = switch (i / 600) {
+        0, 3 => "ACGTNacgt\n"[(i * 7 + i / 13) % 10],
+        1 => random.random().int(u8),
+        else => 'r',
+    };
+    inline for (CODECS) |Codec| {
+        const encoder = try allocator.create(Codec.Compressor);
+        defer allocator.destroy(encoder);
+        const decoder = try allocator.create(Codec.Decompressor);
+        defer allocator.destroy(decoder);
+        var stream: [4000]u8 = undefined;
+        var sent = std.Io.Writer.fixed(&stream);
+        try encoder.init(&sent, .{});
+        for ([_]usize{ 0, 600, 1200, 2990 }, [_]usize{ 600, 1200, 2990, 3000 }) |from, to| {
+            try encoder.writer.writeAll(plain[from..to]);
+            try encoder.writer.flush();
+        }
+        _ = try encoder.finish();
+        for (0..sent.end) |cut| {
+            var held = std.Io.Reader.fixed(stream[0..cut]);
+            decoder.init(&held, .{});
+            var out: [plain.len]u8 = undefined;
+            var sink = std.Io.Writer.fixed(&out);
+            _ = decoder.reader.streamRemaining(&sink) catch {};
+            var buffer: [40]u8 = undefined;
+            var source = support.Source.init(&stream, &buffer, 1 + cut % 40);
+            source.fail_at = cut;
+            decoder.init(&source.reader, .{});
+            var got: [plain.len]u8 = undefined;
+            try decoder.reader.readSliceAll(got[0..sink.end]);
+            try std.testing.expect(!source.failed);
+            try std.testing.expectEqualSlices(u8, plain[0..sink.end], got[0..sink.end]);
+        }
+    }
+}
+
+test "[property] - [reader]: what each flush sent is readable before the next, and a single stream's end needs no more input" {
+    const allocator = std.testing.allocator;
+    const plain = try makePlainSized(allocator, 70_000);
+    defer allocator.free(plain);
+    var got: [40_000]u8 = undefined;
+    inline for (CODECS) |Codec| {
+        const encoder = try allocator.create(Codec.Compressor);
+        defer allocator.destroy(encoder);
+        const decoder = try allocator.create(Codec.Decompressor);
+        defer allocator.destroy(decoder);
+        for ([_]zipir.Preset{ .fast, .even, .dense }) |preset| {
+            var sent: std.Io.Writer.Allocating = .init(allocator);
+            defer sent.deinit();
+            var buffer: [64]u8 = undefined;
+            var source = support.Source.init("", &buffer, 50);
+            try encoder.init(&sent.writer, .{ .preset = preset });
+            decoder.init(&source.reader, .{ .trailing_data = .leave });
+            var at: usize = 0;
+            for ([_]usize{ 1, 2, 3, 5, 8, 13, 40, 300, 1, 4000, 7, 40_000, 1, 20_000 }) |len| {
+                try encoder.writer.writeAll(plain[at..][0..len]);
+                try encoder.writer.flush();
+                source.bytes = sent.written();
+                source.fail_at = source.bytes.len;
+                try decoder.reader.readSliceAll(got[0..len]);
+                try std.testing.expect(!source.failed);
+                try std.testing.expectEqualSlices(u8, plain[at..][0..len], got[0..len]);
+                at += len;
+            }
+            try encoder.writer.writeAll("end");
+            _ = try encoder.finish();
+            source.bytes = sent.written();
+            source.fail_at = if (Codec == zipir.zlib or Codec == zipir.deflate) source.bytes.len else std.math.maxInt(usize);
+            try std.testing.expectEqualStrings("end", try decoder.reader.take(3));
+            try std.testing.expectError(error.EndOfStream, decoder.reader.takeByte());
+        }
+    }
+}
+
 test "[failure] - [reader]: max_header_bytes bounds the optional gzip header" {
     var member: [10 + 100 + 13]u8 = undefined;
     @memcpy(member[0..10], &[_]u8{ 0x1f, 0x8b, 8, 8, 0, 0, 0, 0, 0, 0xff });

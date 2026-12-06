@@ -53,7 +53,7 @@ const DecompressFraming = struct {
             self.started = true;
             return true;
         }
-        if (try br.refill(1) and self.options.trailing_data == .reject) return error.TrailingData;
+        if (self.options.trailing_data == .reject and try br.refill(1)) return error.TrailingData;
         return false;
     }
 

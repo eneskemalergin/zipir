@@ -57,11 +57,11 @@ const DecompressFraming = struct {
 
     pub fn header(self: *DecompressFraming, br: *decode.BitReader) format.DecompressError!bool {
         if (!self.started) {
-            self.started = true;
             try readHeader(br);
+            self.started = true;
             return true;
         }
-        if (try br.refill(1) and self.options.trailing_data == .reject) return error.TrailingData;
+        if (self.options.trailing_data == .reject and try br.refill(1)) return error.TrailingData;
         return false;
     }
 

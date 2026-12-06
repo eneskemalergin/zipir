@@ -21,6 +21,7 @@ pub const Source = struct {
     position: usize = 0,
     chunk: usize,
     fail_at: usize = std.math.maxInt(usize),
+    failed: bool = false,
     split_at: usize = std.math.maxInt(usize),
 
     pub fn init(bytes: []const u8, buffer: []u8, chunk: usize) Source {
@@ -29,7 +30,10 @@ pub const Source = struct {
 
     fn read(reader: *std.Io.Reader, writer: *std.Io.Writer, limit: std.Io.Limit) std.Io.Reader.StreamError!usize {
         const self: *Source = @alignCast(@fieldParentPtr("reader", reader));
-        if (self.position >= self.fail_at) return error.ReadFailed;
+        if (self.position >= self.fail_at) {
+            self.failed = true;
+            return error.ReadFailed;
+        }
         if (self.position == self.bytes.len) return error.EndOfStream;
         const split_left = if (self.position < self.split_at) self.split_at - self.position else std.math.maxInt(usize);
         const n = limit.minInt(@min(self.chunk, self.bytes.len - self.position, self.fail_at - self.position, split_left));

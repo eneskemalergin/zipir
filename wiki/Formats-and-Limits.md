@@ -112,6 +112,8 @@ $ for preset in fast even dense; do zipir compress --format zstd --$preset < noi
 
 ## When decoded bytes become readable
 
+A read asks the input for more only when the input so far holds nothing new. From gzip, zlib, and raw DEFLATE it returns every byte that can be decoded by then, from BGZF and zstd every whole block.
+
 gzip and zlib hand out decoded bytes before the check that ends their stream or member, and a failed check is reported by a later read; raw DEFLATE has no check at all. Bytes read before an error are therefore unverified: trust them only once the reader reports the end of the stream. zlib's `inflate` and Go's `compress/gzip` work the same way. A gzip member can be any length, so a decoder with bounded memory cannot hold all of it back until its check: the bytes before a failed check reach the caller, and the error, or the command's exit status, is what reports them.
 
 BGZF is the exception: `bgzf.Decompressor` makes a block readable only after its CRC-32 and ISIZE pass, so a damaged block's bytes are never read. zstd sits between: a block is readable once the whole block has decoded, so damage that breaks a block's structure stops the stream before any of that block's bytes are read, but damage that still decodes (a changed literal byte) is caught only by the frame's checksum after its last block, as gzip's is. Read BGZF input with it when unverified bytes must never reach the caller.

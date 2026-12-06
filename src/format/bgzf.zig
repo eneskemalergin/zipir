@@ -496,6 +496,7 @@ const DecompressFraming = struct {
             if (self.seeking and self.blocks == 0 and isHeaderError(err)) return error.BadVirtualOffset;
             return err;
         };
+        if (br.hold) _ = try br.refill(@intCast(self.current.start + self.current.block_size - br.consumed()));
         return true;
     }
 

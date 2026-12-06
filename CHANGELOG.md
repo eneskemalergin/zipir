@@ -10,6 +10,7 @@ Changes by version, newest first. Before 1.0, a minor version may change the API
 
 ### Fixed
 
+- **Reading a connection that stays open**: the gzip, zlib, raw DEFLATE, and BGZF decompressors return everything the input so far holds before they ask it for more, as the zstd one did. Up to 0.5.1 they first decoded 128 KiB or to the end of the stream, so a program that waited for a message the other side had flushed could wait forever. A read can therefore return fewer bytes at a time than before. With `trailing_data = .leave`, the end of a zlib or raw DEFLATE stream is found without asking for a byte after it.
 - **zstd frames over 4 GiB**: `zstd.Compressor` and `zipir compress --format zstd` write frames of any length. Versions 0.5.0 and 0.5.1 crashed at every preset once one frame took in more than 4 GiB.
 - **zstd `dense` with many short blocks**: a program that flushes after every few bytes gets the same frame every time. Versions 0.5.0 and 0.5.1 could write other bytes for the same input, depending on what the compressor's memory held before, and a build with safety checks could panic. All of these frames decode to their input.
 - **zstd frames of whole blocks**: input of exactly 128 KiB, or a multiple of it, gives the same frame however it is written. Read from a file or a pipe, it took 3 bytes more than from memory, and exactly 128 KiB did not record its size.
