@@ -4,17 +4,24 @@ Changes by version, newest first. Before 1.0, a minor version may change the API
 
 ## [Unreleased]
 
+## [0.5.2] - 2026-12-06
+
+zstd frames can be of any length, a program that reads from an open connection gets each message as soon as the other side flushes it, and `dense` writes smaller zstd frames for data such as FASTQ and DNA. gzip, zlib, raw DEFLATE, BGZF, and tar output is the same as in 0.5.1, files written by earlier versions read as before, and programs that use the library need no change.
+
 ### Changed
 
-- **zstd `dense` on frames of about 1 to 16 MiB**: data in which short pieces come back everywhere, such as FASTQ and DNA, is written smaller. Other data keeps its bytes, and every zstd decoder reads the frames.
+- **Smaller `dense` zstd frames** (`zstd.Compressor`, `zipir compress --format zstd --dense`): frames of about 1 to 16 MiB take less space when short pieces come back all over the data, as in FASTQ and DNA. Every zstd decoder reads them.
 
 ### Fixed
 
-- **Reading a connection that stays open**: the gzip, zlib, raw DEFLATE, and BGZF decompressors return everything the input so far holds before they ask it for more, as the zstd one did. Up to 0.5.1 they first decoded 128 KiB or to the end of the stream, so a program that waited for a message the other side had flushed could wait forever. A read can therefore return fewer bytes at a time than before. With `trailing_data = .leave`, the end of a zlib or raw DEFLATE stream is found without asking for a byte after it.
-- **zstd frames over 4 GiB**: `zstd.Compressor` and `zipir compress --format zstd` write frames of any length. Versions 0.5.0 and 0.5.1 crashed at every preset once one frame took in more than 4 GiB.
-- **zstd `dense` with many short blocks**: a program that flushes after every few bytes gets the same frame every time. Versions 0.5.0 and 0.5.1 could write other bytes for the same input, depending on what the compressor's memory held before, and a build with safety checks could panic. All of these frames decode to their input.
-- **zstd frames of whole blocks**: input of exactly 128 KiB, or a multiple of it, gives the same frame however it is written. Read from a file or a pipe, it took 3 bytes more than from memory, and exactly 128 KiB did not record its size.
-- **Damaged zstd frames**: literals whose Huffman stream does not end exactly at its last symbol are `BadHuffman`, in the reader and in `zstd.SliceDecoder`. Versions 0.5.0 and 0.5.1 accepted some of them, and returned wrong bytes without an error when the frame had no checksum.
+- **Reading a connection that stays open** (`Decompressor` for gzip, zlib, raw DEFLATE, and BGZF): a read returns everything that has arrived before it waits for more, as the zstd decompressor already did. In earlier versions, a program that waited for a message the other side had flushed could wait forever.
+  - A read can return fewer bytes at a time than before.
+  - With `trailing_data = .leave`, a zlib or raw DEFLATE stream ends without waiting for a byte after it.
+- **zstd frames over 4 GiB** (`zstd.Compressor`, `zipir compress --format zstd`): versions 0.5.0 and 0.5.1 crashed at every preset once one frame took in more than 4 GiB.
+- **zstd frames that differed for the same input**: all of them decode correctly, but the bytes now depend only on the input, the preset, and where the program flushes.
+  - At `dense`, a program that flushes after every few bytes could get other bytes in versions 0.5.0 and 0.5.1, depending on what the compressor's memory held before. A build with safety checks could stop with a panic.
+  - Input of exactly 128 KiB, or a multiple of it, gives the same frame from a file, a pipe, or memory, and at exactly 128 KiB the frame records its size.
+- **Damaged zstd frames** (`zstd.Decompressor`, `zstd.SliceDecoder`, `zipir decompress`): versions 0.5.0 and 0.5.1 accepted some damaged frames, and returned wrong bytes without an error when the frame had no checksum. These frames now fail with `BadHuffman`.
 
 ## [0.5.1] - 2026-12-03
 
@@ -200,7 +207,8 @@ The first version under the name zipir (it began as z-flate). It was tagged but 
 - Streaming zlib decompression with RFC 1950 header checks, Adler-32 (an AVX2 kernel when the CPU has it), a trailing-data policy, and an output limit.
 - The `zipir compress`, `decompress`, and `test` commands for gzip.
 
-[Unreleased]: https://github.com/eneskemalergin/zipir/compare/v0.5.1...HEAD
+[Unreleased]: https://github.com/eneskemalergin/zipir/compare/v0.5.2...HEAD
+[0.5.2]: https://github.com/eneskemalergin/zipir/compare/v0.5.1...v0.5.2
 [0.5.1]: https://github.com/eneskemalergin/zipir/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/eneskemalergin/zipir/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/eneskemalergin/zipir/compare/v0.3.2...v0.4.0
