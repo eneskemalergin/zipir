@@ -1,14 +1,15 @@
 //! Checks command output, also into files that several runs share, failures, format selection, recorded input
-//! sizes, and file preservation.
+//! sizes, and file preservation. The build runs this program in the folder that holds the `zipir` it just built.
 
 const std = @import("std");
 const builtin = @import("builtin");
-const options = @import("options");
+
+const COMMAND = "zipir";
 
 test "[cli] - [gzip]: command status and byte streams preserve source files" {
     const io = std.testing.io;
     const allocator = std.testing.allocator;
-    const executable = try std.Io.Dir.cwd().realPathFileAlloc(io, options.executable, allocator);
+    const executable = try std.Io.Dir.cwd().realPathFileAlloc(io, COMMAND, allocator);
     defer allocator.free(executable);
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -75,7 +76,7 @@ test "[cli] - [gzip]: command status and byte streams preserve source files" {
 test "[cli] - [format]: --format selects the codec and auto detects gzip, zlib, and zstd only" {
     const io = std.testing.io;
     const allocator = std.testing.allocator;
-    const executable = try std.Io.Dir.cwd().realPathFileAlloc(io, options.executable, allocator);
+    const executable = try std.Io.Dir.cwd().realPathFileAlloc(io, COMMAND, allocator);
     defer allocator.free(executable);
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -146,7 +147,7 @@ test "[cli] - [zstd size]: a kernel file that reports a size it does not hold is
     if (builtin.os.tag != .linux) return error.SkipZigTest;
     const io = std.testing.io;
     const allocator = std.testing.allocator;
-    const executable = try std.Io.Dir.cwd().realPathFileAlloc(io, options.executable, allocator);
+    const executable = try std.Io.Dir.cwd().realPathFileAlloc(io, COMMAND, allocator);
     defer allocator.free(executable);
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -185,7 +186,7 @@ fn expectFailure(io: std.Io, child: *std.process.Child, message: []const u8) !vo
 test "[cli] - [zstd size]: a file cut or extended after its size is recorded is InputSizeChanged" {
     const io = std.testing.io;
     const allocator = std.testing.allocator;
-    const executable = try std.Io.Dir.cwd().realPathFileAlloc(io, options.executable, allocator);
+    const executable = try std.Io.Dir.cwd().realPathFileAlloc(io, COMMAND, allocator);
     defer allocator.free(executable);
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -222,7 +223,7 @@ fn bgzfBlockSizes(stream: []const u8, sizes: []u32) []u32 {
 test "[cli] - [bgzf]: compress, EOF policy, and index follow bgzip's behavior" {
     const io = std.testing.io;
     const allocator = std.testing.allocator;
-    const executable = try std.Io.Dir.cwd().realPathFileAlloc(io, options.executable, allocator);
+    const executable = try std.Io.Dir.cwd().realPathFileAlloc(io, COMMAND, allocator);
     defer allocator.free(executable);
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -301,7 +302,7 @@ test "[cli] - [bgzf]: compress, EOF policy, and index follow bgzip's behavior" {
 test "[cli] - [failure]: what a command decoded or listed before an error reaches standard output" {
     const io = std.testing.io;
     const allocator = std.testing.allocator;
-    const executable = try std.Io.Dir.cwd().realPathFileAlloc(io, options.executable, allocator);
+    const executable = try std.Io.Dir.cwd().realPathFileAlloc(io, COMMAND, allocator);
     defer allocator.free(executable);
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -341,7 +342,7 @@ test "[cli] - [failure]: what a command decoded or listed before an error reache
 test "[cli] - [output]: runs that share an output file, or append to one, write one after another with their messages" {
     const io = std.testing.io;
     const allocator = std.testing.allocator;
-    const executable = try std.Io.Dir.cwd().realPathFileAlloc(io, options.executable, allocator);
+    const executable = try std.Io.Dir.cwd().realPathFileAlloc(io, COMMAND, allocator);
     defer allocator.free(executable);
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -390,7 +391,7 @@ test "[cli] - [failure]: an output without room is WriteFailed when compressing 
     if (builtin.os.tag != .linux) return error.SkipZigTest;
     const io = std.testing.io;
     const allocator = std.testing.allocator;
-    const executable = try std.Io.Dir.cwd().realPathFileAlloc(io, options.executable, allocator);
+    const executable = try std.Io.Dir.cwd().realPathFileAlloc(io, COMMAND, allocator);
     defer allocator.free(executable);
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -410,7 +411,7 @@ test "[cli] - [failure]: an output without room is WriteFailed when compressing 
 test "[cli] - [tar]: create, list, and test agree in every format, with the end-block policy and path checks" {
     const io = std.testing.io;
     const allocator = std.testing.allocator;
-    const executable = try std.Io.Dir.cwd().realPathFileAlloc(io, options.executable, allocator);
+    const executable = try std.Io.Dir.cwd().realPathFileAlloc(io, COMMAND, allocator);
     defer allocator.free(executable);
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();

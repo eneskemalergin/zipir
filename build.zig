@@ -1,7 +1,9 @@
 //! Build zipir. `BACKENDS` lists every CPU-specific kernel; they are wired here and nowhere else. `zig build source`
 //! writes the package that dependents fetch: every `.paths` entry of `build.zig.zon`, archived by zipir's own
 //! `tar create` (owner 0, time 0, directory contents sorted), so the same tree gives the same bytes on every host.
-//! The contract suites run at `TestScale.unit`; `validation/` compiles the same suite files at `full` and `long`.
+//! The contract suites run at `TestScale.unit`, several to a program, because every test program carries the standard
+//! library; `validation/` compiles the same suite files at `full` and `long`. The command's tests run in the folder of
+//! the command they test, so a new build of it does not rebuild them.
 //! A Linux command built for the x86-64-v3 set starts in `src/cli/x86_64_entry.zig`, which stops with a message on a
 //! CPU without the set.
 
@@ -13,6 +15,15 @@ const KernelBackend = enum { dispatch, portable };
 const Mode = enum { direct, object, absent };
 
 pub const TestScale = enum { unit, full, long };
+
+const SUITES = [_]struct { name: []const u8, root: []const u8, what: []const u8 }{
+    .{
+        .name = "deflate",
+        .root = "tests/deflate_group.zig",
+        .what = "Run the gzip, zlib, raw DEFLATE, BGZF, tar, and reader suites",
+    },
+    .{ .name = "zstd", .root = "tests/zstd_group.zig", .what = "Run the zstd, writer, and checksum suites" },
+};
 
 const BACKENDS = [_]struct { name: []const u8, features: []const std.Target.x86.Feature }{
     .{ .name = "crc32_x86_pclmul", .features = &.{ .pclmul, .sse4_1 } },
@@ -75,46 +86,36 @@ pub fn build(b: *std.Build) void {
         run_cmd.addArgs(args);
     }
 
-    const mod_tests = b.addTest(.{
-        .root_module = mod,
-    });
-    const run_mod_tests = b.addRunArtifact(mod_tests);
-
-    const exe_tests = b.addTest(.{
-        .root_module = exe.root_module,
-    });
-    const run_exe_tests = b.addRunArtifact(exe_tests);
-
-    const test_step = b.step("test", "Run tests");
-    test_step.dependOn(&run_mod_tests.step);
-    test_step.dependOn(&run_exe_tests.step);
+    const test_step = b.step("test", "Run every test");
+    _ = addTests(b, test_step, "Run the tests inside src/", .{ .name = "unit", .root_module = mod });
 
     const scale_options = b.addOptions();
     scale_options.addOption(TestScale, "scale", .unit);
     const scale = scale_options.createModule();
-    for ([_][]const u8{ "tests/gzip.zig", "tests/zlib.zig", "tests/deflate.zig", "tests/bgzf.zig", "tests/tar.zig", "tests/reader.zig", "tests/writer.zig", "tests/checksum.zig", "tests/zstd.zig" }) |suite| {
-        const contracts = b.addTest(.{
+    for (SUITES) |suites| {
+        _ = addTests(b, test_step, suites.what, .{
+            .name = suites.name,
             .root_module = b.createModule(.{
-                .root_source_file = b.path(suite),
+                .root_source_file = b.path(suites.root),
                 .target = target,
                 .optimize = optimize,
+                .strip = optimize == .ReleaseFast,
                 .imports = &.{ .{ .name = "zipir", .module = mod }, .{ .name = "scale", .module = scale } },
             }),
         });
-        test_step.dependOn(&b.addRunArtifact(contracts).step);
     }
 
-    const cli_options = b.addOptions();
-    cli_options.addOptionPath("executable", exe.getEmittedBin());
-    const cli_tests = b.addTest(.{
+    const run_cli_tests = addTests(b, test_step, "Run the tests of the command", .{
+        .name = "cli",
         .root_module = b.createModule(.{
             .root_source_file = b.path("tests/cli.zig"),
             .target = target,
             .optimize = optimize,
+            .strip = optimize == .ReleaseFast,
         }),
     });
-    cli_tests.root_module.addOptions("options", cli_options);
-    test_step.dependOn(&b.addRunArtifact(cli_tests).step);
+    run_cli_tests.setCwd(exe.getEmittedBinDirectory());
+    run_cli_tests.addFileInput(exe.getEmittedBin());
 
     const pack = b.addRunArtifact(exe);
     pack.setCwd(b.path("."));
@@ -125,6 +126,13 @@ pub fn build(b: *std.Build) void {
     const archive = pack.captureStdOut(.{ .basename = archive_name });
     const install_archive = b.addInstallFileWithDir(archive, .prefix, archive_name);
     b.step("source", "Write the source package dependents fetch").dependOn(&install_archive.step);
+}
+
+fn addTests(b: *std.Build, all: *std.Build.Step, what: []const u8, options: std.Build.TestOptions) *std.Build.Step.Run {
+    const run = b.addRunArtifact(b.addTest(options));
+    b.step(b.fmt("test-{s}", .{options.name}), what).dependOn(&run.step);
+    all.dependOn(&run.step);
+    return run;
 }
 
 fn entryObject(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode) *std.Build.Step.Compile {

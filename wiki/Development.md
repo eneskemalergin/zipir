@@ -10,7 +10,7 @@ This page maps the code, the tests and the wiki onto each other, so a change to 
 - `src/archive/`: tar.
 - `src/kernel/`: CRC-32, Adler-32 and the DEFLATE decode loop with their CPU-specific paths, and the match copies.
 - `src/cli/`: the `zipir` command.
-- `tests/`: the public contract tests and their fixtures, kept quick: under 250 ms a test and 3 s a test binary in Debug.
+- `tests/`: the public contract tests and their fixtures, kept quick: under 250 ms a test, 3 s a suite file, and 10 s for all of them in Debug.
 - `validation/`: the long and heavy checks, as their own package; not part of the source package (its `README.md`).
 - `integration/package-consumer/`: an outside package that depends on zipir by path and tests the public module.
 - `tools/` and `bench/`: the peer comparison and the published benchmark report.
@@ -27,6 +27,8 @@ $ zig build test -Dcpu=baseline --summary all
 $ zig build test -Dcpu=x86_64_v3 --summary all
 $ cd integration/package-consumer && zig build test --summary all
 ```
+
+While you work on one part, `zig build test-deflate`, `test-zstd`, `test-cli`, or `test-unit` builds and runs only its program. Every test program carries the standard library, so one takes 15 to 40 MB in Debug, and Zig keeps each one it ever built in `.zig-cache`. When nothing is building, you can delete that folder.
 
 The long checks run from `validation/`: `zig build check` builds them and runs their seeds in seconds, and `-Dbudget=full` runs the contract suites with every long property at the size it was written for, which `tests/` bounds to stay quick.
 
