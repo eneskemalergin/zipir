@@ -21,12 +21,14 @@ This page maps the code, the tests and the wiki onto each other, so a change to 
 ```console
 $ zig fmt --check src tests build.zig tools/build.zig tools/zig integration validation
 $ zig build test --summary all
-$ zig build test -Doptimize=ReleaseFast --summary all
+$ zig build test --release=fast --summary all
 $ zig build test -Dkernel-backend=portable --summary all
 $ zig build test -Dcpu=baseline --summary all
 $ zig build test -Dcpu=x86_64_v3 --summary all
 $ cd integration/package-consumer && zig build test --summary all
 ```
+
+The source builds with Zig 0.16 and 0.17 and has no code for one of them alone, except in `build.zig`. Work, CI on every push, releases and benchmarks use 0.16.0. Format with it too: the formatter of 0.17 writes casts that 0.16 does not know. Before a release, every test also runs with 0.17.1, and the command it builds has to write the same bytes at about the same speed.
 
 While you work on one part, `zig build test-deflate`, `test-zstd`, `test-cli`, or `test-unit` builds and runs only its program. Every test program carries the standard library, so one takes 15 to 40 MB in Debug, and Zig keeps each one it ever built in `.zig-cache`. When nothing is building, you can delete that folder.
 
@@ -40,7 +42,7 @@ Every test is named `[type] - [target]: behavior`, for example `[failure] - [gzi
 
 ## CI
 
-Each push to `main` or `dev` and each pull request runs one graph. A quick job checks formatting, scripts, and the version, and decides from the changed files what else must run; documentation-only changes skip the tests. Then, in parallel: the tests on Linux and macOS for x86-64 and ARM64 (with the `validation/` seed pass on Linux x86-64), the source package (built, fetched into a fresh project, and tested there), and, when workflows change, `actionlint` and `zizmor`.
+Each push to `main` or `dev` and each pull request runs one graph. A quick job checks formatting, scripts, and the version, and decides from the changed files what else must run; documentation-only changes skip the tests. Then, in parallel: the tests on Linux and macOS for x86-64 and ARM64 (with the `validation/` seed pass on Linux x86-64), the source package (built, fetched into a fresh project, and tested there), and, when workflows change, `actionlint` and `zizmor`. Pull requests to `main`, releases, and runs started by hand also test with Zig 0.17.
 
 ## Releases
 

@@ -24,6 +24,7 @@ concurrency:
 
 env:
   ZIG_VERSION: 0.16.0
+  NEWER_ZIG_VERSION: 0.17.1
 
 defaults:
   run:
@@ -232,6 +233,51 @@ jobs:
           compression-level: 0
           retention-days: 7
 
+  # Dependents may build zipir with the newer Zig too. Every push and every release binary uses ZIG_VERSION, so this
+  # job runs only where a release is decided: a pull request to main, the release run, or a run started by hand.
+  newer-zig:
+    name: Test (Linux x86_64, newer Zig)
+    needs: checks
+    if: >-
+      needs.checks.outputs.tests == 'true' &&
+      (inputs.release || github.base_ref == 'main' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Zig
+        uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        with:
+          version: ${{ env.NEWER_ZIG_VERSION }}
+          cache-key: newer-zig
+          use-cache: ${{ !inputs.release }}
+
+      - name: Test (Debug)
+        run: |
+          set -euo pipefail
+          test "$(zig version)" = "$NEWER_ZIG_VERSION"
+          zig build test --summary all
+
+      - name: Test from an outside package
+        working-directory: integration/package-consumer
+        run: zig build test --summary all
+
+      - name: Test baseline dispatch
+        run: zig build test -Dcpu=baseline --summary all
+
+      - name: Test the release mode
+        run: zig build test --release=fast --summary all
+
+      - name: Validation seed pass
+        working-directory: validation
+        run: zig build check --summary all
+
   # The package dependents fetch: built from .paths, compared with the tracked files, fetched into a fresh consumer
   # (never a checkout), and tested there.
   source:
@@ -271,7 +317,7 @@ jobs:
   result:
     name: CI result
     if: always()
-    needs: [checks, workflows, test, source]
+    needs: [checks, workflows, test, newer-zig, source]
     runs-on: ubuntu-24.04
     timeout-minutes: 2
     permissions: {}
@@ -279,6 +325,10 @@ jobs:
       CHECKS: ${{ needs.checks.result }}
       TESTS_NEEDED: ${{ needs.checks.outputs.tests }}
       TESTS: ${{ needs.test.result }}
+      NEWER_ZIG_NEEDED: >-
+        ${{ needs.checks.outputs.tests == 'true' &&
+        (inputs.release || github.base_ref == 'main' || github.event_name == 'workflow_dispatch') }}
+      NEWER_ZIG: ${{ needs.newer-zig.result }}
       SOURCE: ${{ needs.source.result }}
       WORKFLOWS_NEEDED: ${{ needs.checks.outputs.workflows }}
       WORKFLOWS: ${{ needs.workflows.result }}
@@ -287,7 +337,8 @@ jobs:
         run: |
           set -euo pipefail
           test "$CHECKS" = success
-          for pair in "$TESTS_NEEDED:$TESTS" "$TESTS_NEEDED:$SOURCE" "$WORKFLOWS_NEEDED:$WORKFLOWS"; do
+          for pair in "$TESTS_NEEDED:$TESTS" "$NEWER_ZIG_NEEDED:$NEWER_ZIG" "$TESTS_NEEDED:$SOURCE" \
+            "$WORKFLOWS_NEEDED:$WORKFLOWS"; do
             case "$pair" in
               true:success|false:skipped) ;;
               *) printf 'Required check did not pass: %s\n' "$pair" >&2; exit 1 ;;

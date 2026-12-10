@@ -1,11 +1,11 @@
-//! Build zipir. `BACKENDS` lists every CPU-specific kernel; they are wired here and nowhere else. `zig build source`
-//! writes the package that dependents fetch: every `.paths` entry of `build.zig.zon`, archived by zipir's own
-//! `tar create` (owner 0, time 0, directory contents sorted), so the same tree gives the same bytes on every host.
-//! The contract suites run at `TestScale.unit`, several to a program, because every test program carries the standard
-//! library; `validation/` compiles the same suite files at `full` and `long`. The command's tests run in the folder of
-//! the command they test, so a new build of it does not rebuild them.
-//! A Linux command built for the x86-64-v3 set starts in `src/cli/x86_64_entry.zig`, which stops with a message on a
-//! CPU without the set.
+//! Build zipir with Zig 0.16 or 0.17; only `FAST` and the arguments of `zig build run` depend on which. `BACKENDS`
+//! lists every CPU-specific kernel; they are wired here and nowhere else. `zig build source` writes the package that
+//! dependents fetch: every `.paths` entry of `build.zig.zon`, archived by zipir's own `tar create` (owner 0, time 0,
+//! directory contents sorted), so the same tree gives the same bytes on every host. The contract suites run at
+//! `TestScale.unit`, several to a program, because every test program carries the standard library; `validation/`
+//! compiles the same suite files at `full` and `long`. The command's tests run in the folder of the command they test,
+//! so a new build of it does not rebuild them. A Linux command built for the x86-64-v3 set starts in
+//! `src/cli/x86_64_entry.zig`, which stops with a message on a CPU without the set.
 
 const std = @import("std");
 
@@ -15,6 +15,8 @@ const KernelBackend = enum { dispatch, portable };
 const Mode = enum { direct, object, absent };
 
 pub const TestScale = enum { unit, full, long };
+
+const FAST: std.builtin.OptimizeMode = if (@hasField(std.builtin.OptimizeMode, "ReleaseFast")) .ReleaseFast else .fast;
 
 const SUITES = [_]struct { name: []const u8, root: []const u8, what: []const u8 }{
     .{
@@ -62,7 +64,7 @@ pub fn build(b: *std.Build) void {
             .target = target,
             .optimize = optimize,
             .single_threaded = true,
-            .strip = optimize == .ReleaseFast,
+            .strip = optimize == FAST,
             .imports = &.{
                 .{ .name = "zipir", .module = mod },
             },
@@ -82,9 +84,9 @@ pub fn build(b: *std.Build) void {
     run_step.dependOn(&run_cmd.step);
     run_cmd.step.dependOn(b.getInstallStep());
 
-    if (b.args) |args| {
-        run_cmd.addArgs(args);
-    }
+    if (@hasField(std.Build, "args")) {
+        if (b.args) |args| run_cmd.addArgs(args);
+    } else run_cmd.addPassthruArgs();
 
     const test_step = b.step("test", "Run every test");
     _ = addTests(b, test_step, "Run the tests inside src/", .{ .name = "unit", .root_module = mod });
@@ -99,7 +101,7 @@ pub fn build(b: *std.Build) void {
                 .root_source_file = b.path(suites.root),
                 .target = target,
                 .optimize = optimize,
-                .strip = optimize == .ReleaseFast,
+                .strip = optimize == FAST,
                 .imports = &.{ .{ .name = "zipir", .module = mod }, .{ .name = "scale", .module = scale } },
             }),
         });
@@ -111,7 +113,7 @@ pub fn build(b: *std.Build) void {
             .root_source_file = b.path("tests/cli.zig"),
             .target = target,
             .optimize = optimize,
-            .strip = optimize == .ReleaseFast,
+            .strip = optimize == FAST,
         }),
     });
     run_cli_tests.setCwd(exe.getEmittedBinDirectory());
@@ -145,7 +147,7 @@ fn entryObject(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bu
         .target = b.resolveTargetQuery(query),
         .optimize = optimize,
         .single_threaded = true,
-        .strip = optimize == .ReleaseFast,
+        .strip = optimize == FAST,
     }) });
 }
 

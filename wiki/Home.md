@@ -1,6 +1,6 @@
 # zipir
 
-zipir is a streaming compression library and command for Zig 0.16.0: gzip, zlib, raw DEFLATE, BGZF, and zstd, compressed and decompressed, plus tar archives read and written through gzip, zlib, BGZF and zstd, or plain.
+zipir is a streaming compression library and command for Zig 0.16 and 0.17: gzip, zlib, raw DEFLATE, BGZF, and zstd, compressed and decompressed, plus tar archives read and written through gzip, zlib, BGZF and zstd, or plain.
 
 Every `Decompressor` reads through a `std.Io.Reader` and every `Compressor` writes through a `std.Io.Writer`, their `reader` and `writer` fields. Each works in a fixed workspace the caller owns, allocates nothing, and starts no threads, so memory does not grow with input size, and a program can run as many streams in parallel as its memory allows, each in its own workspace.
 

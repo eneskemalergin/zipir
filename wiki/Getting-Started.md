@@ -1,6 +1,6 @@
 # Getting started
 
-One small file, one command at a time, with what each command prints, captured from a real run. zipir builds with Zig 0.16.0 and nothing else:
+One small file, one command at a time, with what each command prints, captured from a real run. zipir needs Zig 0.16 or 0.17 and nothing else:
 
 ```console
 $ zig version
@@ -9,7 +9,7 @@ $ zig version
 
 <!-- run: skip builds the repository, which the page's scratch folder does not hold -->
 ```console
-$ zig build -Doptimize=ReleaseFast
+$ zig build --release=fast
 $ ./zig-out/bin/zipir --version
 zipir 0.5.2
 ```

@@ -10,7 +10,7 @@
   <p>
     <a href="https://github.com/eneskemalergin/zipir/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/eneskemalergin/zipir/ci.yml?branch=main&amp;style=flat-square&amp;label=CI&amp;logo=githubactions" alt="CI status"></a>
     <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/version-0.5.2-2C8EBB?style=flat-square" alt="Version 0.5.2"></a>
-    <a href="https://ziglang.org/download/"><img src="https://img.shields.io/badge/Zig-0.16.0-F7A41D?style=flat-square&amp;logo=zig&amp;logoColor=white" alt="Zig 0.16.0"></a>
+    <a href="https://ziglang.org/download/"><img src="https://img.shields.io/badge/Zig-0.16%20and%200.17-F7A41D?style=flat-square&amp;logo=zig&amp;logoColor=white" alt="Zig 0.16 and 0.17"></a>
     <a href="#a-few-honest-tradeoffs"><img src="https://img.shields.io/badge/status-development-4B9D6E?style=flat-square" alt="Status: development"></a>
     <img src="https://img.shields.io/badge/dependencies-none-2D7D46?style=flat-square" alt="No external dependencies">
     <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-4B9D6E?style=flat-square" alt="MIT License"></a>
@@ -64,10 +64,10 @@ zipir lists, tests, and creates tar archives, but it does not extract them: writ
 
 ## Start
 
-Build with Zig 0.16.0 from the repository root:
+Build with Zig 0.16 or 0.17 from the repository root:
 
 ```sh
-zig build -Doptimize=ReleaseFast
+zig build --release=fast
 ./zig-out/bin/zipir compress input > input.gz
 ./zig-out/bin/zipir decompress input.gz > input.out
 ./zig-out/bin/zipir compress --format bgzf reads.fastq > reads.fastq.gz
