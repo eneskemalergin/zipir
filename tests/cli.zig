@@ -417,7 +417,7 @@ test "[cli] - [tar]: create, list, and test agree in every format, with the end-
     defer tmp.cleanup();
     try tmp.dir.createDirPath(io, "d/sub");
     try tmp.dir.writeFile(io, .{ .sub_path = "d/a.txt", .data = "hello\n" });
-    try tmp.dir.writeFile(io, .{ .sub_path = "d/sub/b", .data = "x" ** 700 });
+    try tmp.dir.writeFile(io, .{ .sub_path = "d/sub/b", .data = &@as([700]u8, @splat('x')) });
     try tmp.dir.symLink(io, "a.txt", "d/s", .{});
     for ([_][]const u8{ "d", "d/a.txt", "d/sub", "d/sub/b" }, [_]u32{ 0o755, 0o640, 0o700, 0o600 }) |path, mode| {
         try tmp.dir.setFilePermissions(io, path, @enumFromInt(mode), .{});

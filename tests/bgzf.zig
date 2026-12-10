@@ -176,7 +176,7 @@ test "[failure] - [bgzf decompressor]: an extra subfield that overruns XLEN is B
 }
 
 test "[edge] - [bgzf]: an empty extra subfield after BC is skipped, and such a block is not the EOF marker" {
-    const bytes = "\x1f\x8b\x08\x04\x00\x00\x00\x00\x00\xff\x0a\x00BC\x02\x00\x1f\x00ZZ\x00\x00\x03" ++ "\x00" ** 9;
+    const bytes = "\x1f\x8b\x08\x04\x00\x00\x00\x00\x00\xff\x0a\x00BC\x02\x00\x1f\x00ZZ\x00\x00\x03" ++ support.repeat("\x00", 9);
     const reader = try std.testing.allocator.create(bgzf.Decompressor);
     defer std.testing.allocator.destroy(reader);
     try std.testing.expectEqual(Summary{ .bytes = 0, .blocks = 1, .eof_marker = false }, try decode(reader, bytes, 3, .{}, ""));
@@ -508,7 +508,7 @@ test "[edge] - [bgzf compressor]: empty input is exactly the EOF marker, and a f
     const writer = try std.testing.allocator.create(bgzf.Compressor);
     defer std.testing.allocator.destroy(writer);
     var out: [140000]u8 = undefined;
-    try std.testing.expectEqualStrings("\x1f\x8b\x08\x04\x00\x00\x00\x00\x00\xff\x06\x00BC\x02\x00\x1b\x00\x03" ++ "\x00" ** 9, EOF);
+    try std.testing.expectEqualStrings("\x1f\x8b\x08\x04\x00\x00\x00\x00\x00\xff\x06\x00BC\x02\x00\x1b\x00\x03" ++ support.repeat("\x00", 9), EOF);
     try std.testing.expectEqualSlices(u8, EOF, try compress(writer, "", .{}, 1, &out));
     var plain: [bgzf.BLOCK_INPUT]u8 = undefined;
     var rng = std.Random.DefaultPrng.init(1717);
@@ -582,7 +582,7 @@ test "[unit] - [bgzf splitter]: line mode gives header lines their own blocks an
         .{ "@read\nACGT\n+\nIIII\n", &[_]usize{ 6, 12 } },
         .{ "plain text without a final newline", &[_]usize{34} },
         .{ "a\nb", &[_]usize{ 2, 1 } },
-        .{ "@h\n" ++ "x" ** (bgzf.BLOCK_INPUT - 1) ++ "\n@a\nb\n", &[_]usize{ 3, bgzf.BLOCK_INPUT, 5 } },
+        .{ "@h\n" ++ support.repeat("x", bgzf.BLOCK_INPUT - 1) ++ "\n@a\nb\n", &[_]usize{ 3, bgzf.BLOCK_INPUT, 5 } },
     };
     inline for (cases) |case| {
         var splitter: bgzf.BlockSplitter = .init(.lines);

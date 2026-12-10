@@ -156,7 +156,7 @@ test "[property] - [crc]: native and portable incremental paths match independen
     for ([_]usize{ 0, 1, 15, 63 }) |offset| {
         for ([_]usize{ 0, 1, 7, 8, 15, 16, 63, 64, 65, 127, 128, 4096 }) |length| {
             const data = bytes[offset..][0..length];
-            const expected = std.hash.crc.Crc32IsoHdlc.hash(data);
+            const expected = std.hash.Crc32.hash(data);
             for ([_]usize{ 1, 7, 63, 64, 65, 4096 }) |chunk| {
                 var native: u32 = 0xffffffff;
                 var portable: u32 = 0xffffffff;
@@ -180,7 +180,7 @@ test "[property] - [crc]: every length up to 300 at every 16-byte alignment matc
     var random = std.Random.DefaultPrng.init(0x5407);
     random.fill(&bytes);
     for (0..16) |offset| {
-        var oracle = std.hash.crc.Crc32IsoHdlc.init();
+        var oracle = std.hash.Crc32.init();
         for (0..301) |length| {
             const data = bytes[offset..][0..length];
             const expected = oracle.final();
@@ -204,11 +204,11 @@ test "[property] - [crc]: fused copies preserve bytes, incremental CRC and exact
     random.fill(&bytes);
     for ([_]usize{ 0, 1, 7, 15, 31, 63 }) |prefix| {
         for ([_]usize{ 0, 1, 7, 8, 15, 16, 31, 32, 63, 64, 65, 79, 80, 127, 128, 129, 255, 256, 4096, 8192 }) |length| {
-            const expected = std.hash.crc.Crc32IsoHdlc.hash(bytes[0 .. prefix + length]);
+            const expected = std.hash.Crc32.hash(bytes[0 .. prefix + length]);
             for ([_]usize{ 1, 7, 63, 64, 65, 511, 8192 }) |chunk| {
                 @memset(&copied, 0xa5);
                 const start = 64 - prefix;
-                var value = std.hash.crc.Crc32IsoHdlc.hash(bytes[0..prefix]) ^ 0xffffffff;
+                var value = std.hash.Crc32.hash(bytes[0..prefix]) ^ 0xffffffff;
                 var i: usize = 0;
                 while (i < length) {
                     const n = @min(chunk, length - i);

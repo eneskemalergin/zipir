@@ -55,7 +55,7 @@ const Node = struct { count: u32, parent: u16 = 0, symbol: u8 = 0, bits: u8 = 0 
 
 pub const HufCode = struct {
     code: [256]u16 = undefined,
-    bits: [256]u8 = [_]u8{0} ** 256,
+    bits: [256]u8 = @splat(0),
     max_symbol: u8 = 0,
     log: u5 = 0,
 };
@@ -111,8 +111,8 @@ pub fn buildHuffman(code: *HufCode, count: *const [256]u32, max_symbol: u8, max_
     }
     for (0..non_null + 1) |s| huff[s].bits = huff[huff[s].parent].bits + 1;
     const log = setMaxHeight(huff, non_null, max_bits);
-    var per_rank = [_]u16{0} ** (HUF_LOG_MAX + 2);
-    var val_rank = [_]u16{0} ** (HUF_LOG_MAX + 2);
+    var per_rank: [HUF_LOG_MAX + 2]u16 = @splat(0);
+    var val_rank: [HUF_LOG_MAX + 2]u16 = @splat(0);
     for (huff[0 .. non_null + 1]) |nd| per_rank[nd.bits] += 1;
     var min: u16 = 0;
     var r: usize = log;
@@ -121,8 +121,8 @@ pub fn buildHuffman(code: *HufCode, count: *const [256]u32, max_symbol: u8, max_
         min += per_rank[r];
         min >>= 1;
     }
-    code.bits = [_]u8{0} ** 256;
-    var present = [_]u64{0} ** 4;
+    code.bits = @splat(0);
+    var present: [4]u64 = @splat(0);
     for (huff[0 .. non_null + 1]) |nd| {
         code.bits[nd.symbol] = nd.bits;
         present[nd.symbol >> 6] |= @as(u64, 1) << @intCast(nd.symbol & 63);
@@ -149,7 +149,7 @@ fn bucketOf(c: u32) usize {
 }
 
 fn sortNodes(nodes: []Node, count: []const u32) usize {
-    var size = [_]u16{0} ** BUCKETS;
+    var size: [BUCKETS]u16 = @splat(0);
     var used: usize = 0;
     for (count) |c| {
         if (c == 0) continue;
@@ -211,7 +211,7 @@ fn setMaxHeight(huff: []Node, last: usize, target: u32) u32 {
     while (huff[@intCast(n)].bits == target) n -= 1;
     total >>= @intCast(largest - target);
     const none: u32 = 0xF0F0F0F0;
-    var rank_last = [_]u32{none} ** (HUF_LOG_MAX + 2);
+    var rank_last: [HUF_LOG_MAX + 2]u32 = @splat(none);
     var current: u32 = target;
     var pos: isize = n;
     while (pos >= 0) : (pos -= 1) {
@@ -288,7 +288,7 @@ pub fn writeHuffmanTable(out: []u8, code: *const HufCode) ?usize {
 
 fn compressWeights(out: []u8, weights: []const u8) ?usize {
     if (weights.len <= 1) return null;
-    var count = [_]u32{0} ** (entropy.HUF_MAX_LOG + 1);
+    var count: [entropy.HUF_MAX_LOG + 1]u32 = @splat(0);
     var max_symbol: u32 = 0;
     var most: u32 = 0;
     for (weights) |w| {

@@ -5,7 +5,8 @@
 const std = @import("std");
 const zipir = @import("zipir");
 
-const TEXT = "zipir from an outside package\n" ** 3000;
+const LINE = "zipir from an outside package\n";
+const TEXT: *const [LINE.len * 3000]u8 = @ptrCast(&@as([3000][LINE.len]u8, @splat(LINE.*)));
 
 fn roundTrip(comptime format: zipir.Format, preset: zipir.Preset) !void {
     const allocator = std.testing.allocator;

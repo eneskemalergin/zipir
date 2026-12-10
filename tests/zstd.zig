@@ -8,6 +8,7 @@ const std = @import("std");
 const support = @import("support.zig");
 const zipir = @import("zipir");
 const zstd = zipir.zstd;
+const repeat = support.repeat;
 
 const MIXED = @embedFile("data/synthetic/zstd-mixed.plain");
 const MIXED_FRAMES = [_][]const u8{
@@ -862,7 +863,7 @@ test "[edge] - [zstd round trip]: a frame past 4 GiB round-trips at every preset
     const lead = support.pick(u64, 1 << 20, (4 << 30) - (8 << 20), (4 << 30) - (8 << 20));
     const tail = try makePlain(allocator, support.pick(usize, 40_000, 12 << 20, 12 << 20));
     defer allocator.free(tail);
-    const zeros = [_]u8{0} ** (1 << 17);
+    const zeros: [1 << 17]u8 = @splat(0);
     const pair = try Pair.init();
     defer pair.deinit();
     for ([_]zipir.Preset{ .fast, .even, .dense }) |preset| {
@@ -1027,7 +1028,7 @@ test "[failure] - [zstd]: each damaged header and block field fails with its err
         .{ frame("\x21\x07\x01" ++ raw_a), error.DictionaryUnsupported },
         .{ frame("\x20\x01\x07\x00\x00"), error.BadBlock },
         .{ frame("\x20\x02" ++ raw_a), error.ContentSizeMismatch },
-        .{ frame("\x00\x00\x09\x20\x00" ++ "A" ** 1025), error.BadBlock },
+        .{ frame("\x00\x00\x09\x20\x00" ++ repeat("A", 1025)), error.BadBlock },
         .{ frame("\x24\x01" ++ raw_a ++ "\x00\x00\x00\x00"), error.ChecksumMismatch },
         .{ frame("\x20\x01" ++ raw_a) ++ "junk", error.TrailingData },
         .{ frame("\x20\x10\x4d\x00\x00\x00\x01\x80\xfa\xff\x0f\x00\x00\x01"), error.BadSequences },
@@ -1054,7 +1055,8 @@ test "[edge] - [zstd]: the format's errata and permissive-decoder frames decode 
         try std.testing.expectEqual(@as(anyerror, case[1]), sliceError(case[0], 64));
         try std.testing.expectEqual(@as(anyerror, case[1]), readerError(case[0], .{}));
     }
-    const tiny_fse = "\xf3" ** 5 ++ "\xf1" ** 5 ++ "\xf0" ** 5 ++ "\xec" ** 5 ++ "\xeb" ** 5 ++ "\xc6" ** 4 ++ "\xc5\xc7\xf0\x9d\x43\x00\x00\x00\xe0\xe0";
+    const tiny_fse = repeat("\xf3", 5) ++ repeat("\xf1", 5) ++ repeat("\xf0", 5) ++ repeat("\xec", 5) ++ repeat("\xeb", 5) ++
+        repeat("\xc6", 4) ++ "\xc5\xc7\xf0\x9d\x43\x00\x00\x00\xe0\xe0";
     const valid = comptime .{
         .{ frame("\x00\x00\x1d\x00\x00\x00\x80\x00"), "" },
         .{ frame("\x00\x00\x15\x00\x00\x00\x00"), "" },

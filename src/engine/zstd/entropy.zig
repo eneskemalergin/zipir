@@ -88,7 +88,7 @@ pub const FSE_MIN_LOG = 5;
 
 pub fn readNCount(norm: []i16, max_symbol: *u32, table_log: *u32, max_log: u5, src: []const u8) Error!usize {
     if (src.len < 8) {
-        var padded = [_]u8{0} ** 8;
+        var padded: [8]u8 = @splat(0);
         @memcpy(padded[0..src.len], src);
         const n = try readNCountBody(norm, max_symbol, table_log, max_log, &padded);
         if (n > src.len) return error.Corrupt;
@@ -314,7 +314,8 @@ pub noinline fn buildSeq(comptime kind: Kind, table: []Seq, norm: []const i16, m
             next[s] += 1;
             const nb: u5 = @intCast(table_log - (31 - @clz(x)));
             const next_state: u64 = (x << nb) - size;
-            table[u + k] = @bitCast(words[s] | (next_state << comptime seqShift("next_state")) | (@as(u64, nb) << comptime seqShift("nb_bits")));
+            const cell: *align(@alignOf(Seq)) u64 = @ptrCast(&table[u + k]);
+            cell.* = words[s] | (next_state << comptime seqShift("next_state")) | (@as(u64, nb) << comptime seqShift("nb_bits"));
         }
     }
 }
@@ -373,7 +374,7 @@ pub fn readWeights(weights: *[256]u8, count: *u32, src: []const u8) Error!Weight
         if (size + 1 > src.len) return error.Corrupt;
         out_len = try decodeWeights(weights[0..255], src[1..][0..size]);
     }
-    var lanes = [_][16]u32{[_]u32{0} ** 16} ** 4;
+    var lanes: [4][16]u32 = @splat(@splat(0));
     var high: u8 = 0;
     var n: usize = 0;
     while (n + 4 <= out_len) : (n += 4) {
@@ -488,9 +489,9 @@ pub fn preferX2(size: usize, compressed: usize) bool {
 pub noinline fn buildX1(table: *Huffman, weights: *const [256]u8, count: u32, table_log: u5, rank: *const [HUF_MAX_LOG + 1]u32) HufTable {
     const log: u5 = @max(table_log, HUF_FAST_LOG);
     const scale: u5 = log - table_log;
-    var start = [_]u32{0} ** (HUF_MAX_LOG + 2);
+    var start: [HUF_MAX_LOG + 2]u32 = @splat(0);
     var next: u32 = 0;
-    var first = [_]u32{0} ** (HUF_MAX_LOG + 2);
+    var first: [HUF_MAX_LOG + 2]u32 = @splat(0);
     var placed: u32 = 0;
     for (1..@as(usize, table_log) + 1) |w| {
         start[w] = next;
@@ -558,7 +559,7 @@ pub fn buildX2(table: *Huffman, weights: *const [256]u8, count: u32, table_log: 
     const target: u32 = if (table_log <= HUF_FAST_LOG) HUF_FAST_LOG else HUF_MAX_LOG;
     var max_w: u32 = table_log;
     while (rank[max_w] == 0) max_w -= 1;
-    var start0 = [_]u32{0} ** (HUF_MAX_LOG + 3);
+    var start0: [HUF_MAX_LOG + 3]u32 = @splat(0);
     const rank_start = start0[1..];
     var next: u32 = 0;
     for (1..max_w + 1) |w| {

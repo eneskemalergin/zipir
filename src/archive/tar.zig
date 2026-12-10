@@ -423,7 +423,7 @@ const BLOCK = 512;
 
 const HEADER_ROOM = 3 * BLOCK + 2 * (MAX_NAME + 1);
 
-const ZEROS = [_]u8{0} ** (2 * BLOCK);
+const ZEROS: [2 * BLOCK]u8 = @splat(0);
 
 const Section = enum { header, data, skip, long_name, long_link, pax, end, after_end };
 

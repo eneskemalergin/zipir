@@ -5,6 +5,7 @@ const std = @import("std");
 const support = @import("support.zig");
 const zipir = @import("zipir");
 const tar = zipir.tar;
+const repeat = support.repeat;
 
 const GNU = @embedFile("data/synthetic/tar-gnu.tar");
 const PAX = @embedFile("data/synthetic/tar-pax.tar");
@@ -62,8 +63,8 @@ fn binPattern() [1000]u8 {
 }
 
 fn expectedTree(out: *std.Io.Writer) !void {
-    const long_name = "d/" ++ "n" ** 120 ++ ".txt";
-    const long_link = "t" ** 120;
+    const long_name = "d/" ++ repeat("n", 120) ++ ".txt";
+    const long_link = repeat("t", 120);
     try out.print("directory 0 755 {d} d/|;", .{MTIME});
     try out.print("file 6 644 {d} d/a.txt|hello\n;", .{MTIME});
     try out.print("file 1000 644 {d} d/bin|{s};", .{ MTIME, &binPattern() });
@@ -101,7 +102,7 @@ test "[integration] - [tar reader]: GNU and pax archives of every kind give GNU 
         try std.testing.expectEqual(tar.Summary{ .entries = 9, .end_marker = true }, result.summary);
     }
     const ustar = try transcribe(USTAR, USTAR.len, &storage);
-    try std.testing.expectEqualStrings(std.fmt.comptimePrint("file 6 644 {d} d/a.txt|hello\n;symlink 0 777 {d} d/sym -> a.txt|;file 6 644 {d} {s}/{s}|split\n;", .{ MTIME, MTIME, MTIME, "p" ** 60, "q" ** 60 }), ustar.transcript);
+    try std.testing.expectEqualStrings(std.fmt.comptimePrint("file 6 644 {d} d/a.txt|hello\n;symlink 0 777 {d} d/sym -> a.txt|;file 6 644 {d} {s}/{s}|split\n;", .{ MTIME, MTIME, MTIME, repeat("p", 60), repeat("q", 60) }), ustar.transcript);
 }
 
 test "[integration] - [tar reader]: devices, a global header, a pax size, and base-256 numbers read as tarfile wrote them" {
@@ -223,7 +224,7 @@ test "[edge] - [tar reader]: skipped entries get no data and still end" {
     var storage: [8192]u8 = undefined;
     var visitor: Transcript = .{ .out = .fixed(&storage), .skip = true };
     _ = try read(USTAR, 512, &visitor, .{ .name = &name, .link = &link });
-    try std.testing.expectEqualStrings(std.fmt.comptimePrint("file 6 644 {d} d/a.txt|;symlink 0 777 {d} d/sym -> a.txt|;file 6 644 {d} {s}/{s}|;", .{ MTIME, MTIME, MTIME, "p" ** 60, "q" ** 60 }), visitor.out.buffered());
+    try std.testing.expectEqualStrings(std.fmt.comptimePrint("file 6 644 {d} d/a.txt|;symlink 0 777 {d} d/sym -> a.txt|;file 6 644 {d} {s}/{s}|;", .{ MTIME, MTIME, MTIME, repeat("p", 60), repeat("q", 60) }), visitor.out.buffered());
 }
 
 test "[failure] - [tar reader]: a stream cut anywhere but a block boundary between entries is Truncated" {
@@ -367,10 +368,10 @@ fn entry(name: []const u8, kind: tar.Kind, size: u64, link: []const u8) tar.Entr
     return .{ .name = name, .link_name = link, .kind = kind, .size = size, .mode = if (kind == .symlink) 0o777 else 0o644, .mtime = 12345 };
 }
 
-const LONG = "l/" ++ "x" ** 298;
-const LONG_TARGET = "y" ** 200;
-const SPLIT = "p" ** 60 ++ "/" ++ "q" ** 60;
-const EXACT = "e" ** 100;
+const LONG = "l/" ++ repeat("x", 298);
+const LONG_TARGET = repeat("y", 200);
+const SPLIT = repeat("p", 60) ++ "/" ++ repeat("q", 60);
+const EXACT = repeat("e", 100);
 
 fn sampleFiles() [9]File {
     const S = struct {
@@ -478,8 +479,8 @@ test "[unit] - [tar writer]: every header has the POSIX magic, owner 0 without n
         const block = archive[at..][0..512];
         if (!tar.isHeader(block)) continue;
         headers += 1;
-        try std.testing.expectEqualStrings("0000000\x00" ** 2, block[108..124]);
-        try std.testing.expectEqualStrings("ustar\x0000" ++ "\x00" ** 64 ++ "0000000\x00" ** 2, block[257..345]);
+        try std.testing.expectEqualStrings(repeat("0000000\x00", 2), block[108..124]);
+        try std.testing.expectEqualStrings("ustar\x0000" ++ repeat("\x00", 64) ++ repeat("0000000\x00", 2), block[257..345]);
         if (std.mem.startsWith(u8, block, "././@LongLink")) try std.testing.expectEqualStrings("0000000\x00", block[100..108]);
     }
     try std.testing.expectEqual(files.len + 2, headers);
@@ -487,8 +488,11 @@ test "[unit] - [tar writer]: every header has the POSIX magic, owner 0 without n
 
 test "[edge] - [tar writer]: a long name is split at a slash where both parts fit, and else gets blocks of its own" {
     const cases = .{
-        .{ "p" ** 155 ++ "/" ++ "q" ** 100, 1 }, .{ "p" ** 156 ++ "/" ++ "q" ** 99, 3 }, .{ "p" ** 154 ++ "/" ++ "q" ** 101, 3 },
-        .{ "p" ** 120 ++ "/q", 1 },              .{ "p" ** 120 ++ "/", 3 },
+        .{ repeat("p", 155) ++ "/" ++ repeat("q", 100), 1 },
+        .{ repeat("p", 156) ++ "/" ++ repeat("q", 99), 3 },
+        .{ repeat("p", 154) ++ "/" ++ repeat("q", 101), 3 },
+        .{ repeat("p", 120) ++ "/q", 1 },
+        .{ repeat("p", 120) ++ "/", 3 },
     };
     inline for (cases) |case| {
         var out: [4096]u8 = undefined;
@@ -525,20 +529,21 @@ test "[failure] - [tar writer]: a short source, a long name, an unsupported kind
     try std.testing.expectError(error.SourceTooShort, writer.finish());
     try std.testing.expectError(error.ReadFailed, writer.reader.readSliceShort(&out));
     const bad = [_]File{
-        .{ .entry = entry("n" ** (tar.MAX_NAME + 1), .file, 0, "") },
-        .{ .entry = entry("l", .symlink, 0, "t" ** (tar.MAX_NAME + 1)) },
+        .{ .entry = entry(repeat("n", tar.MAX_NAME + 1), .file, 0, "") },
+        .{ .entry = entry("l", .symlink, 0, repeat("t", tar.MAX_NAME + 1)) },
         .{ .entry = entry("fifo", .fifo, 0, "") },
     };
     for (bad, [_]anyerror{ error.NameTooLong, error.NameTooLong, error.UnsupportedEntry }) |file, expected| {
         try std.testing.expectError(expected, writeArchive(&.{file}, &.{}, out.len, .{}, &out));
     }
-    const longest = [_]File{.{ .entry = entry("n" ** tar.MAX_NAME, .symlink, 0, "t" ** tar.MAX_NAME) }};
+    const longest = [_]File{.{ .entry = entry(repeat("n", tar.MAX_NAME), .symlink, 0, repeat("t", tar.MAX_NAME)) }};
     var storage: [16384]u8 = undefined;
     var name: [tar.MAX_NAME]u8 = undefined;
     var link: [tar.MAX_NAME]u8 = undefined;
     var visitor: Transcript = .{ .out = .fixed(&storage) };
     _ = try read(try writeArchive(&longest, &.{}, out.len, .{}, &out), 512, &visitor, .{ .name = &name, .link = &link });
-    try std.testing.expectEqualStrings("symlink 0 777 0 " ++ "n" ** tar.MAX_NAME ++ " -> " ++ "t" ** tar.MAX_NAME ++ "|;", visitor.out.buffered());
+    const expected = "symlink 0 777 0 " ++ repeat("n", tar.MAX_NAME) ++ " -> " ++ repeat("t", tar.MAX_NAME) ++ "|;";
+    try std.testing.expectEqualStrings(expected, visitor.out.buffered());
     const compressor = try std.testing.allocator.create(zipir.Compressor(.gzip));
     defer std.testing.allocator.destroy(compressor);
     var broken: Files = .{ .files = &files, .fail_at = 3 };

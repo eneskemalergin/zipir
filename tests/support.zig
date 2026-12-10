@@ -15,6 +15,10 @@ pub fn pick(comptime T: type, unit: T, full: T, long: T) T {
     };
 }
 
+pub inline fn repeat(comptime bytes: []const u8, comptime n: usize) *const [bytes.len * n]u8 {
+    return comptime @ptrCast(&@as([n][bytes.len]u8, @splat(bytes[0..bytes.len].*)));
+}
+
 pub const Source = struct {
     reader: std.Io.Reader,
     bytes: []const u8,
@@ -170,18 +174,18 @@ pub fn expectDataError(comptime Documented: type, err: anyerror) !void {
         error.ReadFailed, error.InputBufferTooSmall, error.PeekTooLarge, error.WriteFailed => return err,
         else => {},
     }
-    for (@typeInfo(Documented).error_set.?) |e| {
-        if (std.mem.eql(u8, e.name, @errorName(err))) return;
+    for (std.meta.tags(Documented)) |documented| {
+        if (err == documented) return;
     }
     return err;
 }
 
 pub fn expectErrorNames(comptime Set: type, expected: []const []const u8) !void {
-    const actual = @typeInfo(Set).error_set.?;
+    const actual = std.meta.fieldNames(Set);
     try std.testing.expectEqual(expected.len, actual.len);
     for (expected) |name| {
-        for (actual) |err| {
-            if (std.mem.eql(u8, err.name, name)) break;
+        for (actual) |other| {
+            if (std.mem.eql(u8, other, name)) break;
         } else return error.MissingError;
     }
 }

@@ -23,6 +23,7 @@ test {
 const Smith = std.testing.Smith;
 const LIMIT = 1 << 20;
 const bgzf = zipir.bgzf;
+const repeat = support.repeat;
 
 const STREAMS = &[_][]const u8{
     fixtures.short6,
@@ -248,7 +249,7 @@ fn blocks(_: void, smith: *Smith) anyerror!void {
 test "[fuzz] - [bgzf blocks]: a block decodes as its gzip member, in both block calls, damaged or not" {
     try std.testing.fuzz({}, blocks, .{ .corpus = &.{
         encodeSeed("ACGT\n", &.{ 15, 0, 0 }),
-        encodeSeed("A" ** 300, &.{ 3, 1, 1, 20, 2 }),
+        encodeSeed(repeat("A", 300), &.{ 3, 1, 1, 20, 2 }),
         encodeSeed("", &.{ 0, 2, 0 }),
     } });
 }
@@ -291,9 +292,9 @@ fn tables(_: void, smith: *Smith) anyerror!void {
 test "[fuzz] - [deflate tables]: zipir and std's flate decode to the same bytes where both succeed" {
     try std.testing.fuzz({}, tables, .{ .corpus = &.{
         encodeSeed("ACGT\nACGA\n", &.{ 1, 1, 0, 0, 0, 300 }),
-        encodeSeed("abc" ** 40, &.{ 0, 2, 1, 9, 5, 0 }),
+        encodeSeed(repeat("abc", 40), &.{ 0, 2, 1, 9, 5, 0 }),
         encodeSeed("", &.{ 1, 0, 0 }),
-        encodeSeed("ACGTTGCA\n" ** 222, &([_]u64{1} ** 9 ++ [_]u64{ 1, 0, 0 })),
+        encodeSeed(repeat("ACGTTGCA\n", 222), &(@as([9]u64, @splat(1)) ++ [_]u64{ 1, 0, 0 })),
     } });
 }
 
@@ -470,11 +471,11 @@ fn roundTrips(_: void, smith: *Smith) anyerror!void {
 
 test "[fuzz] - [compressors]: any plaintext, preset, and write size round-trips in every format" {
     try std.testing.fuzz({}, roundTrips, .{ .corpus = &.{
-        encodeSeed("ACGT\n" ** 20, &.{ 1, 1, 0, 0, 7, 0 }),
-        encodeSeed("\x00\xff" ** 100, &.{ 0, 1, 64, 1 }),
+        encodeSeed(repeat("ACGT\n", 20), &.{ 1, 1, 0, 0, 7, 0 }),
+        encodeSeed(repeat("\x00\xff", 100), &.{ 0, 1, 64, 1 }),
         encodeSeed("", &.{ 2, 1, 2 }),
-        encodeSeed("ACGT\n" ** 20, &.{ 1, 0, 2, 70_000, 3 }),
-        encodeSeed("ACGT\n" ** 20, &.{ 0, 1, 33, 4, 1 }),
+        encodeSeed(repeat("ACGT\n", 20), &.{ 1, 0, 2, 70_000, 3 }),
+        encodeSeed(repeat("ACGT\n", 20), &.{ 0, 1, 33, 4, 1 }),
     } });
 }
 

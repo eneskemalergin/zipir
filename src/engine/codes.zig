@@ -17,7 +17,7 @@ pub const FIXED_LIT_LENS: [288]u4 = blk: {
     @memset(lengths[280..288], 8);
     break :blk lengths;
 };
-pub const FIXED_DIST_LENS = [_]u4{5} ** 32;
+pub const FIXED_DIST_LENS: [32]u4 = @splat(5);
 
 pub fn bitReverse(code: u16, n: u4) u16 {
     if (n == 0) return 0;
@@ -25,11 +25,11 @@ pub fn bitReverse(code: u16, n: u4) u16 {
 }
 
 pub fn buildCodes(lens: []const u4, codes: []u16, kind: enum { codes, symbols }) !void {
-    var bl_count: [16]u16 = .{0} ** 16;
+    var bl_count: [16]u16 = @splat(0);
     for (lens) |code_len| {
         if (code_len != 0) bl_count[code_len] += 1;
     }
-    var next_code: [16]u16 = .{0} ** 16;
+    var next_code: [16]u16 = @splat(0);
     var code: u32 = 0;
     var left: i32 = 1;
     for (1..16) |bit_len| {

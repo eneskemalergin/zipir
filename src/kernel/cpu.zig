@@ -26,9 +26,9 @@ pub inline fn has(comptime wanted: Features) bool {
 
 fn guaranteed(comptime wanted: Features) bool {
     if (builtin.cpu.arch != .x86_64) return false;
-    for (std.meta.fields(Features)) |field| {
-        if (field.type != bool or !@field(wanted, field.name)) continue;
-        if (!std.Target.x86.featureSetHas(builtin.cpu.features, @field(std.Target.x86.Feature, field.name))) return false;
+    for (std.meta.fieldNames(Features)) |name| {
+        if (@TypeOf(@field(wanted, name)) != bool or !@field(wanted, name)) continue;
+        if (!std.Target.x86.featureSetHas(builtin.cpu.features, @field(std.Target.x86.Feature, name))) return false;
     }
     return true;
 }

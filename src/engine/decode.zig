@@ -447,7 +447,7 @@ fn SessionOf(comptime Check: type, comptime mode: loop.Pairs) type {
             const hdist = ((counts >> 5) & 31) + 1;
             const hclen = (counts >> 10) + 4;
             if (hlit > 286 or hdist > 30) return error.BadHuffman;
-            var clens: [19]u4 = .{0} ** 19;
+            var clens: [19]u4 = @splat(0);
             try br.need(3 * hclen);
             var packed_lens = br.bits;
             for (CLEN_ORDER[0..hclen]) |symbol| {

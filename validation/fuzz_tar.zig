@@ -268,7 +268,7 @@ const Gen = struct {
     rng: std.Random,
     pool: Pool,
     out: Builder,
-    features: Features = .initEmpty(),
+    features: Features = .empty,
     model: [MAX_ENTRIES]Expected = undefined,
     count: usize = 0,
     failure: ?tar.Error = null,
@@ -735,21 +735,21 @@ pub fn archives(features: *Features, smith: Choices) anyerror!void {
 }
 
 fn fuzzArchives(_: void, smith: *Smith) anyerror!void {
-    var features: Features = .initEmpty();
+    var features: Features = .empty;
     try archives(&features, .{ .smith = smith });
 }
 
 test "[fuzz] - [tar archives]: every encoding reads back as its model, and damage ends in a documented error" {
-    try std.testing.fuzz({}, fuzzArchives, .{ .corpus = &.{ "", "\x01" ** 64, "\xff" ** 64 } });
+    try std.testing.fuzz({}, fuzzArchives, .{ .corpus = &.{ "", support.repeat("\x01", 64), support.repeat("\xff", 64) } });
 }
 
 test "[property] - [tar archives]: a seeded sweep reaches every encoding, and every archive reads back as its model" {
-    var features: Features = .initEmpty();
+    var features: Features = .empty;
     var prng = std.Random.DefaultPrng.init(0x7a12_0333);
     for (0..support.pick(usize, 500, 2000, 30000)) |_| {
         try archives(&features, .{ .rng = prng.random() });
     }
-    var missing = Features.initFull();
+    var missing = Features.full;
     missing.setIntersection(features.complement());
     var it = missing.iterator();
     while (it.next()) |feature| std.debug.print("tar sweep did not reach {t}\n", .{feature});
