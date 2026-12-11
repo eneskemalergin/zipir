@@ -106,6 +106,37 @@ test "[property] - [writer]: one-byte writes and window-sized inputs give the sa
     }
 }
 
+test "[property] - [compress bound]: a stream fits a buffer of its bound, and noise fills the whole of it" {
+    const allocator = std.testing.allocator;
+    const few = [_]usize{ 0, 1, 4_096, 65_536, 131_073 };
+    const all = [_]usize{ 0, 1, 2, 255, 4_096, 32_767, 32_768, 32_769, 65_535, 65_536, 65_537, 98_305, 131_071, 131_072, 131_073, 196_608, 262_144, 1_048_577 };
+    const sizes = support.pick([]const usize, &few, &all, &all);
+    const mixed = try makePlain(allocator, sizes[sizes.len - 1]);
+    defer allocator.free(mixed);
+    const noise = try allocator.alloc(u8, mixed.len);
+    defer allocator.free(noise);
+    var random = std.Random.DefaultPrng.init(122);
+    random.fill(noise);
+    inline for (FORMATS) |format| {
+        const compressBound = @field(zipir, @tagName(format)).compressBound;
+        try std.testing.expectEqual(std.math.maxInt(usize), compressBound(std.math.maxInt(usize)));
+        const encoder = try allocator.create(zipir.Compressor(format));
+        defer allocator.destroy(encoder);
+        for (sizes) |len| {
+            const room = try allocator.alloc(u8, compressBound(len));
+            defer allocator.free(room);
+            for (PRESETS) |preset| for ([_][]const u8{ noise[0..len], mixed[0..len] }) |plain| {
+                var out: std.Io.Writer = .fixed(room);
+                try encoder.init(&out, .{ .preset = preset });
+                try encoder.writer.writeAll(plain);
+                try std.testing.expectEqual(@as(u64, len), try encoder.finish());
+                const full = if (format == .zstd) len >= 1 and len <= 65_791 else len == 65_536;
+                if (full and plain.ptr == noise.ptr) try std.testing.expectEqual(room.len, out.end);
+            };
+        }
+    }
+}
+
 test "[edge] - [writer]: a contiguous request of 32 KiB fits at every fill" {
     const allocator = std.testing.allocator;
     const plain = try makePlain(allocator, 131_072 + 32_768);

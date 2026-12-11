@@ -521,6 +521,48 @@ test "[edge] - [bgzf compressor]: empty input is exactly the EOF marker, and a f
     }
 }
 
+test "[property] - [compress bound]: lines cut into the most blocks stay within it, at every preset" {
+    const allocator = std.testing.allocator;
+    const writer = try allocator.create(bgzf.Compressor);
+    defer allocator.destroy(writer);
+    const line = bgzf.BLOCK_INPUT + 1;
+    const noise = try allocator.alloc(u8, 4 + 4 * line);
+    defer allocator.free(noise);
+    var rng = std.Random.DefaultPrng.init(1719);
+    const r = rng.random();
+    r.bytes(noise);
+    std.mem.replaceScalar(u8, noise, '\n', 0);
+    const plain = try allocator.dupe(u8, noise);
+    defer allocator.free(plain);
+    const out = try allocator.alloc(u8, bgzf.compressBound(plain.len));
+    defer allocator.free(out);
+    var sizes: [64]u32 = undefined;
+    @memcpy(plain[0..3], "@\n\n");
+    for ([_]zipir.Preset{ .fast, .even, .dense }, 1..) |preset, lines| {
+        plain[2 + lines * line] = '\n';
+        const len = 4 + lines * line;
+        const stream = try compress(writer, plain[0..len], .{ .split = .lines, .preset = preset }, len, out);
+        try std.testing.expectEqual(2 * lines + 3, (try blockSizes(stream, &sizes)).len - 1);
+        try std.testing.expect(stream.len <= bgzf.compressBound(len));
+    }
+    try std.testing.expectEqual(EOF.len, bgzf.compressBound(0));
+    try std.testing.expectEqual(std.math.maxInt(usize), bgzf.compressBound(std.math.maxInt(usize)));
+    for (0..support.pick(usize, 4, 400, 4000)) |_| {
+        @memcpy(plain, noise);
+        var at: usize = 0;
+        while (true) {
+            const start = at;
+            at += ([_]usize{ 1, 2, 3, line - 2, line - 1, line, line + 1 })[r.uintLessThan(usize, 7)];
+            if (at > plain.len) break;
+            if (r.boolean()) plain[start] = '#';
+            plain[at - 1] = '\n';
+        }
+        const len = r.uintAtMost(usize, plain.len);
+        const stream = try compress(writer, plain[0..len], .{ .split = .lines, .preset = .fast }, len + 1, out);
+        try std.testing.expect(stream.len <= bgzf.compressBound(len));
+    }
+}
+
 test "[property] - [bgzf compressor]: output decodes with the BGZF and gzip readers at every preset and block edge" {
     const writer = try std.testing.allocator.create(bgzf.Compressor);
     defer std.testing.allocator.destroy(writer);

@@ -21,6 +21,7 @@ Each of `zipir.gzip`, `zipir.zlib`, and `zipir.deflate` declares:
 - `Compressor`: `init(self, output: *std.Io.Writer, options: CompressOptions) CompressError!void`; field `writer: std.Io.Writer`; `finish(self) CompressError!u64` returns the number of plain bytes.
 - `CompressOptions`: `preset: Preset = .even`.
 - `CompressError`: `std.Io.Writer.Error`.
+- `compressBound(len: usize) usize`: the most bytes a stream of `len` plain bytes takes, at every preset and whatever the write sizes, as long as `writer.flush()` is not used. It is `len`, 5 bytes for each 32 KiB begun, and the header and trailer (18 bytes for gzip, 6 for zlib). It also works at compile time, and it stops at the largest `usize` instead of wrapping.
 
 Every decoder can fail with `Truncated`, `BadHuffman`, `BadSymbol`, `BadDistance`, `BadStored`, `BadBlock`, `OutputLimitExceeded`, or the input's `ReadFailed`, and with `TrailingData` under `.reject`. The formats add:
 
@@ -44,6 +45,7 @@ Every decoder can fail with `Truncated`, `BadHuffman`, `BadSymbol`, `BadDistance
 - `Compressor`: `init(self, output, options) std.Io.Writer.Error!void`, `writer`, `err: ?CompressError`, `finish(self) std.Io.Writer.Error!Totals`.
 - `CompressOptions`: `preset: Preset = .even`, `split: Split = .fill`, `index: ?*IndexBuilder = null`. `CompressError`: `error{ WriteFailed, IndexFull }`. `Totals`: `uncompressed: u64`, `compressed: u64`.
 - `Split`: `enum { fill, lines }`. `.lines` gives the block boundaries of `bgzip` 1.24 on text.
+- `compressBound(len: usize) usize`: as above, for a whole file with its EOF marker and either `split`.
 - `VirtualOffset`: `packed struct(u64) { uoffset: u16, coffset: u48 }`.
 - `scan(reader, options: ScanOptions) Scanner`; `Scanner.next() DecompressError!?Block`; `Block`: `coffset: u64`, `size: u32`, `data_size: u32`; `ScanOptions`: `trailing_data`, `require_eof_marker`. The scanner reads block headers and trailers without decoding.
 - `BlockDecoder`: `decodeBlock(self, block: []const u8, out: *[MAX_BLOCK]u8) DecompressError!usize` decodes one whole block and writes `out` only once the block's checks pass. `decodeBlockInto(self, block, out)` decodes the same block straight into `out`, without the copy, and leaves `out` unspecified after an error.
@@ -54,7 +56,7 @@ Every decoder can fail with `Truncated`, `BadHuffman`, `BadSymbol`, `BadDistance
 
 ## zstd
 
-`zipir.zstd` has the shared shape above, `Decompressor`, `DecompressOptions`, `DecompressError`, `Compressor`, `CompressOptions`, `CompressError`, and a `SliceDecoder`:
+`zipir.zstd` has the shared shape above, `Decompressor`, `DecompressOptions`, `DecompressError`, `Compressor`, `CompressOptions`, `CompressError`, `compressBound`, and a `SliceDecoder`:
 
 - `Decompressor` reads every frame of the input in turn and skips skippable frames. Its window cap is 8 MiB: a frame that declares a larger window is `WindowTooLarge`. The workspace holds the cap plus three blocks, and a frame touches only its own window plus at most two blocks of it, so the cap costs address space, not memory, until a frame needs it. `SliceDecoder` takes any window.
 - `DecompressError` adds `InputBufferTooSmall` (`trailing_data = .leave` with an input reader whose buffer is under 4 bytes) and `PeekTooLarge` (a peek over 128 KiB).

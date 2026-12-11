@@ -2,7 +2,10 @@
 //! last window, and the `carried` bytes after it begin the next; `fullFlush` ends on a byte boundary and starts a new
 //! history. A stream begins with every head it can read at zero: a stream whole in its first window, at most 2048
 //! bytes, reads heads only at the hashes of its own positions and zeroes just those, whatever the workspace held;
-//! any other clears every head. The preset tags are the zlib levels the CLI's hidden `--level 1|5|9` alias maps to.
+//! any other clears every head. A block never takes more than its input stored, so a stream without a flush takes at
+//! most `streamBound` of its input: one stored header for each window begun, since a block covers at most two windows
+//! and a stored block of two needs two headers. The preset tags are the zlib levels the CLI's hidden `--level 1|5|9`
+//! alias maps to.
 
 const std = @import("std");
 const copy = @import("../kernel/copy.zig");
@@ -20,6 +23,12 @@ const bitReverse = codes.bitReverse;
 const buildCodes = codes.buildCodes;
 
 const ENCODE_HASH = 65536;
+pub const STORED_HEADER = 5;
+
+pub fn streamBound(len: usize) usize {
+    const windows: usize = @max(1, len / WINDOW + @intFromBool(len % WINDOW != 0));
+    return len +| STORED_HEADER * windows;
+}
 
 fn rebase(positions: []u16) void {
     const V = @Vector(16, u16);

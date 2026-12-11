@@ -94,6 +94,21 @@ try out.interface.flush();
 
 `finish` writes the final block and the trailer and returns the number of plain bytes; the writer then fails until the next `init`. `encoder.writer.flush()` is a full flush: everything written so far can be decoded, and the next bytes start a new history. Neither flushes your output writer; flush it yourself. A contiguous request of up to 32 KiB (`writableSlice`, `writeInt`, `print`) always fits.
 
+To compress into memory of your own, reserve `compressBound` bytes. No stream of that many plain bytes takes more, at any preset, so the writer cannot run out:
+
+```zig
+// A page compressed straight into a buffer that is always large enough.
+const room = try allocator.alloc(u8, zipir.gzip.compressBound(page.len));
+defer allocator.free(room);
+var output: std.Io.Writer = .fixed(room);
+try encoder.init(&output, .{});
+try encoder.writer.writeAll(page);
+_ = try encoder.finish();
+const compressed = output.buffered();
+```
+
+Every format has one, and it stays close to the input: 23 bytes over it for a gzip stream of up to 32 KiB, and 5 more for each further 32 KiB. It does not cover `flush()`, which adds a few bytes each time.
+
 ## zlib and raw DEFLATE
 
 `zipir.gzip`, `zipir.zlib`, `zipir.deflate`, and `zipir.zstd` have the same `Decompressor`, `DecompressOptions`, `DecompressError`, `Compressor`, `CompressOptions`, and `CompressError`, so zlib and raw DEFLATE read and write exactly as above; `zipir.bgzf` has the same names with options and results of its own ([BGZF, indexes, and seeking](#bgzf-indexes-and-seeking)). `zipir.Decompressor(.zlib)` and `zipir.Compressor(.zlib)` name the same types when the format is a comptime value.

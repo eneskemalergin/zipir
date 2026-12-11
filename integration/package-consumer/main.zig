@@ -14,7 +14,7 @@ fn roundTrip(comptime format: zipir.Format, preset: zipir.Preset) !void {
     defer allocator.destroy(compressor);
     const decompressor = try allocator.create(zipir.Decompressor(format));
     defer allocator.destroy(decompressor);
-    var compressed: [TEXT.len]u8 = undefined;
+    var compressed: [@field(zipir, @tagName(format)).compressBound(TEXT.len)]u8 = undefined;
     var sink: std.Io.Writer = .fixed(&compressed);
     try compressor.init(&sink, .{ .preset = preset });
     try compressor.writer.writeAll(TEXT);

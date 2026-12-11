@@ -14,6 +14,7 @@ pub const gzip = struct {
     pub const CompressOptions = gzip_format.CompressOptions;
     pub const CompressError = gzip_format.CompressError;
     pub const Compressor = gzip_format.Compressor;
+    pub const compressBound = gzip_format.compressBound;
 };
 pub const zlib = @import("format/zlib.zig");
 pub const deflate = @import("format/deflate.zig");

@@ -1357,8 +1357,12 @@ inline fn countSegments(comptime long: bool, split: *Split, ends: *[SEGMENTS]Par
     for (seg..segments) |k| ends[k] = .{ .seqs = @intCast(seqs.len), .lits = lit, .bytes = pos, .row = @intCast(k + 1) };
 }
 
+pub inline fn segmentsIn(size: anytype) usize {
+    return @min(SEGMENTS, size / SEGMENT_MIN);
+}
+
 pub fn planSplit(split: *Split, lits: []const u8, block: Sequences, size: u32, part_bytes: u32) usize {
-    const segments: usize = @min(SEGMENTS, size / SEGMENT_MIN);
+    const segments = segmentsIn(size);
     if (segments < 2) return 0;
     const seqs = block.items;
     if ((seqs.len == 0 or lits.len / seqs.len >= 20) and lits.len >= 10 * SAMPLE) {

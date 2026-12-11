@@ -2,6 +2,8 @@
 //! `Decompressor` or `Compressor` up in place and assumes the workspace stays at that address while `reader` or
 //! `writer` is used. On `ReadFailed`, `err` holds the reason. A contiguous write of up to 32 KiB always fits;
 //! `writer.flush()` is a full flush; `finish` writes the final block and the Adler-32 and returns the plain byte count.
+//! A stream of `len` plain bytes takes at most `compressBound(len)` at any preset and write sizes, if `flush` is not
+//! used; the bound stops at the largest `usize`.
 
 const std = @import("std");
 const decode = @import("../engine/decode.zig");
@@ -32,6 +34,10 @@ pub const CompressOptions = stream_writer.Options;
 pub const CompressError = std.Io.Writer.Error;
 
 pub const Compressor = stream_writer.Compressor(CompressFraming);
+
+pub fn compressBound(len: usize) usize {
+    return encode.streamBound(len) +| (2 + 4);
+}
 
 comptime {
     std.debug.assert(@sizeOf(Compressor) == 428632);

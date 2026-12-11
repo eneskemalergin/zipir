@@ -1,15 +1,15 @@
 //! zstd (RFC 8878). `SliceDecoder.decode` decodes every frame in `input` (skippable ones skipped) into `output`, which
 //! is also the history, accepts any window, and must not overlap `input` (asserted). `Decompressor` is a
-//! `std.Io.Reader` with an 8 MiB window cap; its workspace holds the cap plus three blocks, of which a frame touches
-//! only its own window plus at most two blocks; a larger window is `WindowTooLarge`. A `peek` or `fill`
-//! of up to 128 KiB always fits. `Compressor` is a `std.Io.Writer`; `finish` writes the last block and the checksum and
-//! returns the plain byte count; `writer.flush()` ends the current block. Apart from where `flush` falls, a frame
-//! depends only on its bytes and preset, never on the write sizes: a contiguous request of up to 32 KiB always fits,
-//! out of a side buffer when the open block has no room, and a full block is written only once more bytes come or the
-//! frame ends. `init` sets a type up in place and assumes it stays at that address while `reader` or `writer` is used;
-//! on `ReadFailed`, `err` holds the reason. A nonzero dictionary ID is `DictionaryUnsupported`; a content checksum is
-//! always verified. `output` past the returned length, and all of it after an error, is unspecified. `fast` writes
-//! frames with a 512 KiB window, `even` and `dense` with 2 MiB; one workspace serves every preset.
+//! `std.Io.Reader` with an 8 MiB window cap (`WindowTooLarge` past it); its workspace holds the cap plus three blocks,
+//! of which a frame touches its own window plus at most two. A `peek` or `fill` of up to 128 KiB always fits.
+//! `Compressor` is a `std.Io.Writer`; `finish` writes the last block and the checksum and returns the plain byte count;
+//! `writer.flush()` ends the current block. Apart from where `flush` falls, a frame depends only on its bytes and
+//! preset, never on the write sizes: a contiguous request of up to 32 KiB always fits, out of a side buffer when the
+//! open block has no room, and a full block is written only once more bytes come or the frame ends. Without a flush it
+//! takes at most `compressBound` of its length. `init` sets a type up in place and assumes it stays there while
+//! `reader` or `writer` is used; on `ReadFailed`, `err` holds the reason. A nonzero dictionary ID is
+//! `DictionaryUnsupported`; a content checksum is always verified. `output` past the returned length, and all of it
+//! after an error, is unspecified. The window is 512 KiB for `fast`, else 2 MiB.
 
 const std = @import("std");
 const copy = @import("../kernel/copy.zig");
@@ -381,6 +381,16 @@ pub const CompressOptions = stream_writer.Options;
 
 pub const CompressError = std.Io.Writer.Error;
 
+pub fn compressBound(len: usize) usize {
+    const head: usize = if (len < 256) 6 else if (len < 65536 + 256) 7 else if (len <= std.math.maxInt(u32)) 10 else FRAME_HEAD_MAX;
+    const parts = if (len < BLOCK_MAX) 1 else len / BLOCK_MAX * zenc.SEGMENTS + @max(1, zenc.segmentsIn(len % BLOCK_MAX));
+    return len +| (head + parts * BLOCK_HEAD + CHECKSUM_LEN);
+}
+
+const FRAME_HEAD_MAX = 14;
+const BLOCK_HEAD = 3;
+const CHECKSUM_LEN = 4;
+
 const COMPRESS_WINDOW_LOG_MAX = 21;
 const COMPRESS_RING = (1 << COMPRESS_WINDOW_LOG_MAX) + BLOCK_MAX;
 
@@ -591,7 +601,7 @@ pub const Compressor = struct {
         try self.absorb();
         try self.compressPending(true);
         if (self.header_written) {
-            var sum: [4]u8 = undefined;
+            var sum: [CHECKSUM_LEN]u8 = undefined;
             std.mem.writeInt(u32, &sum, @truncate(self.hash.final()), .little);
             try self.output.writeAll(&sum);
         }
@@ -609,7 +619,7 @@ pub const Compressor = struct {
     }
 
     fn writeHeader(self: *Compressor, single: ?u64) format.CompressError!void {
-        var head: [14]u8 = undefined;
+        var head: [FRAME_HEAD_MAX]u8 = undefined;
         std.mem.writeInt(u32, head[0..4], engine.MAGIC, .little);
         var len: usize = 5;
         const pledged: ?u64 = if (self.pledged == UNPLEDGED) null else self.pledged;
@@ -808,7 +818,7 @@ pub const Compressor = struct {
         self.hash.update(input);
         self.total += n;
         const start = self.block_start;
-        var head: [3]u8 = undefined;
+        var head: [BLOCK_HEAD]u8 = undefined;
         var body: []const u8 = input;
         var kind: u2 = 0;
         var written = false;
@@ -909,7 +919,7 @@ pub const Compressor = struct {
                     apart = true;
                 }
             }
-            var head: [3]u8 = undefined;
+            var head: [BLOCK_HEAD]u8 = undefined;
             const ends = last and k + 1 == count;
             std.mem.writeInt(u24, &head, @intCast(@as(u32, @intFromBool(ends)) | (@as(u32, kind) << 1) | (@as(u32, @intCast(body.len)) << 3)), .little);
             try self.output.writeAll(&head);
