@@ -105,11 +105,13 @@ fn rotate(rep: [3]u32, offset: u32, keep_third: bool) [3]u32 {
 }
 
 pub inline fn read32(p: [*]const u8) u32 {
-    return std.mem.readInt(u32, p[0..4], .little);
+    const word: *align(1) const u32 = @ptrCast(p);
+    return std.mem.littleToNative(u32, word.*);
 }
 
 pub inline fn read64(p: [*]const u8) u64 {
-    return std.mem.readInt(u64, p[0..8], .little);
+    const word: *align(1) const u64 = @ptrCast(p);
+    return std.mem.littleToNative(u64, word.*);
 }
 
 pub inline fn count(a: [*]const u8, b: [*]const u8, limit: usize) usize {
