@@ -60,7 +60,7 @@ zipir holds each stream in a workspace of fixed size, allocated before it reads 
 
 The benchmark report measures version 0.5.0 on one host and one core: every number comes from one run in which zipir and every peer were checked for correctness first and then timed in the same rounds. Since then, zstd `dense` has come to write smaller frames on some inputs, which the report does not show. It does not cover ARM64 or macOS yet.
 
-zipir lists, tests, and creates tar archives, but it does not extract them: writing files named by an archive needs a filesystem-safety policy, and GNU tar already has one. LZ4 (planned for 0.6.0) and Snappy (planned for 0.7.0) are the next formats; zstd dictionaries are not supported.
+zipir lists, tests, and creates tar archives, but it does not extract them: writing files named by an archive needs a filesystem-safety policy, and GNU tar already has one. LZ4 and Snappy are the next formats, both planned for 0.6.0; zstd dictionaries are not supported.
 
 ## Start
 
