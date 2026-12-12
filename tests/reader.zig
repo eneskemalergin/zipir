@@ -40,7 +40,7 @@ fn readAll(reader: *std.Io.Reader, pattern: Pattern, expected: []const u8) !void
     var got: usize = 0;
     switch (pattern) {
         .borrow => while (reader.peekGreedy(1)) |chunk| {
-            try std.testing.expectEqualSlices(u8, expected[got..][0..chunk.len], chunk);
+            try support.expectBytes(expected[got..][0..chunk.len], chunk);
             got += chunk.len;
             reader.toss(chunk.len);
         } else |err| try std.testing.expectEqual(error.EndOfStream, err),
@@ -48,13 +48,13 @@ fn readAll(reader: *std.Io.Reader, pattern: Pattern, expected: []const u8) !void
             var buffer: [65536]u8 = undefined;
             while (true) {
                 const n = try reader.readSliceShort(buffer[0..size]);
-                try std.testing.expectEqualSlices(u8, expected[got..][0..n], buffer[0..n]);
+                try support.expectBytes(expected[got..][0..n], buffer[0..n]);
                 got += n;
                 if (n < size) break;
             }
         },
         .lines => while (reader.takeDelimiterInclusive('\n')) |line| {
-            try std.testing.expectEqualSlices(u8, expected[got..][0..line.len], line);
+            try support.expectBytes(expected[got..][0..line.len], line);
             got += line.len;
         } else |err| try std.testing.expectEqual(error.EndOfStream, err),
         .skip => |n| {
@@ -63,7 +63,7 @@ fn readAll(reader: *std.Io.Reader, pattern: Pattern, expected: []const u8) !void
             var buffer: [4096]u8 = undefined;
             while (true) {
                 const k = try reader.readSliceShort(&buffer);
-                try std.testing.expectEqualSlices(u8, expected[got..][0..k], buffer[0..k]);
+                try support.expectBytes(expected[got..][0..k], buffer[0..k]);
                 got += k;
                 if (k < buffer.len) break;
             }
@@ -77,7 +77,7 @@ fn readAll(reader: *std.Io.Reader, pattern: Pattern, expected: []const u8) !void
                     else => return err,
                 };
                 try std.testing.expect(n <= limit);
-                try std.testing.expectEqualSlices(u8, expected[got..][0..n], w.buffered());
+                try support.expectBytes(expected[got..][0..n], w.buffered());
                 got += n;
             }
         },
@@ -442,7 +442,7 @@ fn expectSmallBuffersDecodeAlike(comptime D: type, allocator: std.mem.Allocator,
         for ([_]usize{ 1, 7 }) |chunk| {
             const got = try decodeThrough(D, allocator, decoder, stream, small[0..capacity], chunk);
             defer got.deinit(allocator);
-            try std.testing.expectEqualSlices(u8, reference.bytes, got.bytes);
+            try support.expectBytes(reference.bytes, got.bytes);
             try std.testing.expectEqual(reference.err, got.err);
         }
     }
@@ -465,8 +465,9 @@ test "[property] - [reader]: input readers of every small buffer size decode as 
     const allocator = std.testing.allocator;
     const plain = try makePlain(allocator);
     defer allocator.free(plain);
+    const part = plain[260_000..][0..support.pick(usize, 23_000, 40_000, 40_000)];
     inline for ([_]?Format{ .gzip, .zlib, .deflate, null }) |format| {
-        try expectSmallBuffersOnDamage(allocator, format, plain[260_000..300_000]);
+        try expectSmallBuffersOnDamage(allocator, format, part);
     }
 }
 

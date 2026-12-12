@@ -2,6 +2,7 @@
 //! from `pick(unit, full, long)` at the suite's `scale`: `unit` in `zig build test`, the size it was written for at
 //! `full`, and a campaign at `long`; `validation/` compiles the suites at `full` and `long`. `bgzfBlock` frames a gzip
 //! member of any decoded size as a BGZF block, past what `bgzf.BlockEncoder` takes, for blocks a writer would refuse.
+//! `expectBytes` compares by vectors first, since `std.testing.expectEqualSlices` reads one byte at a time.
 
 const std = @import("std");
 const zipir = @import("zipir");
@@ -17,6 +18,10 @@ pub fn pick(comptime T: type, unit: T, full: T, long: T) T {
 
 pub inline fn repeat(comptime bytes: []const u8, comptime n: usize) *const [bytes.len * n]u8 {
     return comptime @ptrCast(&@as([n][bytes.len]u8, @splat(bytes[0..bytes.len].*)));
+}
+
+pub fn expectBytes(expected: []const u8, actual: []const u8) !void {
+    if (!std.mem.eql(u8, expected, actual)) return std.testing.expectEqualSlices(u8, expected, actual);
 }
 
 pub const Source = struct {

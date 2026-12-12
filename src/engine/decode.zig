@@ -1414,13 +1414,13 @@ test "[property] - [deflate decoder]: damaged streams decode or fail the same wi
         var encode_check: TestCheck = .{};
         try encoder.encodeSlice(TestCheck, &plain, &writer, &encode_check, preset, false);
         const stream = writer.buffered();
-        for (0..60) |trial| {
+        for (0..41) |trial| {
             @memcpy(damaged[0..stream.len], stream);
             var input: []u8 = damaged[0..stream.len];
-            switch (trial % 3) {
-                0 => {},
-                1 => input[random.random().uintLessThan(usize, input.len)] ^= @as(u8, 1) << random.random().int(u3),
-                else => input = input[0..random.random().uintLessThan(usize, input.len)],
+            if (trial % 2 == 1) {
+                input[random.random().uintLessThan(usize, input.len)] ^= @as(u8, 1) << random.random().int(u3);
+            } else if (trial != 0) {
+                input = input[0..random.random().uintLessThan(usize, input.len)];
             }
             var results: [3]struct { failure: ?DecodeError, stop: Stop, len: usize } = undefined;
             inline for (.{ loop.Pairs.literals, loop.Pairs.literals, loop.Pairs.lengths }, 0..) |mode, k| {
@@ -1444,9 +1444,9 @@ test "[property] - [deflate decoder]: damaged streams decode or fail the same wi
             for (1..3) |k| {
                 try std.testing.expectEqual(results[0], results[k]);
                 const want = decoders[0].buffer[0..results[0].len];
-                try std.testing.expectEqualSlices(u8, want, decoders[k].buffer[0..results[k].len]);
+                try std.testing.expect(std.mem.eql(u8, want, decoders[k].buffer[0..results[k].len]));
             }
-            if (trial % 3 == 0) try std.testing.expectEqualSlices(u8, &plain, decoders[2].buffer[0..results[2].len]);
+            if (trial == 0) try std.testing.expect(std.mem.eql(u8, &plain, decoders[2].buffer[0..results[2].len]));
         }
     }
 }

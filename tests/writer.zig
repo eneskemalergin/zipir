@@ -173,14 +173,15 @@ test "[edge] - [writer]: room asked for at a full block and left unused changes 
     defer allocator.free(mixed);
     @memcpy(plain[0..mixed.len], mixed);
     @memset(plain[mixed.len..], 'z');
+    const sizes = [_]usize{ 32_768, 65_536, 131_072, 262_144, 393_216 };
     inline for (FORMATS) |format| {
         const encoder = try allocator.create(zipir.Compressor(format));
         defer allocator.destroy(encoder);
-        for ([_]usize{ 32_768, 65_536, 131_072, 262_144, 393_216 }) |len| {
+        for (support.pick([]const usize, if (format == .zstd) sizes[2..4] else sizes[1..3], &sizes, &sizes)) |len| {
             for (PRESETS) |preset| {
                 const whole = try write(allocator, encoder, plain[0..len], preset, .{ .sizes = len });
                 defer allocator.free(whole);
-                for ([_]usize{ 0, 1, 5000, 32_768 }) |room| {
+                for (support.pick([]const usize, &.{ 0, 1, 32_768 }, &.{ 0, 1, 5000, 32_768 }, &.{ 0, 1, 5000, 32_768 })) |room| {
                     var out: std.Io.Writer.Allocating = .init(allocator);
                     defer out.deinit();
                     try encoder.init(&out.writer, .{ .preset = preset });

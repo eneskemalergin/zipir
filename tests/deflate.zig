@@ -130,8 +130,10 @@ test "[failure] - [raw deflate decompressor]: every prefix is truncated, and lim
 test "[property] - [raw deflate decompressor]: bounded bit flips end in success or a documented error within the limit" {
     const decoder = try std.testing.allocator.create(Decompressor);
     defer std.testing.allocator.destroy(decoder);
-    const seed = @embedFile("data/synthetic/copy-boundaries.gz");
-    try support.expectBoundedFlips(decoder, seed[10 .. seed.len / 2 - 8], support.pick(usize, 60, 2000, 200_000), 91240);
+    const copies = @embedFile("data/synthetic/copy-boundaries.gz");
+    try support.expectBoundedFlips(decoder, copies[10 .. copies.len / 2 - 8], support.pick(usize, 10, 2000, 200_000), 91240);
+    const short = @embedFile("data/synthetic/short6.gz");
+    try support.expectBoundedFlips(decoder, short[10 .. short.len - 8], support.pick(usize, 200, 2000, 200_000), 91241);
 }
 
 test "[unit] - [raw deflate]: the public error set names exactly the documented errors" {
