@@ -10,6 +10,10 @@ Changes by version, newest first. Before 1.0, a minor version may change the API
 - **Worst-case sizes** (`compressBound` in `gzip`, `zlib`, `deflate`, `bgzf`, and `zstd`): the most bytes a stream can take for a given input length, at every preset. A program can reserve its output before it compresses, and never needs to grow it.
 - **gzip held in memory** (`gzip.SliceDecoder`): decodes a whole gzip file, every member of it, straight into your own buffer, with a workspace of tables only. Its errors are those of the reader.
 
+### Changed
+
+- **Faster decoding** (gzip, zlib, raw DEFLATE, and BGZF, in the library and in `zipir decompress`). Decoded bytes and errors are the same.
+
 ## [0.5.2] - 2026-12-06
 
 zstd frames can be of any length, a program that reads from an open connection gets each message as soon as the other side flushes it, and `dense` writes smaller zstd frames for data such as FASTQ and DNA. gzip, zlib, raw DEFLATE, BGZF, and tar output is the same as in 0.5.1, files written by earlier versions read as before, and programs that use the library need no change.

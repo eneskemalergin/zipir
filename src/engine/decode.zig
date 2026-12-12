@@ -1105,6 +1105,7 @@ const TestCheck = struct {
 test {
     _ = copy;
     _ = codes;
+    _ = loop;
 }
 
 fn resolve(table: []const u32, table_bits: u32, bits: u64) struct { entry: u32, len: u32 } {

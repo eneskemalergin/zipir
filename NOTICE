@@ -7,7 +7,7 @@ This file holds the notices of third-party work zipir's source derives from.
 
 ---
 
-libdeflate 1.26 (https://github.com/ebiggers/libdeflate)
+libdeflate 1.26 and 1.27 (https://github.com/ebiggers/libdeflate)
 
 The decoding table layout, the table builder, and the decode loops in
 src/engine/decode.zig and src/kernel/huff_loop.zig are derived from libdeflate,

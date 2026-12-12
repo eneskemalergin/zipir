@@ -1,5 +1,5 @@
-//! The fast decode loop compiled with BMI1 and BMI2, built as an object that exports a C symbol for targets that do not
-//! guarantee them. `variant` bit 0 is a full window of history, bits 1 and 2 the pair entries in the table
+//! The fast decode loop compiled with SSE4.1, BMI1 and BMI2, built as an object that exports a C symbol for targets
+//! that do not guarantee them. `variant` bit 0 is a full window of history, bits 1 and 2 the pair entries in the table
 //! (`loop.Pairs`).
 
 const options = @import("kernel_options");
