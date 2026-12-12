@@ -40,15 +40,15 @@ flowchart LR
     q2 -- "in order" --> dec([format.Decompressor])
     q2 -- "jump, a BGZF file" --> seek([bgzf.Decompressor<br/>with seek])
     q1 -- "whole, in memory" --> q3[which format?]
-    q3 -- "zlib, raw DEFLATE,<br/>zstd" --> slice([format.SliceDecoder])
+    q3 -- "gzip, zlib,<br/>raw DEFLATE, zstd" --> slice([format.SliceDecoder])
     q3 -- "one BGZF block" --> block([bgzf.BlockDecoder])
-    q3 -- "gzip, or a<br/>whole BGZF file" --> fixed([format.Decompressor<br/>over a fixed reader])
+    q3 -- "a whole<br/>BGZF file" --> fixed([bgzf.Decompressor<br/>over a fixed reader])
     classDef ok fill:#116329,stroke:#4ac26b,color:#ffffff
     class dec,seek,slice,block,fixed ok
     linkStyle default stroke:#8b949e
 ```
 
-<p align="center"><sub><b>Figure 1.</b> Reading; <code>format</code> stands for <code>gzip</code>, <code>zlib</code>, <code>deflate</code>, <code>zstd</code> or <code>bgzf</code>. A slice decoder needs the whole stream and a buffer for all of its output, and in return keeps only tables (11 KB, or 27 KB for zstd). gzip has no slice decoder, and a whole BGZF file is several blocks; their readers run over a fixed reader just as well.</sub></p>
+<p align="center"><sub><b>Figure 1.</b> Reading; <code>format</code> stands for <code>gzip</code>, <code>zlib</code>, <code>deflate</code>, <code>zstd</code> or <code>bgzf</code>. A slice decoder needs the whole stream and a buffer for all of its output, and in return keeps only tables (11 KB, or 27 KB for zstd). A whole BGZF file has no slice decoder of its own; its reader runs over a fixed reader just as well.</sub></p>
 
 Writing has one type per format, `format.Compressor`, plus `bgzf.BlockEncoder` for BGZF blocks you cut and place yourself ([BGZF, indexes, and seeking](#bgzf-indexes-and-seeking)).
 
@@ -113,7 +113,7 @@ Every format has one, and it stays close to the input: 23 bytes over it for a gz
 
 `zipir.gzip`, `zipir.zlib`, `zipir.deflate`, and `zipir.zstd` have the same `Decompressor`, `DecompressOptions`, `DecompressError`, `Compressor`, `CompressOptions`, and `CompressError`, so zlib and raw DEFLATE read and write exactly as above; `zipir.bgzf` has the same names with options and results of its own ([BGZF, indexes, and seeking](#bgzf-indexes-and-seeking)). `zipir.Decompressor(.zlib)` and `zipir.Compressor(.zlib)` name the same types when the format is a comptime value.
 
-For many independent streams already in memory, such as the binary arrays of an mzML file, `SliceDecoder` decodes one complete zlib or raw DEFLATE stream straight into a buffer you own, with an 11 KB workspace and up to about 16.3 KiB of stack:
+For many independent streams already in memory, such as the pages of a columnar file or the binary arrays of an mzML file, `SliceDecoder` decodes one complete gzip, zlib, or raw DEFLATE stream straight into a buffer you own, with an 11 KB workspace and up to about 16.3 KiB of stack:
 
 ```zig
 // One whole zlib stream in memory, decoded into a buffer of the size you expect.
@@ -123,7 +123,7 @@ const n = try slicer.decode(compressed, values);
 if (n != values.len) return error.ShortArray;
 ```
 
-For zlib, `decode` checks the header and the Adler-32; for either format it rejects bytes after the stream, and `OutputLimitExceeded` means the stream needs more room than the buffer. Bytes of the buffer past the returned length are unspecified. Use the `Decompressor` reader for files and pipes, `SliceDecoder` for streams held whole in memory, and `bgzf.BlockDecoder` for single BGZF blocks.
+For zlib, `decode` checks the header and the Adler-32. For gzip it decodes every member, one after another, and checks each one's CRC-32 and size. In every format it rejects bytes after the stream, and `OutputLimitExceeded` means the stream needs more room than the buffer. Bytes of the buffer past the returned length are unspecified. Use the `Decompressor` reader for files and pipes, `SliceDecoder` for streams held whole in memory, and `bgzf.BlockDecoder` for single BGZF blocks.
 
 ## zstd
 

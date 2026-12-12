@@ -2,14 +2,14 @@
 //! `input` for more only when it has none to return. A `Framing` declares `Check`, `DecompressOptions` (with
 //! `trailing_data`), `DecompressError`, `min_input_buffer`, `init`, `header` (true when a stream follows), and
 //! `trailer`; either is undone and run again when it would ask too early, so it changes its `Framing` last. One with
-//! `max_stream_bytes` decodes each stream whole before it is readable (starting one only with room for more than that,
-//! so an oversized stream fails its limit) and may declare `streamError`, `pairs` (asked after each `header`),
+//! `max_stream_bytes` decodes each stream whole before it is readable (starting one only with room for more, so an
+//! oversized stream fails its limit) and may declare `streamError`, `pairs` (asked after each `header`),
 //! `VirtualOffset`, and a `seeking` field (`seek`, `seekUncompressed`, `tell`). An input whose buffer is under
 //! `min_input_buffer` is read through a staging buffer, which may take bytes past the stream; with `.leave` it is
-//! `InputBufferTooSmall`. `SliceDecoder` decodes one stream into the caller's `output`, which is also the history and
-//! must not overlap `input` (asserted), or fails with the Framing's `SliceError`; `output` past the returned length and
-//! all of it after an error is unspecified. Outputs under `SMALL_OUTPUT` decode on the stack (about 16.3 KiB) with the
-//! fast loop's room and are copied, so running past `output` is reported in stream order, as the reader does.
+//! `InputBufferTooSmall`. `SliceDecoder` decodes one stream, or all of them if the `Framing` has `slice_options`, into
+//! the caller's `output`, which is also the history and must not overlap `input` (asserted), or fails with the
+//! `SliceError`; `output` past the returned length, or after an error, is unspecified. Outputs under `SMALL_OUTPUT`
+//! decode on the stack with the fast loop's room, so running past `output` is reported in stream order.
 
 const std = @import("std");
 const engine = @import("../engine/decode.zig");
@@ -345,16 +345,18 @@ pub fn SliceDecoder(comptime Framing: type) type {
         fn decodeInto(self: *Self, input: []const u8, storage: []u8, room: usize) Framing.DecompressError!usize {
             var reader = std.Io.Reader.fixed(input);
             var br: engine.BitReader = .{ .reader = &reader };
-            var framing = Framing.init(.{});
+            const many = @hasDecl(Framing, "slice_options");
+            var framing = Framing.init(if (many) Framing.slice_options else .{});
             _ = try framing.header(&br);
-            var check = Check.init();
             var session: engine.Session(Check) = .{ .tables = &self.tables, .storage = storage, .max_output_bytes = std.math.maxInt(u64) };
-            session.begin(&br, &check);
-            const stop = session.run() catch |err| return if (session.out_pos > room) error.OutputLimitExceeded else err;
-            if (stop == .full or session.out_pos > room) return error.OutputLimitExceeded;
-            try framing.trailer(&br, &check, session.position());
-            _ = try framing.header(&br);
-            return session.out_pos;
+            while (true) {
+                var check = Check.init();
+                session.begin(&br, &check);
+                const stop = session.run() catch |err| return if (session.out_pos > room) error.OutputLimitExceeded else err;
+                if (stop == .full or session.out_pos > room) return error.OutputLimitExceeded;
+                try framing.trailer(&br, &check, session.position() - if (many) session.stream_start else 0);
+                if (!try framing.header(&br) or !many) return session.out_pos;
+            }
         }
     };
 }

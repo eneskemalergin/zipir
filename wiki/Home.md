@@ -8,7 +8,7 @@ Every `Decompressor` reads through a `std.Io.Reader` and every `Compressor` writ
 
 | Format      | Read | Write | Whole stream in memory | Random access |
 | ----------- | :--: | :---: | ---------------------- | ------------- |
-| gzip        | yes  |  yes  | `Decompressor` on a fixed reader | no |
+| gzip        | yes  |  yes  | `SliceDecoder`         | no            |
 | zlib        | yes  |  yes  | `SliceDecoder`         | no            |
 | raw DEFLATE | yes  |  yes  | `SliceDecoder`         | no            |
 | BGZF        | yes  |  yes  | `BlockDecoder`, a block | `.gzi` index |

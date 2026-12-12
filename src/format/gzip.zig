@@ -1,12 +1,14 @@
 //! gzip (RFC 1952). `Decompressor` reads concatenated members and checks each CRC-32 and ISIZE (empty input is
-//! `Truncated`); `max_header_bytes` bounds each member's header after the fixed ten bytes. `Compressor` writes one
-//! member. `init` sets either up in place and assumes the workspace stays at that address while `reader` or `writer`
-//! is used. On `ReadFailed`, `err` holds the reason; after the end, the input stands just after the last member. The
-//! output depends only on the bytes written, and a contiguous request of up to 32 KiB always fits; `writer.flush()`
-//! is a full flush; `finish` writes the final block and the trailer and returns the plain byte count. A member of
-//! `len` plain bytes takes at most `compressBound(len)` at any preset and write sizes, if `flush` is not used; the
-//! bound stops at the largest `usize`. ISIZE is checked before CRC-32 (GNU gzip reports a bad CRC-32 first). The
-//! header and trailer helpers are shared with BGZF.
+//! `Truncated`); `max_header_bytes` bounds each member's header after the fixed ten bytes. `SliceDecoder.decode` does
+//! the same for all members of `input`, with headers of any length, into `output`, which is also the history and must
+//! not overlap `input` (asserted); a match reaches only its own member. `Compressor` writes one member. `init` sets
+//! reader and writer up in place and assumes the workspace stays at that address while `reader` or `writer` is used. On
+//! `ReadFailed`, `err` holds the reason; after the end, the input stands just after the last member. The output depends
+//! only on the bytes written, and a contiguous request of up to 32 KiB always fits; `writer.flush()` is a full flush;
+//! `finish` writes the final block and the trailer and returns the plain byte count. A member of `len` plain bytes
+//! takes at most `compressBound(len)` at any preset and write sizes, if `flush` is not used; the bound stops at the
+//! largest `usize`. ISIZE is checked before CRC-32 (GNU gzip reports a bad CRC-32 first). The header and trailer
+//! helpers are shared with BGZF.
 
 const std = @import("std");
 const decode = @import("../engine/decode.zig");
@@ -32,7 +34,19 @@ pub const DecompressError = decode.DecodeError || stream_reader.Error || error{
     TrailingData,
 };
 
+pub const SliceError = decode.DataError || error{
+    BadHeader,
+    UnsupportedMethod,
+    ReservedFlag,
+    HeaderCrcMismatch,
+    IsizeMismatch,
+    CrcMismatch,
+    TrailingData,
+};
+
 pub const Decompressor = stream_reader.Decompressor(DecompressFraming);
+
+pub const SliceDecoder = stream_reader.SliceDecoder(DecompressFraming);
 
 pub const CompressOptions = stream_writer.Options;
 
@@ -47,6 +61,7 @@ pub fn compressBound(len: usize) usize {
 comptime {
     std.debug.assert(@sizeOf(Compressor) == 428632);
     std.debug.assert(@sizeOf(Decompressor) == 175296);
+    std.debug.assert(@sizeOf(SliceDecoder) == 10980);
 }
 
 const format = @This();
@@ -55,6 +70,8 @@ const DecompressFraming = struct {
     pub const Check = crc.Crc32;
     pub const DecompressOptions = format.DecompressOptions;
     pub const DecompressError = format.DecompressError;
+    pub const SliceError = format.SliceError;
+    pub const slice_options: format.DecompressOptions = .{ .max_header_bytes = std.math.maxInt(u64) };
     pub const min_input_buffer = 16;
 
     options: format.DecompressOptions,

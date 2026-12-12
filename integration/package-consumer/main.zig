@@ -48,23 +48,26 @@ test "[integration] - [package]: a zstd frame decodes by slice into the caller's
     try std.testing.expectEqualStrings(TEXT, &plain);
 }
 
-test "[integration] - [package]: zlib and raw DEFLATE streams decode by slice into the caller's buffer" {
+test "[integration] - [package]: gzip members and zlib and raw DEFLATE streams decode by slice into the caller's buffer" {
     const allocator = std.testing.allocator;
-    inline for (.{ .zlib, .deflate }) |format| {
-        const namespace = if (format == .zlib) zipir.zlib else zipir.deflate;
+    inline for (.{ .gzip, .zlib, .deflate }) |format| {
+        const namespace = @field(zipir, @tagName(format));
+        const streams = if (format == .gzip) 2 else 1;
         const compressor = try allocator.create(namespace.Compressor);
         defer allocator.destroy(compressor);
         const slicer = try allocator.create(namespace.SliceDecoder);
         defer allocator.destroy(slicer);
-        var compressed: [TEXT.len]u8 = undefined;
+        var compressed: [streams * namespace.compressBound(TEXT.len)]u8 = undefined;
         var sink: std.Io.Writer = .fixed(&compressed);
-        try compressor.init(&sink, .{});
-        try compressor.writer.writeAll(TEXT);
-        _ = try compressor.finish();
-        var plain: [TEXT.len]u8 = undefined;
-        try std.testing.expectEqual(TEXT.len, try slicer.decode(sink.buffered(), &plain));
-        try std.testing.expectEqualStrings(TEXT, &plain);
-        try std.testing.expectError(error.OutputLimitExceeded, slicer.decode(sink.buffered(), plain[0 .. TEXT.len - 1]));
+        for (0..streams) |_| {
+            try compressor.init(&sink, .{});
+            try compressor.writer.writeAll(TEXT);
+            _ = try compressor.finish();
+        }
+        var plain: [streams * TEXT.len]u8 = undefined;
+        try std.testing.expectEqual(plain.len, try slicer.decode(sink.buffered(), &plain));
+        for (0..streams) |k| try std.testing.expectEqualStrings(TEXT, plain[k * TEXT.len ..][0..TEXT.len]);
+        try std.testing.expectError(error.OutputLimitExceeded, slicer.decode(sink.buffered(), plain[0 .. plain.len - 1]));
     }
 }
 

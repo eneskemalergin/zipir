@@ -197,7 +197,7 @@ def workspaces(t):
             ("gzip/zlib/deflate Compressor", 428_632), ("bgzf.BlockEncoder", 428_592),
             ("bgzf.Decompressor", 175_520), ("gzip.Decompressor", 175_296), ("zlib.Decompressor", 175_160),
             ("deflate.Decompressor", 175_152), ("bgzf.BlockDecoder", 76_516), ("zstd.SliceDecoder", 26_624),
-            ("zlib/deflate SliceDecoder", 10_980)]
+            ("gzip/zlib/deflate SliceDecoder", 10_980)]
     lo, hi = 4.0, 7.0
     x0, x1 = 250, 700
     X = lambda v: x0 + (math.log10(v) - lo) / (hi - lo) * (x1 - x0)

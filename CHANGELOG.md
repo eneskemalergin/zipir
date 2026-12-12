@@ -8,6 +8,7 @@ Changes by version, newest first. Before 1.0, a minor version may change the API
 
 - **Zig 0.17**: zipir builds with Zig 0.17 as well as 0.16, from one source. Both give the same output, errors, and memory use, at about the same speed. The binaries of a release are still built with 0.16.0.
 - **Worst-case sizes** (`compressBound` in `gzip`, `zlib`, `deflate`, `bgzf`, and `zstd`): the most bytes a stream can take for a given input length, at every preset. A program can reserve its output before it compresses, and never needs to grow it.
+- **gzip held in memory** (`gzip.SliceDecoder`): decodes a whole gzip file, every member of it, straight into your own buffer, with a workspace of tables only. Its errors are those of the reader.
 
 ## [0.5.2] - 2026-12-06
 

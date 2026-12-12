@@ -1,4 +1,5 @@
-//! Checks the public gzip streaming API at refill, output and failure boundaries.
+//! Checks the public gzip streaming API at refill, output and failure boundaries, and the slice decoder against the
+//! reader, across members.
 
 const std = @import("std");
 const zipir = @import("zipir");
@@ -287,6 +288,94 @@ test "[regression] - [gzip decompressor]: fixed tables preserve all slots across
     }
 }
 
+test "[property] - [gzip slice decoder]: every stream, truncation, and bit flip decodes as the reader does" {
+    try support.expectSliceDecoderPropertyScaled(zipir.gzip);
+}
+
+test "[property] - [gzip slice decoder]: members follow one another in the output, and damage in any reads as the reader reads it" {
+    const allocator = std.testing.allocator;
+    const slicer = try allocator.create(zipir.gzip.SliceDecoder);
+    defer allocator.destroy(slicer);
+    const reader = try allocator.create(Decoder);
+    defer allocator.destroy(reader);
+    const encoder = try allocator.create(zipir.gzip.Compressor);
+    defer allocator.destroy(encoder);
+    var plain: [60_000]u8 = undefined;
+    var rng = std.Random.DefaultPrng.init(121);
+    const r = rng.random();
+    for (&plain, 0..) |*b, i| b.* = if (i % 9000 < 7000) "ACGTN\n"[(i * 7 + i / 13) % 6] else r.int(u8);
+    var output: [plain.len + 300]u8 = undefined;
+    var scratch: [plain.len + 300]u8 = undefined;
+    var stream: std.Io.Writer.Allocating = .init(allocator);
+    defer stream.deinit();
+    const ones: [100]usize = @splat(1);
+    for ([_][]const usize{ &.{ 0, 1, 300, 0, 17 }, &.{ 40_000, 0, 5_000, 1, 0, 14_000 }, &.{ 16_383, 1 }, &ones }) |sizes| {
+        stream.clearRetainingCapacity();
+        var total: usize = 0;
+        for (sizes, 0..) |size, k| {
+            try encoder.init(&stream.writer, .{ .preset = ([_]zipir.Preset{ .even, .fast, .dense })[k % 3] });
+            try encoder.writer.writeAll(plain[total..][0..size]);
+            total += try encoder.finish();
+        }
+        const bytes = stream.written();
+        try std.testing.expectEqual(total, try slicer.decode(bytes, output[0..total]));
+        try std.testing.expectEqualSlices(u8, plain[0..total], output[0..total]);
+        const rooms = [_]usize{ 0, total / 2, total - 1, total, total + 300 };
+        const every = support.pick(usize, @max(1, bytes.len / 24), @max(1, bytes.len / 2_000), 1);
+        var at: usize = 0;
+        while (at < bytes.len) : (at += 1 + r.uintLessThan(usize, 2 * every)) {
+            const room = rooms[r.uintLessThan(usize, rooms.len)];
+            try support.expectSliceMatchesReader(zipir.gzip, slicer, reader, bytes[0..at], output[0..room], scratch[0..room]);
+            const bit = @as(u8, 1) << r.int(u3);
+            bytes[at] ^= bit;
+            try support.expectSliceMatchesReader(zipir.gzip, slicer, reader, bytes, output[0..room], scratch[0..room]);
+            bytes[at] ^= bit;
+        }
+    }
+}
+
+test "[failure] - [gzip slice decoder]: a distance into the member before, and bytes that start no member, are rejected" {
+    const slicer = try std.testing.allocator.create(zipir.gzip.SliceDecoder);
+    defer std.testing.allocator.destroy(slicer);
+    const header = "\x1f\x8b\x08\x00\x00\x00\x00\x00\x00\x03";
+    const letter = header ++ "\x73\x04\x00\x8b\x9e\xd9\xd3\x01\x00\x00\x00";
+    const reaches_back = header ++ "\x03\x02\x00" ++ "\x00\x00\x00\x00\x03\x00\x00\x00";
+    var output: [20_000]u8 = undefined;
+    for ([_]usize{ 100, output.len }) |room| {
+        try std.testing.expectEqual(@as(usize, 2), try slicer.decode(letter ++ letter, output[0..room]));
+        try std.testing.expectEqualStrings("AA", output[0..2]);
+        try std.testing.expectError(error.BadDistance, slicer.decode(letter ++ reaches_back, output[0..room]));
+        inline for (.{ "x", "tail", "\x00", "\x1f", "\x1fx", "x\x8b" }) |suffix| {
+            try std.testing.expectError(error.TrailingData, slicer.decode(letter ++ suffix, output[0..room]));
+        }
+        try std.testing.expectError(error.Truncated, slicer.decode(letter ++ "\x1f\x8b", output[0..room]));
+        try std.testing.expectError(error.Truncated, slicer.decode("", output[0..room]));
+        try std.testing.expectError(error.BadHeader, slicer.decode("plain", output[0..room]));
+    }
+    try std.testing.expectError(error.OutputLimitExceeded, slicer.decode(letter ++ letter, output[0..1]));
+}
+
+test "[edge] - [gzip slice decoder]: header fields past the reader's default limit are read" {
+    const allocator = std.testing.allocator;
+    const slicer = try allocator.create(zipir.gzip.SliceDecoder);
+    defer allocator.destroy(slicer);
+    const reader = try allocator.create(Decoder);
+    defer allocator.destroy(reader);
+    const name = (1 << 20) + 1;
+    const stream = try allocator.alloc(u8, 10 + name + 1 + 11);
+    defer allocator.free(stream);
+    @memset(stream, 'n');
+    @memcpy(stream[0..10], "\x1f\x8b\x08\x08\x00\x00\x00\x00\x00\x03");
+    stream[10 + name] = 0;
+    @memcpy(stream[10 + name + 1 ..], "\x73\x04\x00\x8b\x9e\xd9\xd3\x01\x00\x00\x00");
+    var output: [1]u8 = undefined;
+    try std.testing.expectEqual(@as(usize, 1), try slicer.decode(stream, &output));
+    try std.testing.expectEqualStrings("A", &output);
+    var source: std.Io.Reader = .fixed(stream);
+    var sink: std.Io.Writer = .fixed(&output);
+    try std.testing.expectError(error.HeaderTooLong, support.decompressAll(reader, &source, &sink, .{}));
+}
+
 fn encodeRoundtrip(encoder: *zipir.gzip.Compressor, plain: []const u8, options: zipir.gzip.CompressOptions, chunk: usize, capacity: usize) !usize {
     const encoded = try std.testing.allocator.alloc(u8, plain.len + 64);
     defer std.testing.allocator.free(encoded);
@@ -483,4 +572,10 @@ test "[failure] - [gzip compressor]: I/O errors propagate and workspace resets" 
 test "[unit] - [gzip]: the public error set names exactly the documented errors" {
     const expected = [_][]const u8{ "BadBlock", "BadDistance", "BadHeader", "BadHuffman", "BadStored", "BadSymbol", "CrcMismatch", "HeaderCrcMismatch", "HeaderTooLong", "InputBufferTooSmall", "IsizeMismatch", "OutputLimitExceeded", "PeekTooLarge", "ReadFailed", "ReservedFlag", "TrailingData", "Truncated", "UnsupportedMethod" };
     try support.expectErrorNames(zipir.gzip.DecompressError, &expected);
+}
+
+test "[unit] - [gzip slice decoder]: the slice error set leaves out the reader's errors and the header limit" {
+    const expected = [_][]const u8{ "BadBlock", "BadDistance", "BadHeader", "BadHuffman", "BadStored", "BadSymbol", "CrcMismatch", "HeaderCrcMismatch", "IsizeMismatch", "OutputLimitExceeded", "ReservedFlag", "TrailingData", "Truncated", "UnsupportedMethod" };
+    try support.expectErrorNames(zipir.gzip.SliceError, &expected);
+    try std.testing.expect(@typeInfo(@typeInfo(@TypeOf(zipir.gzip.SliceDecoder.decode)).@"fn".return_type.?).error_union.error_set == zipir.gzip.SliceError);
 }

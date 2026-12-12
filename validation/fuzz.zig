@@ -154,7 +154,7 @@ fn slices(_: void, smith: *Smith) anyerror!void {
     const room = @as(usize, smith.valueRangeAtMost(u32, 0, 20_000));
     const output = try edges[1].tail(room);
     const scratch = try edges[2].tail(room);
-    inline for (.{ zipir.zlib, zipir.deflate, zipir.zstd }) |Namespace| {
+    inline for (.{ zipir.gzip, zipir.zlib, zipir.deflate, zipir.zstd }) |Namespace| {
         const slicer = try std.testing.allocator.create(Namespace.SliceDecoder);
         defer std.testing.allocator.destroy(slicer);
         const reader = try std.testing.allocator.create(Namespace.Decompressor);
@@ -164,7 +164,9 @@ fn slices(_: void, smith: *Smith) anyerror!void {
 }
 
 test "[fuzz] - [slice decoders]: any bytes decode as the reader decodes them" {
-    const seeds = comptime encodeSeeds(&.{ fixtures.zlib_a, fixtures.raw_a }, &.{64}) ++ encodeSeeds(ZSTD_FRAMES, &.{20_000}) ++ encodeSeeds(ZSTD_FRAMES, &.{100});
+    const seeds = comptime encodeSeeds(STREAMS, &.{20_000}) ++ encodeSeeds(STREAMS, &.{100}) ++
+        encodeSeeds(&.{ fixtures.zlib_a, fixtures.raw_a }, &.{64}) ++
+        encodeSeeds(ZSTD_FRAMES, &.{20_000}) ++ encodeSeeds(ZSTD_FRAMES, &.{100});
     try std.testing.fuzz({}, slices, .{ .corpus = &seeds });
 }
 

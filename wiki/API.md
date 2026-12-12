@@ -29,12 +29,12 @@ Every decoder can fail with `Truncated`, `BadHuffman`, `BadSymbol`, `BadDistance
 - zlib: `BadHeader`, `UnsupportedMethod`, `WindowTooLarge`, `DictionaryUnsupported`, `BadAdler`.
 - deflate: nothing more; raw DEFLATE has no header or check.
 
-## Slice decoding: zlib and deflate
+## Slice decoding: gzip, zlib, and deflate
 
-`zipir.zlib` and `zipir.deflate` also declare `SliceDecoder`, for a complete stream held in memory:
+`zipir.gzip`, `zipir.zlib`, and `zipir.deflate` also declare `SliceDecoder`, for a complete stream held in memory:
 
-- `decode(self, input: []const u8, output: []u8) SliceError!usize` decodes the stream in `input` into `output` and returns the decoded length. `OutputLimitExceeded` means the stream needs more room than `output`; bytes after the stream are `TrailingData`. `output` past the returned length, and all of it after an error, is unspecified. `input` and `output` must not overlap.
-- `SliceError` is the format's `DecompressError` without `ReadFailed`, `InputBufferTooSmall`, and `PeekTooLarge`, which a slice cannot raise.
+- `decode(self, input: []const u8, output: []u8) SliceError!usize` decodes the stream in `input` into `output` and returns the decoded length. For gzip that is every member, one after another, each with its CRC-32 and size checked. `OutputLimitExceeded` means the stream needs more room than `output`; bytes after the stream are `TrailingData`, and for gzip that is what does not start another member. `output` past the returned length, and all of it after an error, is unspecified. `input` and `output` must not overlap.
+- `SliceError` is the format's `DecompressError` without `ReadFailed`, `InputBufferTooSmall`, and `PeekTooLarge`, which a slice cannot raise, and for gzip without `HeaderTooLong`: a header can be as long as the slice.
 - The workspace holds only tables (10,980 bytes), keeps nothing between calls, and may be moved or copied between them. An output under 16 KiB is decoded into a stack buffer and copied, so a call uses up to about 16.3 KiB of stack.
 
 ## bgzf
@@ -72,7 +72,7 @@ Every workspace has a fixed size, checked at compile time, on the supported 64-b
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/workspaces-dark.png">
     <source media="(prefers-color-scheme: light)" srcset="assets/workspaces-light.png">
-    <img alt="Bar chart of every zipir workspace size on a log scale, from 10,980 bytes for the zlib and deflate SliceDecoder to 8,808,832 bytes for zstd.Decompressor." src="assets/workspaces-light.png">
+    <img alt="Bar chart of every zipir workspace size on a log scale, from 10,980 bytes for the gzip, zlib and deflate SliceDecoder to 8,808,832 bytes for zstd.Decompressor." src="assets/workspaces-light.png">
   </picture>
 </p>
 <p align="center"><sub><b>Figure 1.</b> Each bar is one workspace's fixed size, on a log scale. The zstd reader and writer hold a window of megabytes, the DEFLATE family a 32 KiB window, its tables and a buffer of decoded bytes, and the slice decoders tables only.</sub></p>
@@ -83,7 +83,7 @@ Every workspace has a fixed size, checked at compile time, on the supported 64-b
 | `zlib.Decompressor`                         |    175,160 |
 | `deflate.Decompressor`                      |    175,152 |
 | `bgzf.Decompressor`                         |    175,520 |
-| `zlib.SliceDecoder`, `deflate.SliceDecoder` |     10,980 |
+| `gzip`, `zlib`, and `deflate` `SliceDecoder` |     10,980 |
 | `bgzf.BlockDecoder`                         |     76,516 |
 | `gzip`, `zlib`, and `deflate` `Compressor`  |    428,632 |
 | `bgzf.BlockEncoder`                         |    428,592 |
@@ -92,7 +92,7 @@ Every workspace has a fixed size, checked at compile time, on the supported 64-b
 | `zstd.SliceDecoder`                         |     26,624 |
 | `zstd.Compressor`                           |  5,013,952 |
 
-- The zlib and deflate `SliceDecoder.decode` also use about 16.3 KiB of stack for outputs under 16 KiB.
+- The gzip, zlib, and deflate `SliceDecoder.decode` also use about 16.3 KiB of stack for outputs under 16 KiB.
 - A zstd workspace is touched only as far as a frame or preset needs: a frame's window plus at most two blocks for `zstd.Decompressor`, and one preset's window, block, and tables for `zstd.Compressor`.
 - A release that changes one of these sizes says so in the changelog.
 
