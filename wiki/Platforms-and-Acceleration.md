@@ -6,6 +6,8 @@ zipir supports Linux and macOS on x86-64 and ARM64. CI builds and tests all four
 
 The x86-64 command binaries of a release are built for the x86-64-v3 instruction set (AVX2, BMI2, FMA): Intel Core processors since Haswell (2013) and AMD processors since Excavator (2015). Older CPUs lack it, and so do some Intel Pentium, Celeron, and Atom models sold later. On a CPU without it the Linux binary prints one line and exits with status 2; the macOS binary has no such check. Build zipir from source there: a source build targets the CPU you build on, and the library has no minimum beyond x86-64.
 
+zipir needs a little-endian CPU, as those two are. A build for a big-endian one, such as s390x, stops with an error.
+
 Windows is not supported. I would like to support it properly, but keeping native Windows builds reliable takes more time than I can justify, and I would rather say so than publish something I cannot support well. WSL with the Linux build may work; I have not tested it.
 
 ## CPU kernels

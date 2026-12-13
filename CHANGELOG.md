@@ -6,6 +6,7 @@ Changes by version, newest first. Before 1.0, a minor version may change the API
 
 ### Fixed
 
+- **Big-endian CPUs**, such as s390x: building zipir for one stops with an error. Earlier versions built there without a word and wrote damaged files. No released binary is for such a CPU.
 - **BGZF blocks that are too large** (`bgzf.BlockEncoder.compressBlock`): more than `BLOCK_INPUT` (65,280) bytes is the error `BlockTooLarge`. Before, a release build wrote a damaged block when such data did not compress, and said nothing. The call can now fail, so it needs a `try` or a `catch`.
 
 ## [0.5.3] - 2026-12-12

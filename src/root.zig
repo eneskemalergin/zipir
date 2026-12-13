@@ -1,11 +1,17 @@
 //! The zipir package root: the public API. `gzip` re-exports only gzip's public API; the header and trailer helpers
 //! it shares with BGZF stay internal. `Crc32` (gzip's CRC-32) and `Adler32` (zlib's) are the checks the codecs use,
-//! with their CPU-chosen kernels, exposed as `init`, `update`, and `final`, or `hash` for one buffer.
+//! with their CPU-chosen kernels, exposed as `init`, `update`, and `final`, or `hash` for one buffer. The engines read
+//! the lanes of a vector as the bits of a little-endian word, so zipir does not build for big-endian CPUs.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const gzip_format = @import("format/gzip.zig");
 const crc32 = @import("kernel/crc32.zig");
 const adler32 = @import("kernel/adler32.zig");
+
+comptime {
+    if (builtin.cpu.arch.endian() == .big) @compileError("zipir does not support big-endian CPUs");
+}
 
 pub const gzip = struct {
     pub const DecompressOptions = gzip_format.DecompressOptions;
