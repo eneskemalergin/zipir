@@ -77,12 +77,6 @@ const DecompressFraming = struct {
     options: format.DecompressOptions,
     members: u64 = 0,
 
-    pub const pairs_by_lengths = {};
-
-    pub fn pairs(_: *const DecompressFraming) bool {
-        return true;
-    }
-
     pub fn init(options: format.DecompressOptions) DecompressFraming {
         return .{ .options = options };
     }

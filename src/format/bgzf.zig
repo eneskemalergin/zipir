@@ -134,8 +134,7 @@ pub const BlockDecoder = struct {
         var br: decode.BitReader = .{ .reader = &reader };
         const header = try readBlockHeader(&br);
         var check: crc.Crc32 = .init();
-        var session: decode.PairSession(crc.Crc32) = .{ .tables = &self.tables, .storage = &self.buffer, .max_output_bytes = std.math.maxInt(u64) };
-        session.pairs = decode.pairsPay(block.len, std.mem.readInt(u32, block[block.len - 4 ..][0..4], .little));
+        var session: decode.Session(crc.Crc32) = .{ .tables = &self.tables, .storage = &self.buffer, .max_output_bytes = std.math.maxInt(u64) };
         session.begin(&br, &check);
         if (try session.run() == .full) return error.BlockTooLarge;
         const size = session.out_pos;
@@ -151,8 +150,7 @@ pub const BlockDecoder = struct {
         var br: decode.BitReader = .{ .reader = &reader };
         const header = try readBlockHeader(&br);
         var check: crc.Crc32 = .init();
-        var session: decode.PairSession(crc.Crc32) = .{ .tables = &self.tables, .storage = out, .max_output_bytes = std.math.maxInt(u64) };
-        session.pairs = decode.pairsPay(block.len, std.mem.readInt(u32, block[block.len - 4 ..][0..4], .little));
+        var session: decode.Session(crc.Crc32) = .{ .tables = &self.tables, .storage = out, .max_output_bytes = std.math.maxInt(u64) };
         session.begin(&br, &check);
         if (try session.run() == .full) return error.BlockTooLarge;
         const size = session.out_pos;
@@ -164,7 +162,7 @@ pub const BlockDecoder = struct {
 
 comptime {
     std.debug.assert(@sizeOf(BlockDecoder) == 76516);
-    std.debug.assert(@sizeOf(Decompressor) == 175520);
+    std.debug.assert(@sizeOf(Decompressor) == 175648);
 }
 
 pub const Split = enum { fill, lines };
@@ -513,8 +511,8 @@ const DecompressFraming = struct {
         self.eof_marker = self.current.marker;
     }
 
-    pub fn pairs(self: *const DecompressFraming) bool {
-        return decode.pairsPay(@intCast(self.current.block_size), MAX_BLOCK);
+    pub fn streamSize(self: *const DecompressFraming) u32 {
+        return @intCast(self.current.block_size);
     }
 
     pub fn streamError(self: *const DecompressFraming, err: format.DecompressError, start: u64) format.DecompressError {

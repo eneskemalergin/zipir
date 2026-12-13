@@ -31,7 +31,7 @@ pub const compressBound = encode.streamBound;
 
 comptime {
     std.debug.assert(@sizeOf(Compressor) == 428632);
-    std.debug.assert(@sizeOf(Decompressor) == 175152);
+    std.debug.assert(@sizeOf(Decompressor) == 175280);
     std.debug.assert(@sizeOf(SliceDecoder) == 10980);
 }
 

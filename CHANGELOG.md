@@ -12,7 +12,8 @@ Changes by version, newest first. Before 1.0, a minor version may change the API
 
 ### Changed
 
-- **Faster decoding** (gzip, zlib, raw DEFLATE, and BGZF, in the library and in `zipir decompress`). Decoded bytes and errors are the same.
+- **Faster decoding** (gzip, zlib, raw DEFLATE, and BGZF, in the library and in `zipir decompress`): most streams decode a little faster. A few are slightly slower, among them some gzip FASTQ files and zlib streams under 256 bytes. Decoded bytes and errors are the same.
+- **Workspace sizes**: `zlib.Decompressor`, `deflate.Decompressor`, and `bgzf.Decompressor` are 128 bytes larger. The other sizes are the same.
 
 ## [0.5.2] - 2026-12-06
 

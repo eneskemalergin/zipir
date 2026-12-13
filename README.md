@@ -58,7 +58,7 @@ zipir holds each stream in a workspace of fixed size, allocated before it reads 
 >
 > Acceleration is x86-64 first. The CRC-32 (PCLMUL), Adler-32 (AVX2), and DEFLATE decode loop (BMI2) kernels are chosen at run time, and every speed number I publish is from Linux x86-64 with AVX2. On ARM64, CRC-32 uses the ARMv8 CRC instruction when the build targets a CPU that has it; the rest runs on the portable path. Every accelerated kernel keeps a portable fallback, so no feature depends on the CPU, only speed does.
 
-The benchmark report measures version 0.5.0 on one host and one core: every number comes from one run in which zipir and every peer were checked for correctness first and then timed in the same rounds. Since then, zstd `dense` has come to write smaller frames on some inputs, which the report does not show. It does not cover ARM64 or macOS yet.
+The benchmark report measures version 0.5.0 on one host and one core: every number comes from one run in which zipir and every peer were checked for correctness first and then timed in the same rounds. Since then, gzip, zlib, raw DEFLATE, and BGZF have come to decode faster, and zstd `dense` writes smaller frames on some inputs; the report does not show either. It does not cover ARM64 or macOS yet.
 
 zipir lists, tests, and creates tar archives, but it does not extract them: writing files named by an archive needs a filesystem-safety policy, and GNU tar already has one. LZ4 and Snappy are the next formats, both planned for 0.6.0; zstd dictionaries are not supported.
 

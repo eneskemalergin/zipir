@@ -3,9 +3,9 @@
 //! `trailing_data`), `DecompressError`, `min_input_buffer`, `init`, `header` (true when a stream follows), and
 //! `trailer`; either is undone and run again when it would ask too early, so it changes its `Framing` last. One with
 //! `max_stream_bytes` decodes each stream whole before it is readable (starting one only with room for more, so an
-//! oversized stream fails its limit) and may declare `streamError`, `pairs` (asked after each `header`),
-//! `VirtualOffset`, and a `seeking` field (`seek`, `seekUncompressed`, `tell`). An input whose buffer is under
-//! `min_input_buffer` is read through a staging buffer, which may take bytes past the stream; with `.leave` it is
+//! oversized stream fails its limit) and may declare `streamError`, `streamSize` (its packed bytes, asked after each
+//! `header`), `VirtualOffset`, and a `seeking` field (`seek`, `seekUncompressed`, `tell`). An input whose buffer is
+//! under `min_input_buffer` is read through a staging buffer, which may take bytes past the stream; with `.leave` it is
 //! `InputBufferTooSmall`. `SliceDecoder` decodes one stream, or all of them if the `Framing` has `slice_options`, into
 //! the caller's `output`, which is also the history and must not overlap `input` (asserted), or fails with the
 //! `SliceError`; `output` past the returned length, or after an error, is unspecified. Outputs under `SMALL_OUTPUT`
@@ -40,12 +40,7 @@ pub fn Decompressor(comptime Framing: type) type {
         decoder: engine.Decoder align(8),
         input: *std.Io.Reader,
         staging: Staging,
-        session: if (@hasDecl(Framing, "pairs_by_lengths"))
-            engine.LenPairSession(Check)
-        else if (@hasDecl(Framing, "pairs"))
-            engine.PairSession(Check)
-        else
-            engine.Session(Check),
+        session: engine.Session(Check),
         br: engine.BitReader,
         check: Check,
         phase: Phase,
@@ -182,10 +177,7 @@ pub fn Decompressor(comptime Framing: type) type {
                             break;
                         }
                         self.check = Check.init();
-                        if (@hasDecl(Framing, "pairs")) {
-                            self.session.pairs = self.framing.pairs();
-                            self.session.pairs_by_lengths = @hasDecl(Framing, "pairs_by_lengths");
-                        }
+                        if (@hasDecl(Framing, "streamSize")) self.session.stream_size = self.framing.streamSize();
                         self.session.begin(&self.br, &self.check);
                         self.phase = .body;
                     },

@@ -1,10 +1,10 @@
 //! The DEFLATE fast decode loop as a leaf routine: it decodes from `State` while one worst-case step fits in both
 //! buffers and reports why it stopped. A build whose target lacks SSE4.1, BMI1 or BMI2 also carries the loop compiled
 //! with them and takes that copy when the running CPU has them. Table entries are libdeflate's (MIT; notice in
-//! `NOTICE`): low byte the bits to consume, bits 8 to 11 the code length, bit 31 a literal in bits 16 to 23, and with
-//! `PAIR` a second literal in bits 8 to 15 and the first code's length in bits 24 to 27. With `Pairs.lengths` a length
-//! entry may also carry a literal below 128 in bits 24 to 30 that comes before it, flagged by bit 14, which the match
-//! path stores without a branch; that mode needs one more byte of room. `copyMatch` writes at most 31 bytes past a
+//! `NOTICE`): low byte the bits to consume, bits 8 to 11 the code length, bit 31 a literal in bits 16 to 23. With
+//! `pairs`, lengths are stored less `MIN_LENGTH` and an entry can hold two symbols: with `PAIR` a second literal in
+//! bits 8 to 15 and the first code's length in bits 24 to 27, or, flagged by bit 14, a length and the literal below 128
+//! before it in bits 24 to 30, which the match path stores without a branch. `copyMatch` writes at most 31 bytes past a
 //! match; its one split is at distance 8, because arrays of 8-byte numbers mix distances of 8, 16 and more. The caller
 //! assumes nothing about `out[0..]` past the returned position. The loop's speed depends on where its code falls in
 //! cache lines, so each function that holds a copy is aligned to `LINE` and starts with `anchor` at the offset that
@@ -33,13 +33,9 @@ pub const SUBTABLE: u32 = 0x4000;
 pub const END_OF_BLOCK: u32 = 0x2000;
 pub const PAIR: u32 = 0x4000_0000;
 
-pub const ROOM = 2 + 2 + 258 + 31;
+pub const MIN_LENGTH = 3;
 
-pub const Pairs = enum(u2) { none, literals, lengths };
-
-pub fn room(comptime pairs: Pairs) usize {
-    return if (pairs == .lengths) ROOM + 1 else ROOM;
-}
+pub const ROOM = 2 + 2 + 1 + 258 + 31;
 
 pub const READ = (63 + 2 * LIT_TABLEBITS + 20 + 28 + 7) / 8 + 8;
 
@@ -66,8 +62,8 @@ pub fn useBackend() bool {
     return cpu.has(.{ .sse4_1 = true, .bmi = true, .bmi2 = true });
 }
 
-pub fn backend(state: *State, comptime full_history: bool, comptime pairs: Pairs) Error!bool {
-    const variant = @as(u32, @intFromBool(full_history)) | @as(u32, @intFromEnum(pairs)) << 1;
+pub fn backend(state: *State, comptime full_history: bool, comptime pairs: bool) Error!bool {
+    const variant = @as(u32, @intFromBool(full_history)) | @as(u32, @intFromBool(pairs)) << 1;
     return switch (@as(Result, @enumFromInt(zipir_huff_loop_x86_bmi2_run(state, variant)))) {
         .more => false,
         .end => true,
@@ -84,8 +80,8 @@ pub inline fn subtableEntry(table: [*]const u32, entry: u32, bits: u64) u32 {
     return table[(entry >> 16) + @as(u32, @intCast(varbits(bits, (entry >> 8) & 0x3f)))];
 }
 
-inline fn putLiteral(out: [*]u8, entry: anytype, comptime pairs: Pairs) [*]u8 {
-    if (pairs == .none) {
+inline fn putLiteral(out: [*]u8, entry: anytype, comptime pairs: bool) [*]u8 {
+    if (!pairs) {
         out[0] = entry;
         return out + 1;
     }
@@ -179,24 +175,24 @@ pub fn run(
     dist_in: [*]const u32,
     mask_in: u64,
     comptime full_history: bool,
-    comptime pairs: Pairs,
+    comptime pairs: bool,
 ) Error!bool {
     const br = ctx.br;
     const output = ctx.out;
     const input = br.src;
-    if (output.len - ctx.out_pos < room(pairs) or input.len - br.i < READ or br.nbits >= 64) return false;
+    if (output.len - ctx.out_pos < ROOM or input.len - br.i < READ or br.nbits >= 64) return false;
     var bitbuf = br.bits;
     var bitsleft: u32 = br.nbits;
     var in: [*]const u8 = input.ptr + br.i;
     const in_stop: [*]const u8 = input.ptr + (input.len - READ);
     var out: [*]u8 = output.ptr + ctx.out_pos;
     const out_start = out;
-    const out_stop: [*]u8 = output.ptr + (output.len - room(pairs));
+    const out_stop: [*]u8 = output.ptr + (output.len - ROOM);
     const history = ctx.position() - ctx.stream_start;
     const lit = lit_in;
     const dist = dist_in;
     const mask = mask_in;
-    const Held = if (pairs != .none) u32 else u8;
+    const Held = if (pairs) u32 else u8;
     defer {
         br.bits = bitbuf;
         br.nbits = bitsleft & 0xff;
@@ -212,21 +208,21 @@ pub fn run(
         bitbuf >>= @as(u6, @truncate(entry));
         bitsleft -%= entry;
         if (entry & LITERAL != 0) {
-            var literal: Held = if (pairs != .none) entry else @truncate(entry >> 16);
+            var literal: Held = if (pairs) entry else @truncate(entry >> 16);
             entry = lit[@intCast(bitbuf & mask)];
             saved = bitbuf;
             bitbuf >>= @as(u6, @truncate(entry));
             bitsleft -%= entry;
             out = putLiteral(out, literal, pairs);
             if (entry & LITERAL != 0) {
-                literal = if (pairs != .none) entry else @truncate(entry >> 16);
+                literal = if (pairs) entry else @truncate(entry >> 16);
                 entry = lit[@intCast(bitbuf & mask)];
                 saved = bitbuf;
                 bitbuf >>= @as(u6, @truncate(entry));
                 bitsleft -%= entry;
                 out = putLiteral(out, literal, pairs);
                 if (entry & LITERAL != 0) {
-                    literal = if (pairs != .none) entry else @truncate(entry >> 16);
+                    literal = if (pairs) entry else @truncate(entry >> 16);
                     entry = lit[@intCast(bitbuf & mask)];
                     bitbuf |= std.mem.readInt(u64, in[0..8], .little) << @as(u6, @truncate(bitsleft));
                     in += 7 - ((bitsleft >> 3) & 7);
@@ -260,12 +256,9 @@ pub fn run(
                 return error.BadSymbol;
             }
         }
-        const base = if (pairs == .lengths)
-            (entry >> 16) & (@as(u32, 0x1ff) >> @as(u5, @intCast((entry >> 14) & 1)))
-        else
-            entry >> 16;
-        const length: usize = base + @as(u32, @intCast(varbits(saved, entry) >> @as(u6, @truncate(entry >> 8))));
-        if (pairs == .lengths) {
+        const base: usize = if (pairs) @as(usize, @as(u8, @truncate(entry >> 16))) + MIN_LENGTH else entry >> 16;
+        const length = base + @as(usize, @intCast(varbits(saved, entry) >> @as(u6, @truncate(entry >> 8))));
+        if (pairs) {
             out[0] = @truncate(entry >> 24);
             out += (entry >> 14) & 1;
         }
