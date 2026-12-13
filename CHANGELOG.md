@@ -4,6 +4,10 @@ Changes by version, newest first. Before 1.0, a minor version may change the API
 
 ## [Unreleased]
 
+### Fixed
+
+- **BGZF blocks that are too large** (`bgzf.BlockEncoder.compressBlock`): more than `BLOCK_INPUT` (65,280) bytes is the error `BlockTooLarge`. Before, a release build wrote a damaged block when such data did not compress, and said nothing. The call can now fail, so it needs a `try` or a `catch`.
+
 ## [0.5.3] - 2026-12-12
 
 zipir builds with Zig 0.17 as well as 0.16, says how large a compressed stream can get, decodes a whole gzip file held in memory, and decodes most gzip, zlib, raw DEFLATE, and BGZF data a little faster. Compressed output is the same as in 0.5.2, files written by earlier versions read as before, and programs that use the library need no change.

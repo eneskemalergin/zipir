@@ -218,7 +218,7 @@ fn blocks(_: void, smith: *Smith) anyerror!void {
         len += text.len;
     }
     const presets = [_]zipir.Preset{ .fast, .even, .dense };
-    const size = encoder.compressBlock(plain[0..len], block, presets[smith.index(presets.len)]);
+    const size = try encoder.compressBlock(plain[0..len], block, presets[smith.index(presets.len)]);
     for (0..@as(usize, smith.valueRangeAtMost(u32, 0, 3))) |_| {
         block[smith.index(size)] ^= @as(u8, 1) << smith.value(u3);
     }

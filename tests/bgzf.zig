@@ -521,6 +521,26 @@ test "[edge] - [bgzf compressor]: empty input is exactly the EOF marker, and a f
     }
 }
 
+test "[failure] - [bgzf block encoder]: a block over the input limit is refused, and the largest one round-trips" {
+    const encoder = try std.testing.allocator.create(bgzf.BlockEncoder);
+    defer std.testing.allocator.destroy(encoder);
+    const decoder = try std.testing.allocator.create(bgzf.BlockDecoder);
+    defer std.testing.allocator.destroy(decoder);
+    var plain: [bgzf.MAX_BLOCK]u8 = undefined;
+    var encoded: [bgzf.MAX_BLOCK]u8 = undefined;
+    var decoded: [bgzf.MAX_BLOCK]u8 = undefined;
+    var rng = std.Random.DefaultPrng.init(3203);
+    rng.random().bytes(&plain);
+    for (std.enums.values(zipir.Preset)) |preset| {
+        for ([_]usize{ bgzf.BLOCK_INPUT + 1, bgzf.MAX_BLOCK }) |len| {
+            try std.testing.expectError(error.BlockTooLarge, encoder.compressBlock(plain[0..len], &encoded, preset));
+        }
+        const size = try encoder.compressBlock(plain[0..bgzf.BLOCK_INPUT], &encoded, preset);
+        const n = try decoder.decodeBlock(encoded[0..size], &decoded);
+        try std.testing.expectEqualSlices(u8, plain[0..bgzf.BLOCK_INPUT], decoded[0..n]);
+    }
+}
+
 test "[property] - [compress bound]: lines cut into the most blocks stay within it, at every preset" {
     const allocator = std.testing.allocator;
     const writer = try allocator.create(bgzf.Compressor);
@@ -608,7 +628,7 @@ test "[property] - [bgzf compressor]: splitter plus block encoder writes exactly
         var at: usize = 0;
         var len: usize = 0;
         while (splitter.next(plain[at..], true)) |n| : (at += n) {
-            const size = encoder.compressBlock(plain[at..][0..n], &encoded, .even);
+            const size = try encoder.compressBlock(plain[at..][0..n], &encoded, .even);
             @memcpy(parallel[len..][0..size], encoded[0..size]);
             len += size;
         }

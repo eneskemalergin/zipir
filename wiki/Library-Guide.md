@@ -177,7 +177,7 @@ var splitter: zipir.bgzf.BlockSplitter = .init(.fill);
 var block: [zipir.bgzf.MAX_BLOCK]u8 = undefined;
 var rest = plain;
 while (splitter.next(rest, true)) |n| {
-    const size = encoder.compressBlock(rest[0..n], &block, .even);
+    const size = try encoder.compressBlock(rest[0..n], &block, .even);
     try out.writeAll(block[0..size]);
     rest = rest[n..];
 }
@@ -200,7 +200,7 @@ var scanner = zipir.bgzf.scan(&input, .{});
 const first = (try scanner.next()).?;
 const n = try block_decoder.decodeBlock(original[@intCast(first.coffset)..][0..first.size], &plain);
 // ... edit plain[0..n] ...
-try out.writeAll(block[0..encoder.compressBlock(plain[0..n], &block, .even)]);
+try out.writeAll(block[0..try encoder.compressBlock(plain[0..n], &block, .even)]);
 try out.writeAll(original[first.size..]);
 ```
 

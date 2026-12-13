@@ -6,10 +6,10 @@
 //! (`PositionUnavailable`). `Compressor` stages two blocks plus 32 KiB, so `.lines` ends blocks where `bgzip` 1.24 does
 //! on text; only the bytes and `writer.flush()` decide. Without a flush, `.lines` makes at most two blocks per 65281
 //! bytes and three more (`compressBound`). Both assume they stay in place while in use. `BlockDecoder.decodeBlock`
-//! writes `out` only once the checks pass; `decodeBlockInto` does not. `BlockEncoder.compressBlock` asserts at most
-//! 65280 input bytes; `BlockSplitter.next` never returns 0. `Scanner` reads only headers (an input buffer under 2 bytes
-//! with `.leave` is `InputBufferTooSmall`); `IndexBuilder` fills `.gzi` entries as htslib does (one per block with
-//! data, except the first); `IndexReader` takes only entries that increase strictly.
+//! writes `out` only once the checks pass; `decodeBlockInto` does not. `BlockEncoder.compressBlock` takes at most 65280
+//! bytes (`BlockTooLarge`); `BlockSplitter.next` never returns 0. `Scanner` reads only headers (an input buffer under
+//! 2 bytes with `.leave` is `InputBufferTooSmall`); `IndexBuilder` fills `.gzi` entries as htslib does (one per block
+//! with data, except the first); `IndexReader` takes only entries that increase strictly.
 
 const std = @import("std");
 const decode = @import("../engine/decode.zig");
@@ -252,8 +252,8 @@ pub const BlockSplitter = struct {
 pub const BlockEncoder = struct {
     encoder: encode.Encoder = .{},
 
-    pub fn compressBlock(self: *BlockEncoder, input: []const u8, out: *[MAX_BLOCK]u8, preset: encode.Preset) usize {
-        std.debug.assert(input.len <= BLOCK_INPUT);
+    pub fn compressBlock(self: *BlockEncoder, input: []const u8, out: *[MAX_BLOCK]u8, preset: encode.Preset) error{BlockTooLarge}!usize {
+        if (input.len > BLOCK_INPUT) return error.BlockTooLarge;
         var body = std.Io.Writer.fixed(out[HEADER_LEN .. MAX_BLOCK - 8]);
         var check: crc.Crc32 = .init();
         self.encoder.encodeBlock(crc.Crc32, input, &body, &check, preset) catch unreachable;
@@ -343,7 +343,7 @@ pub const Compressor = struct {
         const w = &self.writer;
         while (at_end or w.end >= BlockSplitter.LOOKAHEAD) {
             const len = self.splitter.next(self.staging[0..w.end], at_end) orelse return;
-            const size = self.encoder.compressBlock(self.staging[0..len], &self.block, self.preset);
+            const size = self.encoder.compressBlock(self.staging[0..len], &self.block, self.preset) catch unreachable;
             self.out.writeAll(self.block[0..size]) catch return self.fail(error.WriteFailed);
             if (self.index) |index| index.add(self.compressed, @intCast(len)) catch |err| return self.fail(err);
             self.compressed += size;
