@@ -1,5 +1,5 @@
 //! The `std.Io.Writer` the gzip, zlib, and raw DEFLATE compressors are. A `Framing` declares `Check`, `header`, and
-//! `trailer`.
+//! `trailer`. `take` copies what a `drain` is given into the buffer until that is full, and returns how much it took.
 
 const std = @import("std");
 const encode = @import("../engine/encode.zig");
@@ -10,6 +10,24 @@ const WINDOW = codes.WINDOW;
 pub const Options = struct {
     preset: encode.Preset = .even,
 };
+
+pub fn take(w: *std.Io.Writer, data: []const []const u8, splat: usize) usize {
+    const start = w.end;
+    for (data[0 .. data.len - 1]) |bytes| {
+        if (!copyIn(w, bytes)) return w.end - start;
+    }
+    for (0..splat) |_| {
+        if (!copyIn(w, data[data.len - 1])) break;
+    }
+    return w.end - start;
+}
+
+fn copyIn(w: *std.Io.Writer, bytes: []const u8) bool {
+    const n = @min(bytes.len, w.buffer.len - w.end);
+    @memcpy(w.buffer[w.end..][0..n], bytes[0..n]);
+    w.end += n;
+    return n == bytes.len;
+}
 
 pub fn Compressor(comptime Framing: type) type {
     return struct {
@@ -75,29 +93,9 @@ pub fn Compressor(comptime Framing: type) type {
             const self = parent(w);
             if (self.phase != .open) return error.WriteFailed;
             errdefer self.close();
-            var consumed: usize = 0;
-            copy: {
-                for (data[0 .. data.len - 1]) |bytes| {
-                    const n = copyIn(w, bytes);
-                    consumed += n;
-                    if (n < bytes.len) break :copy;
-                }
-                const pattern = data[data.len - 1];
-                for (0..splat) |_| {
-                    const n = copyIn(w, pattern);
-                    consumed += n;
-                    if (n < pattern.len) break :copy;
-                }
-            }
+            const consumed = take(w, data, splat);
             if (w.end > WINDOW) try self.codeWindow();
             return consumed;
-        }
-
-        fn copyIn(w: *std.Io.Writer, bytes: []const u8) usize {
-            const n = @min(bytes.len, w.buffer.len - w.end);
-            @memcpy(w.buffer[w.end..][0..n], bytes[0..n]);
-            w.end += n;
-            return n;
         }
 
         fn rebase(w: *std.Io.Writer, preserve: usize, capacity: usize) CompressError!void {

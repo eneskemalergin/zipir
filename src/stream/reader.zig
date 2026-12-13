@@ -5,7 +5,7 @@
 //! `max_stream_bytes` decodes each stream whole before it is readable (starting one only with room for more, so an
 //! oversized stream fails its limit) and may declare `streamError`, `streamSize` (its packed bytes, asked after each
 //! `header`), `VirtualOffset`, and a `seeking` field (`seek`, `seekUncompressed`, `tell`). An input whose buffer is
-//! under `min_input_buffer` is read through a staging buffer, which may take bytes past the stream; with `.leave` it is
+//! under `min_input_buffer` is read through a `Staging` one, which may take bytes past the stream; with `.leave` it is
 //! `InputBufferTooSmall`. `SliceDecoder` decodes one stream, or all of them if the `Framing` has `slice_options`, into
 //! the caller's `output`, which is also the history and must not overlap `input` (asserted), or fails with the
 //! `SliceError`; `output` past the returned length, or after an error, is unspecified. Outputs under `SMALL_OUTPUT`
@@ -24,6 +24,30 @@ pub const Options = struct {
 
 pub const Error = error{ InputBufferTooSmall, PeekTooLarge };
 
+pub fn Staging(comptime size: usize) type {
+    return struct {
+        const Self = @This();
+
+        reader: std.Io.Reader,
+        input: *std.Io.Reader,
+        buffer: [size]u8,
+
+        const vtable: std.Io.Reader.VTable = .{ .stream = forward };
+
+        pub fn open(self: *Self, input: *std.Io.Reader) *std.Io.Reader {
+            self.input = input;
+            if (input.buffer.len >= size) return input;
+            self.reader = .{ .vtable = &vtable, .buffer = &self.buffer, .seek = 0, .end = 0 };
+            return &self.reader;
+        }
+
+        fn forward(r: *std.Io.Reader, w: *std.Io.Writer, limit: std.Io.Limit) std.Io.Reader.StreamError!usize {
+            const self: *Self = @alignCast(@fieldParentPtr("reader", r));
+            return self.input.stream(w, limit);
+        }
+    };
+}
+
 pub fn Decompressor(comptime Framing: type) type {
     return struct {
         const Self = @This();
@@ -38,8 +62,7 @@ pub fn Decompressor(comptime Framing: type) type {
         err: ?DecompressError,
         framing: Framing,
         decoder: engine.Decoder align(8),
-        input: *std.Io.Reader,
-        staging: Staging,
+        staging: Staging(Framing.min_input_buffer),
         session: engine.Session(Check),
         br: engine.BitReader,
         check: Check,
@@ -48,24 +71,6 @@ pub fn Decompressor(comptime Framing: type) type {
         log: if (positioned) BlockLog else void,
 
         const Phase = enum { header, body, done, failed };
-
-        const Staging = struct {
-            reader: std.Io.Reader,
-            buffer: [Framing.min_input_buffer]u8,
-
-            const staging_vtable: std.Io.Reader.VTable = .{ .stream = forward };
-
-            fn init(self: *Staging) *std.Io.Reader {
-                self.reader = .{ .vtable = &staging_vtable, .buffer = &self.buffer, .seek = 0, .end = 0 };
-                return &self.reader;
-            }
-
-            fn forward(r: *std.Io.Reader, w: *std.Io.Writer, limit: std.Io.Limit) std.Io.Reader.StreamError!usize {
-                const staging: *Staging = @alignCast(@fieldParentPtr("reader", r));
-                const owner: *Self = @alignCast(@fieldParentPtr("staging", staging));
-                return owner.input.stream(w, limit);
-            }
-        };
 
         const vtable: std.Io.Reader.VTable = .{
             .stream = stream,
@@ -77,12 +82,11 @@ pub fn Decompressor(comptime Framing: type) type {
         pub fn init(self: *Self, input: *std.Io.Reader, options: DecompressOptions) void {
             self.reader = .{ .vtable = &vtable, .buffer = &self.decoder.buffer, .seek = 0, .end = 0 };
             self.err = null;
-            self.input = input;
             const small = input.buffer.len < Framing.min_input_buffer;
             self.deferred = if (small and options.trailing_data == .leave) error.InputBufferTooSmall else null;
             self.session = .{ .tables = &self.decoder.tables, .storage = &self.decoder.buffer, .max_output_bytes = options.max_output_bytes };
             if (whole_streams) self.session.max_stream_bytes = Framing.max_stream_bytes;
-            self.br = .{ .reader = if (small) self.staging.init() else input };
+            self.br = .{ .reader = self.staging.open(input) };
             self.framing = Framing.init(options);
             self.phase = .header;
             if (positioned) self.log = .{};
@@ -126,7 +130,7 @@ pub fn Decompressor(comptime Framing: type) type {
         }
 
         fn seekTo(self: *Self, source: *std.Io.File.Reader, coffset: u64, skip: u64, in_block: bool) DecompressError!void {
-            std.debug.assert(self.input == &source.interface);
+            std.debug.assert(self.staging.input == &source.interface);
             const options = self.framing.options;
             source.seekTo(coffset) catch return error.ReadFailed;
             self.init(&source.interface, options);

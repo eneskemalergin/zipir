@@ -55,7 +55,6 @@ pub const Decompressor = struct {
 
     reader: std.Io.Reader,
     err: ?format.DecompressError,
-    input: *std.Io.Reader,
     source: *std.Io.Reader,
     options: format.DecompressOptions,
     phase: Phase,
@@ -74,29 +73,11 @@ pub const Decompressor = struct {
     ext_end: usize,
     tables: engine.Tables,
     staged: bool,
-    staging: Staging,
+    staging: stream_reader.Staging(MIN_INPUT),
     block: [BLOCK_MAX]u8,
     buffer: [END]u8 align(64),
 
     const Phase = enum { frame, block, done, failed };
-
-    const Staging = struct {
-        reader: std.Io.Reader,
-        buffer: [MIN_INPUT]u8,
-
-        const staging_vtable: std.Io.Reader.VTable = .{ .stream = forward };
-
-        fn init(self: *Staging) *std.Io.Reader {
-            self.reader = .{ .vtable = &staging_vtable, .buffer = &self.buffer, .seek = 0, .end = 0 };
-            return &self.reader;
-        }
-
-        fn forward(r: *std.Io.Reader, w: *std.Io.Writer, limit: std.Io.Limit) std.Io.Reader.StreamError!usize {
-            const staging: *Staging = @alignCast(@fieldParentPtr("reader", r));
-            const owner: *Self = @alignCast(@fieldParentPtr("staging", staging));
-            return owner.input.stream(w, limit);
-        }
-    };
 
     const vtable: std.Io.Reader.VTable = .{
         .stream = stream,
@@ -108,10 +89,9 @@ pub const Decompressor = struct {
     pub fn init(self: *Self, input: *std.Io.Reader, options: format.DecompressOptions) void {
         self.reader = .{ .vtable = &vtable, .buffer = &self.buffer, .seek = PORCH, .end = PORCH };
         self.err = null;
-        self.input = input;
         const small = input.buffer.len < MIN_INPUT;
         self.deferred = if (small and options.trailing_data == .leave) error.InputBufferTooSmall else null;
-        self.source = if (small) self.staging.init() else input;
+        self.source = self.staging.open(input);
         self.options = options;
         self.phase = .frame;
         self.frames = 0;

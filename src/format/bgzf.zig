@@ -18,6 +18,7 @@ const codes = @import("../engine/codes.zig");
 const crc = @import("../kernel/crc32.zig");
 const gzip = @import("gzip.zig");
 const stream_reader = @import("../stream/reader.zig");
+const stream_writer = @import("../stream/writer.zig");
 
 pub const DecompressError = gzip.DecompressError || error{ NotBgzf, BadBlockSize, BlockSizeMismatch, BlockTooLarge, MissingEofMarker, BadVirtualOffset, BadIndex };
 
@@ -360,29 +361,9 @@ pub const Compressor = struct {
 
     fn drain(w: *std.Io.Writer, data: []const []const u8, splat: usize) std.Io.Writer.Error!usize {
         const self = parent(w);
-        var consumed: usize = 0;
-        copy: {
-            for (data[0 .. data.len - 1]) |bytes| {
-                const n = take(w, bytes);
-                consumed += n;
-                if (n < bytes.len) break :copy;
-            }
-            const pattern = data[data.len - 1];
-            for (0..splat) |_| {
-                const n = take(w, pattern);
-                consumed += n;
-                if (n < pattern.len) break :copy;
-            }
-        }
+        const consumed = stream_writer.take(w, data, splat);
         try self.emitReady(false);
         return consumed;
-    }
-
-    fn take(w: *std.Io.Writer, bytes: []const u8) usize {
-        const n = @min(bytes.len, w.buffer.len - w.end);
-        @memcpy(w.buffer[w.end..][0..n], bytes[0..n]);
-        w.end += n;
-        return n;
     }
 
     fn rebase(w: *std.Io.Writer, preserve: usize, capacity: usize) std.Io.Writer.Error!void {
