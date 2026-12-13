@@ -4,15 +4,19 @@ Changes by version, newest first. Before 1.0, a minor version may change the API
 
 ## [Unreleased]
 
+## [0.5.3] - 2026-12-12
+
+zipir builds with Zig 0.17 as well as 0.16, says how large a compressed stream can get, decodes a whole gzip file held in memory, and decodes most gzip, zlib, raw DEFLATE, and BGZF data a little faster. Compressed output is the same as in 0.5.2, files written by earlier versions read as before, and programs that use the library need no change.
+
 ### Added
 
 - **Zig 0.17**: zipir builds with Zig 0.17 as well as 0.16, from one source. Both give the same output, errors, and memory use, at about the same speed. The binaries of a release are still built with 0.16.0.
-- **Worst-case sizes** (`compressBound` in `gzip`, `zlib`, `deflate`, `bgzf`, and `zstd`): the most bytes a stream can take for a given input length, at every preset. A program can reserve its output before it compresses, and never needs to grow it.
-- **gzip held in memory** (`gzip.SliceDecoder`): decodes a whole gzip file, every member of it, straight into your own buffer, with a workspace of tables only. Its errors are those of the reader.
+- **Worst-case sizes** (`compressBound` in `gzip`, `zlib`, `deflate`, `bgzf`, and `zstd`): the most bytes a stream can take for a given input length, at every preset, as long as the program does not flush in between. A program can reserve its output before it compresses, and never needs to grow it.
+- **gzip held in memory** (`gzip.SliceDecoder`): decodes a whole gzip file, with all its members, straight into your own buffer. Its workspace is much smaller than the reader's, and damaged data gives the same errors.
 
 ### Changed
 
-- **Faster decoding** (gzip, zlib, raw DEFLATE, and BGZF, in the library and in `zipir decompress`): most streams decode a little faster. A few are slightly slower, among them some gzip FASTQ files and zlib streams under 256 bytes. Decoded bytes and errors are the same.
+- **Faster decoding** (gzip, zlib, raw DEFLATE, and BGZF, in the library and in `zipir decompress`): most data decodes a little faster. Some decodes slightly slower, such as some gzip FASTQ files and zlib streams under 256 bytes.
 - **Workspace sizes**: `zlib.Decompressor`, `deflate.Decompressor`, and `bgzf.Decompressor` are 128 bytes larger. The other sizes are the same.
 
 ## [0.5.2] - 2026-12-06
@@ -218,7 +222,8 @@ The first version under the name zipir (it began as z-flate). It was tagged but 
 - Streaming zlib decompression with RFC 1950 header checks, Adler-32 (an AVX2 kernel when the CPU has it), a trailing-data policy, and an output limit.
 - The `zipir compress`, `decompress`, and `test` commands for gzip.
 
-[Unreleased]: https://github.com/eneskemalergin/zipir/compare/v0.5.2...HEAD
+[Unreleased]: https://github.com/eneskemalergin/zipir/compare/v0.5.3...HEAD
+[0.5.3]: https://github.com/eneskemalergin/zipir/compare/v0.5.2...v0.5.3
 [0.5.2]: https://github.com/eneskemalergin/zipir/compare/v0.5.1...v0.5.2
 [0.5.1]: https://github.com/eneskemalergin/zipir/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/eneskemalergin/zipir/compare/v0.4.0...v0.5.0
