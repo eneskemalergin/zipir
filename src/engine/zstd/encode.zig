@@ -2,12 +2,13 @@
 //! Huffman literal codes limited to 11 bits, FSE normalization, table descriptions and tables, and the sequences
 //! bitstream. `encodeBlock` writes one compressed block body for literals and sequences gathered by a match finder,
 //! choosing each table mode by estimated size, or reports that a raw block is smaller. Every table description
-//! written here is one the decoder accepts; the tests check that through `decode.zig`. `planSplit` counts a block's
-//! literals and sequence codes over up to 16 segments and cuts it into parts wherever coding both sides apart is
-//! estimated smaller than coding them together: the entropy of the four streams in 1/1024 bit, plus each part's
-//! tables and `part_bytes`, the caller's price for one more block, whose tables the decoder has to build. Its counts
-//! serve `encodeBlock`, so a block is counted once. A part written raw leaves the decoder's repeat offsets behind
-//! the parse's; `restateOffsets` rewrites the repeat codes of the parts after it.
+//! written here is one the decoder accepts; the tests check that through `decode.zig`. No Huffman tree is stored:
+//! `pairLeaves` notes for each new node how many were taken before it, which gives the number of codes per length.
+//! `planSplit` counts a block's literals and sequence codes over up to 16 segments and cuts it into parts wherever
+//! coding both sides apart is estimated smaller than coding them together: the entropy of the four streams in 1/1024
+//! bit, plus each part's tables and `part_bytes`, the caller's price for one more block, whose tables the decoder has
+//! to build. Its counts serve `encodeBlock`, so a block is counted once. A part written raw leaves the decoder's
+//! repeat offsets behind the parse's; `restateOffsets` rewrites the repeat codes of the parts after it.
 
 const std = @import("std");
 const entropy = @import("entropy.zig");
@@ -51,8 +52,6 @@ pub const BitWriter = struct {
     }
 };
 
-const Node = struct { count: u32, parent: u16 = 0, symbol: u8 = 0, bits: u8 = 0 };
-
 pub const HufCode = struct {
     code: [256]u16 = undefined,
     bits: [256]u8 = @splat(0),
@@ -77,145 +76,194 @@ pub fn optimalLog(max_log: u32, size: usize, max_symbol: u32, minus: u32) u32 {
     return @intCast(log);
 }
 
-pub fn buildHuffman(code: *HufCode, count: *const [256]u32, max_symbol: u8, max_bits: u5) void {
-    var nodes: [2 * 256 + 1]Node = undefined;
-    const huff = nodes[1..];
-    const n_sym: usize = @as(usize, max_symbol) + 1;
-    const used = sortNodes(huff[0..n_sym], count[0..n_sym]);
-    const non_null: usize = used - 1;
-    const start_node = 256;
-    var low_s: isize = @intCast(non_null);
-    const node_root: usize = start_node + non_null - 1;
-    var low_n: usize = start_node;
-    var node_nb: usize = start_node;
-    huff[node_nb].count = huff[non_null].count + huff[non_null - 1].count;
-    huff[non_null].parent = @intCast(node_nb);
-    huff[non_null - 1].parent = @intCast(node_nb);
-    node_nb += 1;
-    low_s -= 2;
-    for (node_nb..node_root + 1) |k| huff[k].count = 1 << 30;
-    nodes[0].count = 1 << 31;
-    while (node_nb <= node_root) {
-        const n1 = pickLow(&nodes, &low_s, &low_n);
-        const n2 = pickLow(&nodes, &low_s, &low_n);
-        huff[node_nb].count = huff[n1].count + huff[n2].count;
-        huff[n1].parent = @intCast(node_nb);
-        huff[n2].parent = @intCast(node_nb);
-        node_nb += 1;
-    }
-    huff[node_root].bits = 0;
-    var k: usize = node_root;
-    while (k > start_node) {
-        k -= 1;
-        huff[k].bits = huff[huff[k].parent].bits + 1;
-    }
-    for (0..non_null + 1) |s| huff[s].bits = huff[huff[s].parent].bits + 1;
-    const log = setMaxHeight(huff, non_null, max_bits);
-    var per_rank: [HUF_LOG_MAX + 2]u16 = @splat(0);
-    var val_rank: [HUF_LOG_MAX + 2]u16 = @splat(0);
-    for (huff[0 .. non_null + 1]) |nd| per_rank[nd.bits] += 1;
-    var min: u16 = 0;
-    var r: usize = log;
-    while (r > 0) : (r -= 1) {
-        val_rank[r] = min;
-        min += per_rank[r];
-        min >>= 1;
+const Ranks = [32]u16;
+const Lengths = struct { ranks: Ranks, bits: u32 };
+const SymbolSet = [4]u64;
+const FRONT = 2;
+const LEAF_END = 1 << 30;
+const NODE_END = 1 << 29;
+
+fn countedAs(count: *const [256]u32, value: u32) SymbolSet {
+    const c: @Vector(256, u32) = count.*;
+    return @bitCast(@as(u256, @bitCast(c == @as(@Vector(256, u32), @splat(value)))));
+}
+
+fn lastSymbol(used: SymbolSet) u8 {
+    var w: usize = used.len - 1;
+    while (used[w] == 0) w -= 1;
+    return @intCast(w * 64 + 63 - @clz(used[w]));
+}
+
+pub fn huffmanLengths(code: *HufCode, count: *const [256]u32, used: SymbolSet, most: u32, max_bits: u5) Lengths {
+    var symbols: [256]u8 = undefined;
+    var counts: [FRONT + 256 + 8]u32 = undefined;
+    const sorted = sortSymbols(&symbols, counts[FRONT..], count, used, most);
+    const n = sorted.n;
+    var bits: [256 + 16]u8 = undefined;
+    var made: Lengths = .{ .ranks = @splat(0), .bits = undefined };
+    var log = pairLeaves(&counts, n, (n - sorted.once) / 2, &bits, &made);
+    if (log > max_bits) {
+        log = setMaxHeight(bits[0..256], counts[FRONT..][0..256], n - 1, max_bits);
+        made = .{ .ranks = @splat(0), .bits = 0 };
+        for (bits[0..n], counts[FRONT..][0..n]) |b, c| {
+            made.ranks[b] += 1;
+            made.bits += b * c;
+        }
     }
     code.bits = @splat(0);
-    var present: [4]u64 = @splat(0);
-    for (huff[0 .. non_null + 1]) |nd| {
-        code.bits[nd.symbol] = nd.bits;
-        present[nd.symbol >> 6] |= @as(u64, 1) << @intCast(nd.symbol & 63);
+    for (symbols[0..n], bits[0..n]) |s, b| code.bits[s] = b;
+    code.max_symbol = lastSymbol(used);
+    code.log = @intCast(log);
+    return made;
+}
+
+fn pairLeaves(leaves: *[FRONT + 256 + 8]u32, n: usize, pairs: usize, bits: *[256 + 16]u8, made: *Lengths) u32 {
+    leaves[0..FRONT].* = @splat(LEAF_END);
+    var nodes: [256 + 8]u32 = undefined;
+    var before: [256 + 8]u8 = undefined;
+    var k: usize = 0;
+    while (k < n + FRONT) : (k += 8) nodes[k..][0..8].* = @splat(NODE_END);
+    k = 0;
+    while (k < pairs) : (k += 1) {
+        nodes[k] = 2;
+        before[k] = 0;
     }
-    for (present, 0..) |word, w| {
+    made.bits = @intCast(2 * pairs);
+    var leaf = FRONT + n - 1 - 2 * pairs;
+    var node: usize = 0;
+    for (pairs..n - 1) |t| {
+        const l0 = leaves[leaf];
+        const l1 = leaves[leaf - 1];
+        const n0 = nodes[node];
+        const n1 = nodes[node + 1];
+        const sum = @min(l0 + l1, l0 + n0, n0 + n1);
+        before[t] = @intCast(node);
+        nodes[t] = sum;
+        made.bits += sum;
+        const taken = @as(usize, @intFromBool(l1 < n0)) + @intFromBool(l0 < n1);
+        leaf -= taken;
+        node += 2 - taken;
+    }
+    var depth: u32 = 0;
+    var first = n - 2;
+    var inner: usize = 1;
+    var done: usize = 0;
+    while (inner > 0) {
+        depth += 1;
+        const next: usize = before[first];
+        const ends = 2 * inner - (first - next);
+        k = 0;
+        while (k < ends) : (k += 16) bits[done + k ..][0..16].* = @splat(@intCast(depth));
+        made.ranks[depth] = @intCast(ends);
+        done += ends;
+        inner = first - next;
+        first = next;
+    }
+    return depth;
+}
+
+fn assignCodes(code: *HufCode, used: SymbolSet, ranks: *const Ranks) void {
+    var next_code: [HUF_LOG_MAX + 2]u16 = @splat(0);
+    var min: u16 = 0;
+    var r: usize = code.log;
+    while (r > 0) : (r -= 1) {
+        next_code[r] = min;
+        min = (min + ranks[r]) >> 1;
+    }
+    for (used, 0..) |word, w| {
         var rest = word;
         while (rest != 0) : (rest &= rest - 1) {
             const s = w * 64 + @ctz(rest);
             const b = code.bits[s];
-            code.code[s] = val_rank[b];
-            val_rank[b] += 1;
+            code.code[s] = next_code[b];
+            next_code[b] += 1;
         }
     }
-    code.max_symbol = max_symbol;
-    code.log = @intCast(log);
 }
 
 const EXACT_BUCKETS = 128;
 const BUCKETS = EXACT_BUCKETS + 25;
 
-fn bucketOf(c: u32) usize {
-    if (c < EXACT_BUCKETS) return c;
-    return EXACT_BUCKETS - 7 + @as(usize, 31 - @clz(c));
+inline fn bucketOf(c: u32) usize {
+    return if (c < EXACT_BUCKETS) c else EXACT_BUCKETS - 7 + @as(usize, 31 - @clz(c));
 }
 
-fn sortNodes(nodes: []Node, count: []const u32) usize {
+const Sorted = struct { n: usize, once: usize };
+
+fn sortSymbols(symbols: *[256]u8, counts: *[256 + 8]u32, count: *const [256]u32, used: SymbolSet, most: u32) Sorted {
+    const once = countedAs(count, 1);
     var size: [BUCKETS]u16 = @splat(0);
-    var used: usize = 0;
-    for (count) |c| {
-        if (c == 0) continue;
-        size[bucketOf(c)] += 1;
-        used += 1;
+    for (used, once, 0..) |word, ones, w| {
+        var rest = word & ~ones;
+        while (rest != 0) : (rest &= rest - 1) size[bucketOf(count[w * 64 + @ctz(rest)])] += 1;
     }
-    var first: [BUCKETS]u16 = undefined;
+    const top = bucketOf(most);
+    var fill: [BUCKETS]u16 = undefined;
     var at: u16 = 0;
-    var b: usize = BUCKETS;
-    while (b > 0) {
-        b -= 1;
-        first[b] = at;
+    var b = top;
+    while (b > 1) : (b -= 1) {
+        fill[b] = at;
         at += size[b];
     }
-    var fill = first;
-    for (count, 0..) |c, sym| {
-        if (c == 0) continue;
-        const k = bucketOf(c);
-        nodes[fill[k]] = .{ .count = c, .symbol = @intCast(sym) };
-        fill[k] += 1;
-    }
-    for (EXACT_BUCKETS..BUCKETS) |k| {
-        const run = nodes[first[k]..][0..size[k]];
-        var i: usize = 1;
-        while (i < run.len) : (i += 1) {
-            const v = run[i];
-            var j = i;
-            while (j > 0 and run[j - 1].count < v.count) : (j -= 1) run[j] = run[j - 1];
-            run[j] = v;
+    for (used, once, 0..) |word, ones, w| {
+        var rest = word & ~ones;
+        while (rest != 0) : (rest &= rest - 1) {
+            const s = w * 64 + @ctz(rest);
+            const c = count[s];
+            const k = fill[bucketOf(c)];
+            fill[bucketOf(c)] = k + 1;
+            symbols[k] = @intCast(s);
+            counts[k] = c;
         }
     }
-    return used;
-}
-
-fn pickLow(nodes: *[2 * 256 + 1]Node, low_s: *isize, low_n: *usize) usize {
-    const huff = nodes[1..];
-    const s_count = if (low_s.* >= 0) huff[@intCast(low_s.*)].count else nodes[0].count;
-    if (s_count < huff[low_n.*].count) {
-        const v: usize = @intCast(low_s.*);
-        low_s.* -= 1;
-        return v;
+    b = top;
+    while (b >= EXACT_BUCKETS) : (b -= 1) sortRun(symbols[fill[b] - size[b] .. fill[b]], counts[fill[b] - size[b] ..]);
+    var n: usize = at;
+    for (once, 0..) |word, w| {
+        var rest = word;
+        while (rest != 0) : (rest &= rest - 1) {
+            symbols[n] = @intCast(w * 64 + @ctz(rest));
+            n += 1;
+        }
     }
-    const v = low_n.*;
-    low_n.* += 1;
-    return v;
+    var k: usize = at;
+    while (k < n) : (k += 8) counts[k..][0..8].* = @splat(1);
+    return .{ .n = n, .once = at };
 }
 
-fn setMaxHeight(huff: []Node, last: usize, target: u32) u32 {
-    const largest: u32 = huff[last].bits;
-    if (largest <= target) return largest;
+fn sortRun(symbols: []u8, counts: []u32) void {
+    var i: usize = 1;
+    while (i < symbols.len) : (i += 1) {
+        const s = symbols[i];
+        const c = counts[i];
+        var j = i;
+        while (j > 0 and counts[j - 1] < c) : (j -= 1) {
+            symbols[j] = symbols[j - 1];
+            counts[j] = counts[j - 1];
+        }
+        symbols[j] = s;
+        counts[j] = c;
+    }
+}
+
+fn setMaxHeight(bits: *[256]u8, counts: *const [256]u32, last: usize, target: u32) u32 {
+    const largest: u32 = bits[last];
     var total: i32 = 0;
     const base_cost: i32 = @as(i32, 1) << @intCast(largest - target);
     var n: isize = @intCast(last);
-    while (huff[@intCast(n)].bits > target) {
-        total += base_cost - (@as(i32, 1) << @intCast(largest - huff[@intCast(n)].bits));
-        huff[@intCast(n)].bits = @intCast(target);
+    while (bits[@intCast(n)] > target) {
+        total += base_cost - (@as(i32, 1) << @intCast(largest - bits[@intCast(n)]));
+        bits[@intCast(n)] = @intCast(target);
         n -= 1;
     }
-    while (huff[@intCast(n)].bits == target) n -= 1;
+    while (bits[@intCast(n)] == target) n -= 1;
     total >>= @intCast(largest - target);
     const none: u32 = 0xF0F0F0F0;
     var rank_last: [HUF_LOG_MAX + 2]u32 = @splat(none);
     var current: u32 = target;
     var pos: isize = n;
     while (pos >= 0) : (pos -= 1) {
-        const b = huff[@intCast(pos)].bits;
+        const b = bits[@intCast(pos)];
         if (b >= current) continue;
         current = b;
         rank_last[target - current] = @intCast(pos);
@@ -227,28 +275,28 @@ fn setMaxHeight(huff: []Node, last: usize, target: u32) u32 {
             const low = rank_last[dec - 1];
             if (high == none) continue;
             if (low == none) break;
-            if (huff[high].count <= 2 * huff[low].count) break;
+            if (counts[high] <= 2 * counts[low]) break;
         }
         while (dec <= HUF_LOG_MAX and rank_last[dec] == none) dec += 1;
         total -= @as(i32, 1) << @intCast(dec - 1);
-        huff[rank_last[dec]].bits += 1;
+        bits[rank_last[dec]] += 1;
         if (rank_last[dec - 1] == none) rank_last[dec - 1] = rank_last[dec];
         if (rank_last[dec] == 0) {
             rank_last[dec] = none;
         } else {
             rank_last[dec] -= 1;
-            if (huff[rank_last[dec]].bits != target - dec) rank_last[dec] = none;
+            if (bits[rank_last[dec]] != target - dec) rank_last[dec] = none;
         }
     }
     while (total < 0) {
         if (rank_last[1] == none) {
-            while (huff[@intCast(n)].bits == target) n -= 1;
-            huff[@intCast(n + 1)].bits -= 1;
+            while (bits[@intCast(n)] == target) n -= 1;
+            bits[@intCast(n + 1)] -= 1;
             rank_last[1] = @intCast(n + 1);
             total += 1;
             continue;
         }
-        huff[rank_last[1] + 1].bits -= 1;
+        bits[rank_last[1] + 1] -= 1;
         rank_last[1] += 1;
         total += 1;
     }
@@ -265,45 +313,52 @@ pub fn hufCost(code: *const HufCode, count: *const [256]u32) ?u64 {
     return @as(u64, @reduce(.Add, c * b)) >> 3;
 }
 
-pub fn writeHuffmanTable(out: []u8, code: *const HufCode) ?usize {
+pub fn writeHuffmanTable(out: *[256]u8, code: *const HufCode, ranks: *const Ranks) ?usize {
+    const V = @Vector(256, u8);
     const n: usize = code.max_symbol;
-    var weights: [256]u8 = undefined;
-    for (0..n) |s| weights[s] = if (code.bits[s] == 0) 0 else @intCast(@as(u32, code.log) + 1 - code.bits[s]);
-    if (out.len < 1) return null;
-    if (compressWeights(out[1..], weights[0..n])) |size| {
-        if (size > 1 and size < n / 2) {
+    const lengths: V = code.bits;
+    const top: u8 = @as(u8, code.log) + 1;
+    var weights: [256]u8 = @select(u8, lengths == @as(V, @splat(0)), lengths, @as(V, @splat(top)) -% lengths);
+    if (compressWeights(out[1..], weights[0..n], code, ranks)) |size| {
+        if (size < n / 2) {
             out[0] = @intCast(size);
             return size + 1;
         }
     }
     if (n > 128) return null;
-    const len = (n + 1) / 2;
-    if (out.len < len + 1) return null;
     out[0] = @intCast(127 + n);
     weights[n] = 0;
-    var i: usize = 0;
-    while (i < n) : (i += 2) out[1 + i / 2] = (weights[i] << 4) | weights[i + 1];
-    return len + 1;
+    const even = std.simd.iota(i32, 128) * @as(@Vector(128, i32), @splat(2));
+    const high: @Vector(128, u8) = @shuffle(u8, @as(V, weights), undefined, even);
+    const low: @Vector(128, u8) = @shuffle(u8, @as(V, weights), undefined, even + @as(@Vector(128, i32), @splat(1)));
+    out[1..][0..128].* = (high << @splat(4)) | low;
+    return (n + 1) / 2 + 1;
 }
 
-fn compressWeights(out: []u8, weights: []const u8) ?usize {
+fn compressWeights(out: *[255]u8, weights: []const u8, code: *const HufCode, ranks: *const Ranks) ?usize {
     if (weights.len <= 1) return null;
-    var count: [entropy.HUF_MAX_LOG + 1]u32 = @splat(0);
-    var max_symbol: u32 = 0;
-    var most: u32 = 0;
-    for (weights) |w| {
-        count[w] += 1;
-        max_symbol = @max(max_symbol, w);
+    var count: [16]u32 = @splat(0);
+    var used: u64 = 0;
+    var named: u32 = 0;
+    const last = code.bits[code.max_symbol];
+    for (1..@as(usize, code.log) + 1) |bits| {
+        const c = @as(u32, ranks[bits]) - @intFromBool(bits == last);
+        const w = code.log + 1 - bits;
+        count[w] = c;
+        used |= @as(u64, @intFromBool(c != 0)) << @intCast(w);
+        named += c;
     }
-    for (count[0 .. max_symbol + 1]) |c| most = @max(most, c);
-    if (most == weights.len) return 1;
-    if (most == 1) return 0;
+    count[0] = @as(u32, @intCast(weights.len)) - named;
+    used |= @intFromBool(count[0] != 0);
+    if (used & (used - 1) == 0) return null;
+    if (@reduce(.Max, @as(@Vector(count.len, u32), count)) == 1) return null;
+    const max_symbol: u32 = 63 - @clz(used);
     const log = optimalLog(6, weights.len, max_symbol, 2);
-    var norm: [entropy.HUF_MAX_LOG + 1]i16 = undefined;
-    normalize(norm[0 .. max_symbol + 1], log, count[0 .. max_symbol + 1], weights.len, false) catch return null;
-    const head = writeNCount(out, norm[0 .. max_symbol + 1], log) orelse return null;
+    var norm: Norm = undefined;
+    normalize(&norm, log, &count, used, weights.len, false) catch return null;
+    const head = writeNCount(out[0..NCOUNT_MAX], &norm, used, log);
     var table: FseTable = undefined;
-    table.build(norm[0 .. max_symbol + 1], log);
+    table.build(&norm, used, @intCast(log));
     const body = encodeTwoStates(out[head..], &table, weights) orelse return null;
     return head + body;
 }
@@ -353,61 +408,33 @@ fn encodeTwoStates(out: []u8, table: *const FseTable, src: []const u8) ?usize {
     return bw.close();
 }
 
+pub const Norm = [entropy.ML_MAX + 1]i16;
+
 pub const FseTable = struct {
     log: u32,
     states: [1 << entropy.LL_MAX_LOG]u16,
     delta_find: [entropy.ML_MAX + 1]i32,
     delta_bits: [entropy.ML_MAX + 1]u32,
 
-    pub fn build(self: *FseTable, norm: []const i16, log: u32) void {
-        const size: u32 = @as(u32, 1) << @intCast(log);
-        const mask = size - 1;
-        const step = (size >> 1) + (size >> 3) + 3;
-        var cumul: [entropy.ML_MAX + 2]u32 = undefined;
+    pub fn build(self: *FseTable, norm: *const Norm, used: u64, log: u5) void {
+        const size: u32 = @as(u32, 1) << log;
         var symbols: [1 << entropy.LL_MAX_LOG]u8 = undefined;
-        var high: u32 = size - 1;
-        cumul[0] = 0;
-        for (1..norm.len + 1) |u| {
-            if (norm[u - 1] == -1) {
-                cumul[u] = cumul[u - 1] + 1;
-                symbols[high] = @intCast(u - 1);
-                high -%= 1;
-            } else {
-                cumul[u] = cumul[u - 1] + @as(u32, @intCast(norm[u - 1]));
-            }
+        var next: [256]u16 = undefined;
+        entropy.spreadSymbols(&symbols, norm, 63 - @clz(used), log, &next);
+        var total: u16 = 0;
+        var rest = used;
+        while (rest != 0) : (rest &= rest - 1) {
+            const s = @ctz(rest);
+            const share: u16 = @abs(norm[s]);
+            const bits = log - highbit(@max(share - 1, 1));
+            self.delta_bits[s] = (@as(u32, bits) << 16) -% (@as(u32, share) << bits);
+            self.delta_find[s] = @as(i32, total) - share;
+            next[s] = total;
+            total += share;
         }
-        var position: u32 = 0;
-        for (norm, 0..) |freq, s| {
-            var i: i32 = 0;
-            while (i < freq) : (i += 1) {
-                symbols[position] = @intCast(s);
-                position = (position + step) & mask;
-                while (position > high) position = (position + step) & mask;
-            }
-        }
-        for (0..size) |u| {
-            const s = symbols[u];
-            self.states[cumul[s]] = @intCast(size + u);
-            cumul[s] += 1;
-        }
-        var total: i32 = 0;
-        for (norm, 0..) |freq, s| {
-            switch (freq) {
-                0 => self.delta_bits[s] = ((log + 1) << 16) - size,
-                -1, 1 => {
-                    self.delta_bits[s] = (log << 16) - size;
-                    self.delta_find[s] = total - 1;
-                    total += 1;
-                },
-                else => {
-                    const f: u32 = @intCast(freq);
-                    const max_out = log - highbit(f - 1);
-                    const min_plus = f << @intCast(max_out);
-                    self.delta_bits[s] = (max_out << 16) -% min_plus;
-                    self.delta_find[s] = total - @as(i32, freq);
-                    total += freq;
-                },
-            }
+        for (symbols[0..size], 0..) |s, u| {
+            self.states[next[s]] = @intCast(size + u);
+            next[s] += 1;
         }
         self.log = log;
     }
@@ -433,42 +460,40 @@ pub const FseTable = struct {
     }
 };
 
-const RTB = [8]u64{ 0, 473195, 504333, 520860, 550000, 700000, 750000, 830000 };
+const ROUND_OVER = [9]u64{ 0, 473195, 504333, 520860, 550000, 700000, 750000, 830000, 1 << 20 };
 
-pub fn normalize(norm: []i16, log: u32, count: []const u32, total: usize, low_prob: bool) error{Unsupported}!void {
+pub fn normalize(norm: *Norm, log: u32, count: []const u32, used: u64, total: usize, low_prob: bool) error{Unsupported}!void {
     const low: i16 = if (low_prob) -1 else 1;
     const scale: u6 = @intCast(62 - log);
     const step: u64 = (@as(u64, 1) << 62) / total;
-    const v_step: u64 = @as(u64, 1) << (scale - 20);
     var still: i32 = @as(i32, 1) << @intCast(log);
     var largest: usize = 0;
     var largest_p: i16 = 0;
     const low_threshold: u32 = @intCast(total >> @intCast(log));
-    for (count, 0..) |c, s| {
-        if (c == total) return error.Unsupported;
-        if (c == 0) {
-            norm[s] = 0;
-            continue;
-        }
+    norm.* = @splat(0);
+    var rest = used;
+    while (rest != 0) : (rest &= rest - 1) {
+        const s = @ctz(rest);
+        const c = count[s];
         if (c <= low_threshold) {
             norm[s] = low;
             still -= 1;
-        } else {
-            var p: i16 = @intCast((c * step) >> scale);
-            if (p < 8) {
-                const rest = v_step * RTB[@intCast(p)];
-                if ((c * step) - (@as(u64, @intCast(p)) << scale) > rest) p += 1;
-            }
-            if (p > largest_p) {
-                largest_p = p;
-                largest = s;
-            }
-            norm[s] = p;
-            still -= p;
+            continue;
         }
+        const scaled = c * step;
+        const whole: u32 = @intCast(scaled >> scale);
+        const over = scaled - (@as(u64, whole) << scale);
+        const p: i16 = @intCast(whole + @intFromBool(over > ROUND_OVER[@min(whole, 8)] << (scale - 20)));
+        if (p > largest_p) {
+            largest_p = p;
+            largest = s;
+        }
+        norm[s] = p;
+        still -= p;
     }
     if (-still >= (norm[largest] >> 1)) {
-        try normalizeM2(norm, log, count, total, low);
+        const kinds: usize = 64 - @clz(used);
+        try normalizeM2(norm[0..kinds], log, count[0..kinds], total, low);
     } else {
         norm[largest] += @intCast(still);
     }
@@ -542,76 +567,55 @@ fn normalizeM2(norm: []i16, log: u32, count: []const u32, total_in: usize, low: 
     }
 }
 
-pub fn writeNCount(out: []u8, norm: []const i16, log: u32) ?usize {
+const NCOUNT_MAX = 80;
+
+pub fn writeNCount(out: *[NCOUNT_MAX]u8, norm: *const Norm, used: u64, log: u32) usize {
+    const size: u32 = @as(u32, 1) << @intCast(log);
+    var acc: u64 = log - entropy.FSE_MIN_LOG;
+    var pos: u32 = 4;
     var at: usize = 0;
-    const size: i32 = @as(i32, 1) << @intCast(log);
-    var bits: u32 = log - entropy.FSE_MIN_LOG;
-    var count_bits: u32 = 4;
-    var remaining: i32 = size + 1;
-    var threshold: i32 = size;
-    var nb: u5 = @intCast(log + 1);
-    var symbol: usize = 0;
-    var previous0 = false;
-    while (symbol < norm.len and remaining > 1) {
-        if (previous0) {
-            var start = symbol;
-            while (symbol < norm.len and norm[symbol] == 0) symbol += 1;
-            if (symbol == norm.len) break;
-            while (symbol >= start + 24) {
-                start += 24;
-                bits += @as(u32, 0xFFFF) << @intCast(count_bits);
-                if (at + 2 > out.len) return null;
-                out[at] = @truncate(bits);
-                out[at + 1] = @truncate(bits >> 8);
-                at += 2;
-                bits >>= 16;
+    var remaining: u32 = size + 1;
+    var threshold: u32 = size;
+    var nb: u32 = log + 1;
+    var next: u32 = 0;
+    var rest = used;
+    while (true) : (rest &= rest - 1) {
+        const symbol: u32 = @ctz(rest);
+        if (symbol != next) {
+            const max = 2 * threshold - 1 - remaining;
+            acc |= @as(u64, 1) << @intCast(pos);
+            pos += nb - @intFromBool(1 < max);
+            var zeros = symbol - next - 1;
+            while (zeros >= 24) : (zeros -= 24) {
+                acc |= @as(u64, 0xFFFF) << @intCast(pos);
+                pos += 16;
+                std.mem.writeInt(u64, out[at..][0..8], acc, .little);
+                at += pos >> 3;
+                acc >>= @intCast(pos & 56);
+                pos &= 7;
             }
-            while (symbol >= start + 3) {
-                start += 3;
-                bits += @as(u32, 3) << @intCast(count_bits);
-                count_bits += 2;
-            }
-            bits += @as(u32, @intCast(symbol - start)) << @intCast(count_bits);
-            count_bits += 2;
-            if (count_bits > 16) {
-                if (at + 2 > out.len) return null;
-                out[at] = @truncate(bits);
-                out[at + 1] = @truncate(bits >> 8);
-                at += 2;
-                bits >>= 16;
-                count_bits -= 16;
-            }
+            const threes = zeros / 3 * 2;
+            acc |= (((@as(u64, 1) << @intCast(threes)) - 1) | (@as(u64, zeros % 3) << @intCast(threes))) << @intCast(pos);
+            pos += threes + 2;
         }
-        var count: i32 = norm[symbol];
-        symbol += 1;
-        const max: i32 = (2 * threshold - 1) - remaining;
-        remaining -= if (count < 0) -count else count;
-        count += 1;
-        if (count >= threshold) count += max;
-        bits += @as(u32, @intCast(count)) << @intCast(count_bits);
-        count_bits += nb;
-        if (count < max) count_bits -= 1;
-        previous0 = count == 1;
-        if (remaining < 1) return null;
-        while (remaining < threshold) {
-            nb -= 1;
-            threshold >>= 1;
-        }
-        if (count_bits > 16) {
-            if (at + 2 > out.len) return null;
-            out[at] = @truncate(bits);
-            out[at + 1] = @truncate(bits >> 8);
-            at += 2;
-            bits >>= 16;
-            count_bits -= 16;
-        }
+        const p = norm[symbol];
+        const max = 2 * threshold - 1 - remaining;
+        remaining -= @abs(p);
+        var value: u32 = @intCast(p + 1);
+        if (value >= threshold) value += max;
+        acc |= @as(u64, value) << @intCast(pos);
+        pos += nb - @intFromBool(value < max);
+        std.mem.writeInt(u64, out[at..][0..8], acc, .little);
+        at += pos >> 3;
+        acc >>= @intCast(pos & 56);
+        pos &= 7;
+        if (remaining <= 1) break;
+        const wanted: u32 = highbit(remaining);
+        nb = wanted + 1;
+        threshold = @as(u32, 1) << @intCast(wanted);
+        next = symbol + 1;
     }
-    if (remaining != 1) return null;
-    if (at + 2 > out.len) return null;
-    out[at] = @truncate(bits);
-    out[at + 1] = @truncate(bits >> 8);
-    at += (count_bits + 7) / 8;
-    return at;
+    return at + @intFromBool(pos > 0);
 }
 
 pub const Sequence = extern struct { off_base: u32, lit_len: u16, ml_base: u16 };
@@ -660,10 +664,8 @@ const Mode = enum(u2) { predefined = 0, rle = 1, fse = 2, repeat = 3 };
 
 pub const TableState = struct {
     mode: Mode = .predefined,
-    norm: [entropy.ML_MAX + 1]i16 = undefined,
-    max_symbol: u8 = 0,
+    norm: Norm = undefined,
     log: u32 = 0,
-    rle_symbol: u8 = 0,
     table: FseTable = undefined,
 };
 
@@ -695,7 +697,10 @@ fn defaultLog(comptime kind: entropy.Kind) u32 {
 fn predefinedTable(comptime kind: entropy.Kind) FseTable {
     @setEvalBranchQuota(200_000);
     var t: FseTable = undefined;
-    t.build(defaultNorm(kind), defaultLog(kind));
+    var norm: Norm = @splat(0);
+    const default = defaultNorm(kind);
+    @memcpy(norm[0..default.len], default);
+    t.build(&norm, (@as(u64, 1) << default.len) - 1, defaultLog(kind));
     return t;
 }
 
@@ -713,96 +718,81 @@ const LOG2_256 = blk: {
     break :blk t;
 };
 
-fn normCost(norm: []const i16, log: u32, count: []const u32) ?u64 {
+fn defaultPrices(comptime kind: entropy.Kind) [64]u32 {
+    @setEvalBranchQuota(100_000);
+    var t: [64]u32 = @splat(0);
+    for (defaultNorm(kind), 0..) |p, s| t[s] = defaultLog(kind) * 256 - LOG2_256[@abs(p)];
+    return t;
+}
+
+fn normCost(norm: *const Norm, log: u32, count: []const u32, used: u64) ?u64 {
     var cost: u64 = 0;
-    for (count, 0..) |c, s| {
-        if (c == 0) continue;
-        if (s >= norm.len or norm[s] == 0) return null;
-        const p: u32 = if (norm[s] < 0) 1 else @intCast(norm[s]);
-        cost += @as(u64, c) * (log * 256 - LOG2_256[p]);
+    var rest = used;
+    while (rest != 0) : (rest &= rest - 1) {
+        const s = @ctz(rest);
+        if (norm[s] == 0) return null;
+        cost += @as(u64, count[s]) * (log * 256 - LOG2_256[@abs(norm[s])]);
     }
     return cost >> 8;
 }
 
-fn chooseTable(comptime kind: entropy.Kind, prev: *const TableState, next: *TableState, count: []u32, max_symbol: u8, n: usize, last_code: u8, out: []u8) ?usize {
-    var most: u32 = 0;
-    for (count[0 .. @as(usize, max_symbol) + 1]) |c| most = @max(most, c);
-    const default = defaultNorm(kind);
-    if (most == n and (n > 2 or max_symbol >= default.len)) {
-        next.* = .{ .mode = .rle, .rle_symbol = max_symbol, .log = 0 };
+fn chooseTable(comptime kind: entropy.Kind, prev: *const TableState, next: *TableState, count: []u32, used: u64, n: usize, last_code: u8, out: []u8) ?usize {
+    const max_symbol: u8 = @intCast(63 - @clz(used));
+    const prices = comptime defaultPrices(kind);
+    const has_default = max_symbol < comptime defaultNorm(kind).len;
+    const single = used & (used - 1) == 0;
+    if (single and (n > 2 or !has_default)) {
+        next.mode = .rle;
         next.table.buildRle(max_symbol);
         if (out.len < 1) return null;
         out[0] = max_symbol;
         return 1;
     }
-    const used = count[0 .. @as(usize, max_symbol) + 1];
     var best: Mode = .fse;
     var best_cost: u64 = std.math.maxInt(u64);
-    if (max_symbol < default.len) {
-        if (normCost(default, defaultLog(kind), used)) |c| {
-            best = .predefined;
-            best_cost = c;
-        }
+    if (has_default) {
+        var cost: u64 = 0;
+        var rest = used;
+        while (rest != 0) : (rest &= rest - 1) cost += @as(u64, count[@ctz(rest)]) * prices[@ctz(rest)];
+        best = .predefined;
+        best_cost = cost >> 8;
     }
-    const repeat_cost: ?u64 = switch (prev.mode) {
-        .predefined, .rle => null,
-        .fse, .repeat => if (max_symbol <= prev.max_symbol) normCost(prev.norm[0 .. @as(usize, prev.max_symbol) + 1], prev.log, used) else null,
-    };
-    if (repeat_cost) |c| if (c < best_cost) {
+    const repeated = if (prev.mode == .fse) normCost(&prev.norm, prev.log, count, used) else null;
+    if (repeated) |cost| if (cost < best_cost) {
         best = .repeat;
-        best_cost = c;
+        best_cost = cost;
     };
-    var fresh: TableState = .{ .mode = .fse, .max_symbol = max_symbol };
-    var n1 = n;
-    const discount = count[last_code] > 1;
-    if (discount) {
-        count[last_code] -= 1;
-        n1 -= 1;
-    }
-    defer if (discount) {
-        count[last_code] += 1;
-    };
-    fresh.log = optimalLog(kind.maxLog(), n1, max_symbol, 2);
-    var header: [512]u8 = undefined;
+    var norm: Norm = undefined;
+    var header: [NCOUNT_MAX]u8 = undefined;
     var header_len: usize = 0;
-    const normalized = blk: {
-        normalize(fresh.norm[0 .. @as(usize, max_symbol) + 1], fresh.log, used, n1, n1 >= 2048) catch break :blk false;
-        break :blk true;
-    };
-    if (normalized) {
-        if (writeNCount(&header, fresh.norm[0 .. @as(usize, max_symbol) + 1], fresh.log)) |len| {
-            header_len = len;
-            if (normCost(fresh.norm[0 .. @as(usize, max_symbol) + 1], fresh.log, used)) |c| {
-                if (c + header_len * 8 < best_cost) {
-                    best = .fse;
-                    best_cost = c + header_len * 8;
-                }
-            }
-        }
+    var log: u32 = 0;
+    if (!single) {
+        const discount = @intFromBool(count[last_code] > 1);
+        count[last_code] -= discount;
+        const n1 = n - discount;
+        log = optimalLog(kind.maxLog(), n1, max_symbol, 2);
+        if (normalize(&norm, log, count, used, n1, n1 >= 2048)) {
+            header_len = writeNCount(&header, &norm, used, log);
+            if (normCost(&norm, log, count, used).? + header_len * 8 < best_cost) best = .fse;
+        } else |_| {}
+        count[last_code] += discount;
     }
     switch (best) {
         .predefined => {
-            next.* = .{ .mode = .predefined };
-            next.table = switch (kind) {
-                .ll => PREDEFINED.ll,
-                .ml => PREDEFINED.ml,
-                .of => PREDEFINED.of,
-            };
+            next.mode = .predefined;
             return 0;
         },
         .repeat => {
             next.* = prev.*;
-            if (prev.mode == .fse) next.mode = .repeat;
+            next.mode = .repeat;
             return 0;
         },
         .fse => {
             if (header_len == 0 or out.len < header_len) return null;
-            const width = @as(usize, max_symbol) + 1;
             next.mode = .fse;
-            next.max_symbol = max_symbol;
-            next.log = fresh.log;
-            @memcpy(next.norm[0..width], fresh.norm[0..width]);
-            next.table.build(fresh.norm[0..width], fresh.log);
+            next.log = log;
+            next.norm = norm;
+            next.table.build(&norm, used, @intCast(log));
             @memcpy(out[0..header_len], header[0..header_len]);
             return header_len;
         },
@@ -814,9 +804,46 @@ pub fn minGain(size: usize) usize {
     return (size >> 6) + 2;
 }
 
+const LANE = 64;
+
+fn occurring(count: *const [LANE]u32) u64 {
+    return @bitCast(@as(@Vector(LANE, u32), count.*) != @as(@Vector(LANE, u32), @splat(0)));
+}
+
+fn countCodes(block: Sequences, ll_count: *[LANE]u32, ml_count: *[LANE]u32, of_count: *[LANE]u32) void {
+    var lanes: [4][3][LANE]u32 align(32) = undefined;
+    copy.zero(std.mem.asBytes(&lanes));
+    const codes = block.codes[0..block.items.len];
+    for (block.items, codes, 0..) |q, *c, i| {
+        const code: Code = .{ .ll = llCode(q.lit_len), .ml = mlCode(q.ml_base), .of = ofCode(q.off_base) };
+        c.* = code;
+        lanes[i & 3][0][code.ll] += 1;
+        lanes[i & 3][1][code.ml] += 1;
+        lanes[i & 3][2][code.of] += 1;
+    }
+    const at = block.long_at;
+    switch (block.long) {
+        .none => {},
+        .lit => {
+            lanes[at & 3][0][codes[at].ll] -= 1;
+            codes[at].ll = llCode(@as(u32, block.items[at].lit_len) + 65536);
+            lanes[at & 3][0][codes[at].ll] += 1;
+        },
+        .match => {
+            lanes[at & 3][1][codes[at].ml] -= 1;
+            codes[at].ml = mlCode(@as(u32, block.items[at].ml_base) + 65536);
+            lanes[at & 3][1][codes[at].ml] += 1;
+        },
+    }
+    for ([_]*[LANE]u32{ ll_count, ml_count, of_count }, 0..) |count, k| {
+        const V = @Vector(LANE, u32);
+        count.* = @as(V, lanes[0][k]) + @as(V, lanes[1][k]) + @as(V, lanes[2][k]) + @as(V, lanes[3][k]);
+    }
+}
+
 pub fn encodeBlock(state: *const Entropy, next: *Entropy, lits: []const u8, block: Sequences, counted: ?*const Counts, out: []u8) ?usize {
     const seqs = block.items;
-    next.huf = state.huf;
+    if (state.huf_valid) next.huf = state.huf;
     next.huf_valid = state.huf_valid;
     next.started = state.started;
     const suspect = seqs.len == 0 or lits.len / seqs.len >= 20;
@@ -842,77 +869,25 @@ pub fn encodeBlock(state: *const Entropy, next: *Entropy, lits: []const u8, bloc
         return at;
     }
     const codes = block.codes[0..n];
-    var ll_count: [entropy.LL_MAX + 1]u32 = undefined;
-    var ml_count: [entropy.ML_MAX + 1]u32 = undefined;
-    var of_count: [entropy.OF_MAX + 1]u32 = undefined;
-    var ll_max: u8 = 0;
-    var ml_max: u8 = 0;
-    var of_max: u8 = 0;
+    var ll_count: [LANE]u32 align(32) = undefined;
+    var ml_count: [LANE]u32 align(32) = undefined;
+    var of_count: [LANE]u32 align(32) = undefined;
     if (counted) |c| {
-        ll_count = c[LL_AT..][0 .. entropy.LL_MAX + 1].*;
-        ml_count = c[ML_AT..][0 .. entropy.ML_MAX + 1].*;
-        of_count = c[OF_AT..][0 .. entropy.OF_MAX + 1].*;
-        for (ll_count, 0..) |v, symbol| if (v != 0) {
-            ll_max = @intCast(symbol);
-        };
-        for (ml_count, 0..) |v, symbol| if (v != 0) {
-            ml_max = @intCast(symbol);
-        };
-        for (of_count, 0..) |v, symbol| if (v != 0) {
-            of_max = @intCast(symbol);
-        };
+        copy.zero(std.mem.asBytes(&ll_count));
+        copy.zero(std.mem.asBytes(&ml_count));
+        copy.zero(std.mem.asBytes(&of_count));
+        ll_count[0 .. ML_AT - LL_AT].* = c[LL_AT..ML_AT].*;
+        ml_count[0 .. OF_AT - ML_AT].* = c[ML_AT..OF_AT].*;
+        of_count[0 .. COUNTS - OF_AT].* = c[OF_AT..COUNTS].*;
     } else {
-        var ll_lanes: [4][entropy.LL_MAX + 1]u32 = undefined;
-        var ml_lanes: [4][entropy.ML_MAX + 1]u32 = undefined;
-        var of_lanes: [4][entropy.OF_MAX + 1]u32 = undefined;
-        copy.zero(std.mem.asBytes(&ll_lanes));
-        copy.zero(std.mem.asBytes(&ml_lanes));
-        copy.zero(std.mem.asBytes(&of_lanes));
-        for (seqs, codes, 0..) |q, *c, i| {
-            const code: Code = .{ .ll = llCode(q.lit_len), .ml = mlCode(q.ml_base), .of = ofCode(q.off_base) };
-            c.* = code;
-            ll_lanes[i & 3][code.ll] += 1;
-            ml_lanes[i & 3][code.ml] += 1;
-            of_lanes[i & 3][code.of] += 1;
-        }
-        switch (block.long) {
-            .none => {},
-            .lit => {
-                const at_long = block.long_at;
-                const old = codes[at_long].ll;
-                const new = llCode(@as(u32, seqs[at_long].lit_len) + 65536);
-                ll_lanes[at_long & 3][old] -= 1;
-                ll_lanes[at_long & 3][new] += 1;
-                codes[at_long].ll = new;
-            },
-            .match => {
-                const at_long = block.long_at;
-                const old = codes[at_long].ml;
-                const new = mlCode(@as(u32, seqs[at_long].ml_base) + 65536);
-                ml_lanes[at_long & 3][old] -= 1;
-                ml_lanes[at_long & 3][new] += 1;
-                codes[at_long].ml = new;
-            },
-        }
-        for (&ll_count, 0..) |*v, s| {
-            v.* = ll_lanes[0][s] + ll_lanes[1][s] + ll_lanes[2][s] + ll_lanes[3][s];
-            if (v.* != 0) ll_max = @intCast(s);
-        }
-        for (&ml_count, 0..) |*v, s| {
-            v.* = ml_lanes[0][s] + ml_lanes[1][s] + ml_lanes[2][s] + ml_lanes[3][s];
-            if (v.* != 0) ml_max = @intCast(s);
-        }
-        for (&of_count, 0..) |*v, s| {
-            v.* = of_lanes[0][s] + of_lanes[1][s] + of_lanes[2][s] + of_lanes[3][s];
-            if (v.* != 0) of_max = @intCast(s);
-        }
+        countCodes(block, &ll_count, &ml_count, &of_count);
     }
     const last = codes[n - 1];
     const modes_at = at;
     at += 1;
-    at += @call(.never_inline, chooseTable, .{ .ll, &state.ll, &next.ll, &ll_count, ll_max, n, last.ll, out[at..] }) orelse return null;
-    at += @call(.never_inline, chooseTable, .{ .of, &state.of, &next.of, &of_count, of_max, n, last.of, out[at..] }) orelse return null;
-    at += @call(.never_inline, chooseTable, .{ .ml, &state.ml, &next.ml, &ml_count, ml_max, n, last.ml, out[at..] }) orelse return null;
+    at += @call(.never_inline, chooseTable, .{ .ll, &state.ll, &next.ll, &ll_count, occurring(&ll_count), n, last.ll, out[at..] }) orelse return null;
+    at += @call(.never_inline, chooseTable, .{ .of, &state.of, &next.of, &of_count, occurring(&of_count), n, last.of, out[at..] }) orelse return null;
+    at += @call(.never_inline, chooseTable, .{ .ml, &state.ml, &next.ml, &ml_count, occurring(&ml_count), n, last.ml, out[at..] }) orelse return null;
     out[modes_at] = (@as(u8, @intFromEnum(next.ll.mode)) << 6) | (@as(u8, @intFromEnum(next.of.mode)) << 4) | (@as(u8, @intFromEnum(next.ml.mode)) << 2);
     at += encodeSequences(next, seqs, codes, out[at..]) orelse return null;
     for ([_]*TableState{ &next.ll, &next.ml, &next.of }) |t| if (t.mode == .repeat) {
@@ -933,9 +908,9 @@ fn extraTable(comptime kind: entropy.Kind, comptime n: usize) [n]u8 {
 fn encodeSequences(state: *const Entropy, seqs: []const Sequence, codes: []const Code, out: []u8) ?usize {
     var bw: BitWriter = .{ .out = out };
     const n = seqs.len;
-    const ll_t = &state.ll.table;
-    const ml_t = &state.ml.table;
-    const of_t = &state.of.table;
+    const ll_t = if (state.ll.mode == .predefined) &PREDEFINED.ll else &state.ll.table;
+    const ml_t = if (state.ml.mode == .predefined) &PREDEFINED.ml else &state.ml.table;
+    const of_t = if (state.of.mode == .predefined) &PREDEFINED.of else &state.of.table;
     const last = seqs[n - 1];
     var ml_code = codes[n - 1].ml;
     var of_code = codes[n - 1].of;
@@ -1062,8 +1037,16 @@ fn literalsHeader(out: []u8, kind: u2, size: usize, compressed: usize, four: boo
 
 fn histogram(count: *[256]u32, bytes: []const u8) void {
     if (bytes.len < 256) {
-        copy.zero(std.mem.asBytes(count));
-        for (bytes) |b| count[b] += 1;
+        var short: [4][256]u8 = undefined;
+        copy.zero(std.mem.asBytes(&short));
+        var k: usize = 0;
+        while (k + 8 <= bytes.len) : (k += 8) {
+            const w = std.mem.readInt(u64, bytes[k..][0..8], .little);
+            inline for (0..8) |b| short[b & 3][@as(u8, @truncate(w >> (8 * b)))] += 1;
+        }
+        for (bytes[k..]) |b| short[0][b] += 1;
+        const V = @Vector(256, u8);
+        count.* = @as(@Vector(256, u32), @as(V, short[0]) + @as(V, short[1]) + @as(V, short[2]) + @as(V, short[3]));
         return;
     }
     var lanes: [4][256]u32 = undefined;
@@ -1077,7 +1060,8 @@ fn histogram(count: *[256]u32, bytes: []const u8) void {
         lanes[3][@as(u8, @truncate(w >> 24))] += 1;
     }
     for (bytes[i..]) |b| lanes[0][b] += 1;
-    for (0..256) |s| count[s] = lanes[0][s] + lanes[1][s] + lanes[2][s] + lanes[3][s];
+    const V = @Vector(256, u32);
+    count.* = @as(V, lanes[0]) + @as(V, lanes[1]) + @as(V, lanes[2]) + @as(V, lanes[3]);
 }
 
 fn rawLiterals(out: []u8, lits: []const u8) ?usize {
@@ -1101,10 +1085,7 @@ fn encodeLiterals(state: *Entropy, lits: []const u8, suspect: bool, counted: ?*c
         if (top <= (2 * SAMPLE >> 7) + 4) return rawLiterals(out, lits);
     }
     if (counted) |c| count = c.* else histogram(&count, lits);
-    var max_symbol: u8 = 255;
-    while (count[max_symbol] == 0) max_symbol -= 1;
-    var most: u32 = 0;
-    for (count[0 .. @as(usize, max_symbol) + 1]) |c| most = @max(most, c);
+    const most: u32 = @reduce(.Max, @as(@Vector(256, u32), count));
     if (most == lits.len) {
         if (lits.len > 2) {
             const h = literalsHeader(out, 1, lits.len, 0, false) orelse return null;
@@ -1116,29 +1097,31 @@ fn encodeLiterals(state: *Entropy, lits: []const u8, suspect: bool, counted: ?*c
     }
     if (lits.len <= 63) return rawLiterals(out, lits);
     if (most <= (lits.len >> 7) + 4) return rawLiterals(out, lits);
-    const four = lits.len >= 256;
-    var fresh: HufCode = undefined;
-    const log: u5 = @intCast(optimalLog(HUF_LOG_MAX, lits.len, max_symbol, 1));
-    buildHuffman(&fresh, &count, max_symbol, @min(log, HUF_LOG_MAX));
-    var table_buf: [256]u8 = undefined;
-    const table_len = writeHuffmanTable(&table_buf, &fresh);
-    const new_cost: ?u64 = if (table_len) |t| (hufCost(&fresh, &count) orelse unreachable) + t else null;
+    const limit = lits.len - minGain(lits.len) - @min(6, lits.len - minGain(lits.len));
+    var used = countedAs(&count, 0);
+    for (&used) |*word| word.* = ~word.*;
+    const last = lastSymbol(used);
     const old_cost: ?u64 = if (state.huf_valid) hufCost(&state.huf, &count) else null;
-    var use_old = false;
-    if (old_cost) |o| {
-        if (new_cost == null or o <= new_cost.?) use_old = true;
-    } else if (new_cost == null) return rawLiterals(out, lits);
-    const best = if (use_old) old_cost.? else new_cost.?;
-    if (best + 6 >= lits.len - minGain(lits.len)) return rawLiterals(out, lits);
-    const code = if (use_old) &state.huf else &fresh;
-    const head_max = 5;
-    if (out.len < head_max) return null;
-    var at: usize = head_max;
+    var fresh: HufCode = undefined;
+    const log: u5 = @intCast(optimalLog(HUF_LOG_MAX, lits.len, last, 1));
+    const lengths = huffmanLengths(&fresh, &count, used, most, @min(log, HUF_LOG_MAX));
+    const fresh_cost = lengths.bits >> 3;
+    if (old_cost == null and fresh_cost + @min(5, (@as(usize, last) + 3) / 2) >= limit) return rawLiterals(out, lits);
+    var table: [256]u8 = undefined;
+    const table_len: ?usize = writeHuffmanTable(&table, &fresh, &lengths.ranks);
+    const new_cost = if (table_len) |t| fresh_cost + t else std.math.maxInt(u64);
+    const use_old = old_cost != null and old_cost.? <= new_cost;
+    if ((if (use_old) old_cost.? else new_cost) >= limit) return rawLiterals(out, lits);
+    const four = lits.len >= 256;
+    const head: usize = if (lits.len < 1024) 3 else if (lits.len < 16384) 4 else 5;
+    var at = head;
     if (!use_old) {
-        if (out.len - at < table_len.?) return null;
-        @memcpy(out[at..][0..table_len.?], table_buf[0..table_len.?]);
+        assignCodes(&fresh, used, &lengths.ranks);
+        if (out.len < at + table.len) return null;
+        out[at..][0..table.len].* = table;
         at += table_len.?;
     }
+    const code = if (use_old) &state.huf else &fresh;
     if (four) {
         if (out.len - at < 6) return null;
         const jump = at;
@@ -1158,17 +1141,14 @@ fn encodeLiterals(state: *Entropy, lits: []const u8, suspect: bool, counted: ?*c
     } else {
         at += huffmanStream(code, lits, out[at..]) orelse return null;
     }
-    const compressed = at - head_max;
-    if (compressed + 6 >= lits.len - minGain(lits.len)) return rawLiterals(out, lits);
-    var head: [5]u8 = undefined;
-    const h = literalsHeader(&head, if (use_old) 3 else 2, lits.len, compressed, four) orelse return rawLiterals(out, lits);
-    @memmove(out[h..][0..compressed], out[head_max..][0..compressed]);
-    @memcpy(out[0..h], head[0..h]);
+    const compressed = at - head;
+    if (compressed >= limit) return rawLiterals(out, lits);
     if (!use_old) {
         state.huf = fresh;
         state.huf_valid = true;
     }
-    return h + compressed;
+    std.debug.assert(literalsHeader(out, if (use_old) 3 else 2, lits.len, compressed, four).? == head);
+    return at;
 }
 
 fn huffmanStream(code: *const HufCode, src: []const u8, out: []u8) ?usize {
@@ -1446,7 +1426,7 @@ pub fn restateOffsets(seen: *[3]u32, made: *[3]u32, seqs: []Sequence, long: Long
     made.* = ours;
 }
 
-test "[property] - [zstd entropy]: normalized counts fill the table and give every symbol that occurs a share" {
+test "[property] - [zstd entropy]: normalized counts fill the table, give every symbol that occurs a share, and read back from their description" {
     var rng = std.Random.DefaultPrng.init(2048);
     const r = rng.random();
     var done: usize = 0;
@@ -1462,17 +1442,29 @@ test "[property] - [zstd entropy]: normalized counts fill the table and give eve
         count[0] += 1;
         count[width - 1] += 1;
         var total: usize = 0;
-        for (count) |c| total += c;
+        var used: u64 = 0;
+        for (count, 0..) |c, s| {
+            total += c;
+            used |= @as(u64, @intFromBool(c != 0)) << @intCast(s);
+        }
         const log = optimalLog(entropy.Kind.ml.maxLog(), total, @intCast(width - 1), 2);
         for ([_]bool{ false, true }) |low_prob| {
-            var norm: [entropy.ML_MAX + 1]i16 = undefined;
-            normalize(norm[0..width], log, count[0..width], total, low_prob) catch continue;
+            var norm: Norm = undefined;
+            normalize(&norm, log, &count, used, total, low_prob) catch continue;
             var sum: u32 = 0;
-            for (norm[0..width], count[0..width]) |share, c| {
+            for (norm, count) |share, c| {
                 try std.testing.expect(if (c == 0) share == 0 else share > 0 or (low_prob and share == -1));
                 sum += @abs(share);
             }
             try std.testing.expectEqual(@as(u32, 1) << @intCast(log), sum);
+            var described_as: [NCOUNT_MAX]u8 = undefined;
+            const len = writeNCount(&described_as, &norm, used, log);
+            var read: Norm = undefined;
+            var max_symbol: u32 = entropy.ML_MAX;
+            var read_log: u32 = undefined;
+            try std.testing.expectEqual(len, try entropy.readNCount(&read, &max_symbol, &read_log, entropy.Kind.ml.maxLog(), described_as[0..len]));
+            try std.testing.expectEqual(log, read_log);
+            try std.testing.expectEqualSlices(i16, &norm, &read);
             done += 1;
         }
     }
@@ -1483,6 +1475,7 @@ test "[property] - [zstd huffman]: every count table gives a complete code withi
     var rng = std.Random.DefaultPrng.init(1100);
     const r = rng.random();
     var limited: usize = 0;
+    var described_codes: usize = 0;
     for (0..400) |_| {
         var count: [256]u32 = @splat(0);
         const width = r.intRangeAtMost(usize, 2, count.len);
@@ -1492,8 +1485,20 @@ test "[property] - [zstd huffman]: every count table gives a complete code withi
         count[0] += 1;
         count[width - 1] += 1;
         var code: HufCode = undefined;
-        buildHuffman(&code, &count, @intCast(width - 1), HUF_LOG_MAX);
+        var symbols = countedAs(&count, 0);
+        for (&symbols) |*word| word.* = ~word.*;
+        const made = huffmanLengths(&code, &count, symbols, std.mem.max(u32, &count), HUF_LOG_MAX);
         limited += @intFromBool(code.log == HUF_LOG_MAX);
+        try std.testing.expectEqual(hufCost(&code, &count).?, made.bits >> 3);
+        var table: [256]u8 = undefined;
+        if (writeHuffmanTable(&table, &code, &made.ranks)) |len| {
+            var weights: [256]u8 = undefined;
+            var read: u32 = undefined;
+            try std.testing.expectEqual(len, (try entropy.readWeights(&weights, &read, table[0..len])).header);
+            try std.testing.expectEqual(width, read);
+            for (weights[0..width], code.bits[0..width]) |weight, bits| try std.testing.expectEqual(if (bits == 0) 0 else code.log + 1 - bits, weight);
+            described_codes += 1;
+        }
         var used: u32 = 0;
         var rarest: [HUF_LOG_MAX + 1]u32 = @splat(std.math.maxInt(u32));
         for (count, code.bits) |c, bits| {
@@ -1508,6 +1513,39 @@ test "[property] - [zstd huffman]: every count table gives a complete code withi
         }
     }
     try std.testing.expect(limited > 100);
+    try std.testing.expect(described_codes > 300);
+}
+
+test "[property] - [zstd entropy]: a coding table lists each symbol's states as the decoder spreads them" {
+    var rng = std.Random.DefaultPrng.init(3);
+    const r = rng.random();
+    for (0..600) |round| {
+        const log: u5 = 5 + @as(u5, @intCast(round % 5));
+        const low = round % 3 == 0;
+        var norm: Norm = @splat(0);
+        var left = @as(u32, 1) << log;
+        var s: usize = 0;
+        while (left > 0) : (s += 1) {
+            if (s < norm.len - 1 and r.uintLessThan(u8, 4) == 0) continue;
+            const share = if (s == norm.len - 1) left else 1 + r.uintLessThan(u32, @min(left, @as(u32, 1) << r.uintAtMost(u5, log)));
+            norm[s] = if (low and share == 1) -1 else @intCast(share);
+            left -= share;
+        }
+        var used: u64 = 0;
+        for (norm, 0..) |share, symbol| used |= @as(u64, @intFromBool(share != 0)) << @intCast(symbol);
+        var table: FseTable = undefined;
+        table.build(&norm, used, log);
+        var spread: [1 << entropy.LL_MAX_LOG]u8 = undefined;
+        var next: [256]u16 = undefined;
+        entropy.spreadSymbols(&spread, &norm, entropy.ML_MAX, log, &next);
+        var seen: Norm = @splat(0);
+        for (spread[0 .. @as(usize, 1) << log], 0..) |symbol, u| {
+            const share: u32 = @abs(norm[symbol]);
+            const at = table.delta_find[symbol] + @as(i32, @intCast(share)) + seen[symbol];
+            try std.testing.expectEqual((@as(usize, 1) << log) + u, table.states[@intCast(at)]);
+            seen[symbol] += 1;
+        }
+    }
 }
 
 test "[unit] - [zstd split]: the fixed-point c log2 c is within 0.002 bit per count of the exact value" {

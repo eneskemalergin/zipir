@@ -8,6 +8,7 @@ Changes by version, newest first. Before 1.0, a minor version may change the API
 
 - **zstd decoding speed** (`zstd.SliceDecoder`, `zstd.Decompressor`): small items such as arrays, records, and pages decode much faster, and larger data somewhat faster. Decoded bytes, errors, and workspace sizes are the same.
 - **Compression speed** (gzip, zlib, raw DEFLATE, BGZF): `even` compresses faster, and so do streams of up to 1 KiB at every preset. The output is the same.
+- **zstd compression speed** (`zstd.Compressor`): small items compress much faster at every preset, and larger data slightly faster. The output is the same.
 
 ### Fixed
 

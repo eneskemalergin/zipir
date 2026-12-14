@@ -188,7 +188,7 @@ inline fn tableStep(size: u32) u32 {
     return (size >> 1) + (size >> 3) + 3;
 }
 
-fn spreadSymbols(symbols: []u8, norm: []const i16, max_symbol: u32, table_log: u5, next: []u16) void {
+pub fn spreadSymbols(symbols: []u8, norm: []const i16, max_symbol: u32, table_log: u5, next: []u16) void {
     const size: u32 = @as(u32, 1) << table_log;
     var high: u32 = size - 1;
     for (0..max_symbol + 1) |s| {
