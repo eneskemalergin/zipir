@@ -177,8 +177,10 @@ const Pair = struct {
         try std.testing.expectEqual(@as(u64, plain.len), try self.encoder.finish());
         const out = try allocator.alloc(u8, plain.len + 64);
         defer allocator.free(out);
-        try std.testing.expectEqual(plain.len, try self.slicer.decode(compressed.written(), out));
+        @memset(out[plain.len..], 0xa5);
+        try std.testing.expectEqual(plain.len, try self.slicer.decode(compressed.written(), out[0..plain.len]));
         try std.testing.expectEqualSlices(u8, plain, out[0..plain.len]);
+        try std.testing.expect(std.mem.allEqual(u8, out[plain.len..], 0xa5));
         var input = std.Io.Reader.fixed(compressed.written());
         var sink = std.Io.Writer.fixed(out);
         try std.testing.expectEqual(@as(u64, plain.len), try support.decompressAll(self.decoder, &input, &sink, .{}));
@@ -581,7 +583,7 @@ test "[property] - [zstd round trip]: parts after a raw part decode to the offse
     try std.testing.expect(raw > 3);
 }
 
-test "[edge] - [zstd round trip]: literal runs at the lengths where their header changes form round-trip at every preset" {
+test "[edge] - [zstd round trip]: literal runs at the lengths where their header or their place in the decoder changes round-trip at every preset" {
     const allocator = std.testing.allocator;
     const encoder = try allocator.create(zstd.Compressor);
     defer allocator.destroy(encoder);
@@ -589,7 +591,7 @@ test "[edge] - [zstd round trip]: literal runs at the lengths where their header
     defer allocator.free(plain);
     var rng = std.Random.DefaultPrng.init(4096);
     const r = rng.random();
-    for ([_]usize{ 31, 32, 63, 64, 255, 256, 1023, 1024, 4095, 4096, 16_383, 16_384 }) |run| {
+    for ([_]usize{ 31, 32, 63, 64, 255, 256, 1023, 1024, 4095, 4096, 8160, 8161, 8192, 8193, 16_383, 16_384 }) |run| {
         for (0..3) |kind| {
             if (kind == 0) r.bytes(plain[0..run]) else for (plain[0..run]) |*b| {
                 b.* = if (kind == 1) LETTERS[0][r.uintLessThan(usize, 16)] else @clz(r.int(u64));
@@ -653,6 +655,51 @@ test "[edge] - [zstd round trip]: a literal run over 64 KiB in a part after a ra
         try expectSlice(stream, plain);
     }
     try std.testing.expect(raw > 0);
+}
+
+test "[edge] - [zstd round trip]: runs and matches from over 1 MiB back, whose bits fill a read or pass it, round-trip among short ones" {
+    const allocator = std.testing.allocator;
+    const block = 131_072;
+    const plain = try allocator.alloc(u8, 10 * block);
+    defer allocator.free(plain);
+    @memset(plain, 0);
+    var rng = std.Random.DefaultPrng.init(56);
+    const r = rng.random();
+    r.bytes(plain[0..block]);
+    fillRows(plain, 9 * block, plain.len, LETTERS[0], r);
+    var at: usize = 9 * block + 500;
+    for ([_][2]usize{
+        .{ 40, 70 },       .{ 140, 140 },     .{ 600, 600 },     .{ 1_100, 1_100 }, .{ 2_100, 2_100 },  .{ 4_200, 2_100 },
+        .{ 2_100, 4_200 }, .{ 4_200, 4_200 }, .{ 8_300, 2_100 }, .{ 2_100, 8_300 }, .{ 9_000, 33_000 }, .{ 1_100, 16_500 },
+    }) |pair| {
+        r.bytes(plain[at..][0..pair[0]]);
+        @memcpy(plain[at + pair[0] ..][0..pair[1]], plain[at - 9 * block ..][0..pair[1]]);
+        at += pair[0] + pair[1] + 100;
+    }
+    const pair = try Pair.init();
+    defer pair.deinit();
+    for ([_]zipir.Preset{ .even, .dense }) |preset| try pair.roundTrip(plain, preset, null);
+}
+
+test "[edge] - [zstd round trip]: items of every short length fill an exact output and touch nothing past it" {
+    const pair = try Pair.init();
+    defer pair.deinit();
+    var plain: [1500]u8 = undefined;
+    var rng = std.Random.DefaultPrng.init(1500);
+    const r = rng.random();
+    for (0..4) |kind| {
+        for (0..plain.len) |i| plain[i] = switch (kind) {
+            0 => if (i % 8 < 3) r.int(u8) else @truncate(0x40 + i % 8 + i / 1000),
+            1 => LETTERS[1][r.uintLessThan(usize, 16)],
+            2 => if (i < 5 or r.uintLessThan(u8, 40) == 0) r.int(u8) else plain[i - 5],
+            else => 'a',
+        };
+        if (kind == 3) fillRows(&plain, 911, plain.len, LETTERS[0], r);
+        var len: usize = 1 + kind;
+        while (len < plain.len) : (len += support.pick(usize, 41, 3, 1)) {
+            for ([_]zipir.Preset{ .fast, .dense }) |preset| try pair.roundTrip(plain[plain.len - len ..], preset, null);
+        }
+    }
 }
 
 test "[property] - [zstd round trip]: blocks of text around noise are cut into parts, raw ones among them, and round-trip at even and dense" {
@@ -1068,6 +1115,63 @@ test "[edge] - [zstd]: the format's errata and permissive-decoder frames decode 
     inline for (valid) |case| {
         try expectSlice(case[0], case[1]);
         try expectReader(case[0], case[1], 17, 3);
+    }
+}
+
+const FourStreams = struct {
+    room: [1200]u8 = undefined,
+
+    const Case = struct { table: []const u8, width: usize, symbol: u8, from: usize, end: usize };
+
+    const ONE_BIT = "\x80\x10";
+    const TWELVE_BITS = "\x8b\xcb\xa9\x87\x65\x43\x21";
+
+    fn make(self: *FourStreams, table: []const u8, width: usize, symbols: usize, first: usize) []const u8 {
+        const counts = [4]usize{ first, symbols, symbols, symbols };
+        var section: usize = table.len + 6;
+        for (counts) |n| section += n * width / 8 + 1;
+        var w = std.Io.Writer.fixed(&self.room);
+        w.writeAll(&MAGIC ++ "\x40\x00") catch unreachable;
+        w.writeInt(u16, @intCast(4 * symbols - 256), .little) catch unreachable;
+        w.writeInt(u24, @intCast(1 | 2 << 1 | (3 + section + 1) << 3), .little) catch unreachable;
+        w.writeInt(u24, @intCast(2 | 1 << 2 | 4 * symbols << 4 | section << 14), .little) catch unreachable;
+        w.writeAll(table) catch unreachable;
+        for (counts[0..3]) |n| w.writeInt(u16, @intCast(n * width / 8 + 1), .little) catch unreachable;
+        for (counts) |n| for (0..n * width / 8 + 1) |byte| {
+            var bits: u8 = 0;
+            for (0..8) |bit| {
+                const at = 8 * byte + bit;
+                if (at % width == 0 and at <= n * width) bits |= @as(u8, 1) << @intCast(bit);
+            }
+            w.writeByte(bits) catch unreachable;
+        };
+        w.writeByte(0) catch unreachable;
+        return w.buffered();
+    }
+};
+
+test "[edge] - [zstd]: four literal streams of codes of 1 and of 12 bits decode, and a stream too short for its symbols is BadHuffman" {
+    const pair = try Pair.init();
+    defer pair.deinit();
+    var streams: FourStreams = .{};
+    var out: [1024]u8 = undefined;
+    for ([_]FourStreams.Case{
+        .{ .table = FourStreams.ONE_BIT, .width = 1, .symbol = 1, .from = support.pick(usize, 78, 64, 64), .end = 85 },
+        .{ .table = FourStreams.TWELVE_BITS, .width = 12, .symbol = 12, .from = support.pick(usize, 80, 64, 64), .end = 85 },
+        .{ .table = FourStreams.TWELVE_BITS, .width = 1, .symbol = 0, .from = support.pick(usize, 230, 200, 200), .end = 232 },
+    }) |case| {
+        for (case.from..case.end) |symbols| {
+            const whole = streams.make(case.table, case.width, symbols, symbols);
+            try std.testing.expectEqual(4 * symbols, try pair.slicer.decode(whole, &out));
+            try std.testing.expect(std.mem.allEqual(u8, out[0 .. 4 * symbols], case.symbol));
+            for (0..symbols) |first| {
+                const short = streams.make(case.table, case.width, symbols, first);
+                try std.testing.expectError(error.BadHuffman, pair.slicer.decode(short, &out));
+                var input = std.Io.Reader.fixed(short);
+                var discard: std.Io.Writer.Discarding = .init(&.{});
+                try std.testing.expectError(error.BadHuffman, support.decompressAll(pair.decoder, &input, &discard.writer, .{}));
+            }
+        }
     }
 }
 

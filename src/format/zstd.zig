@@ -298,7 +298,7 @@ pub const Decompressor = struct {
                     @memcpy(head[0..head_len], src.peek(head_len) catch |e| return inputError(e));
                     const section = try engine.literalsLength(head[0..head_len], block.size);
                     const lits = try self.obtain(section);
-                    const placed = try engine.decodeLiterals(&self.tables, &self.state, head[0..head_len], lits, out, before, self.frame.block_max);
+                    const placed = try engine.decodeLiterals(&self.tables, &self.state, head[0..head_len], lits, out, before, self.history(), self.frame.block_max);
                     self.release(section);
                     const rest = block.size - section;
                     const seqs = try self.obtain(rest);

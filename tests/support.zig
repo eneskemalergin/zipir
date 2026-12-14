@@ -200,11 +200,14 @@ pub fn expectSliceMatchesReader(
     slicer: *Namespace.SliceDecoder,
     reader_decoder: *Namespace.Decompressor,
     stream: []const u8,
-    output: []u8,
+    buffer: []u8,
     scratch: []u8,
 ) !void {
-    std.debug.assert(scratch.len == output.len);
+    const output = buffer[0..scratch.len];
+    const after = buffer[scratch.len..@min(buffer.len, scratch.len + 64)];
+    @memset(after, 0xa5);
     const sliced = slicer.decode(stream, output);
+    try std.testing.expect(std.mem.allEqual(u8, after, 0xa5));
     var input = std.Io.Reader.fixed(stream);
     var sink = std.Io.Writer.fixed(scratch);
     const read = decompressAll(reader_decoder, &input, &sink, .{ .max_output_bytes = output.len });
@@ -250,7 +253,7 @@ pub fn expectSliceDecoderProperty(comptime Namespace: type, allocator: std.mem.A
     defer allocator.free(plain);
     var rng = std.Random.DefaultPrng.init(0x511ce);
     for (plain, 0..) |*b, i| b.* = if (i % 5000 < 3500) "ACGTN\n"[(i * 7 + i / 13) % 6] else rng.random().int(u8);
-    const output = try allocator.alloc(u8, plain.len + 300);
+    const output = try allocator.alloc(u8, plain.len + 364);
     defer allocator.free(output);
     const scratch = try allocator.alloc(u8, plain.len + 300);
     defer allocator.free(scratch);
@@ -265,16 +268,16 @@ pub fn expectSliceDecoderProperty(comptime Namespace: type, allocator: std.mem.A
             try std.testing.expectEqual(size, try slicer.decode(stream, output[0..size]));
             try std.testing.expectEqualSlices(u8, plain[0..size], output[0..size]);
             const room = [_]usize{ size / 3, size -| 1, size, size + 300 };
-            for (room) |len| try expectSliceMatchesReader(Namespace, slicer, reader_decoder, stream, output[0..len], scratch[0..len]);
+            for (room) |len| try expectSliceMatchesReader(Namespace, slicer, reader_decoder, stream, output, scratch[0..len]);
             const small = stream.len <= 400;
             const damaged = try allocator.dupe(u8, stream);
             defer allocator.free(damaged);
             for (0..if (small) stream.len else positions) |k| {
                 const at = if (small) k else rng.random().uintLessThan(usize, stream.len);
-                for (room) |len| try expectSliceMatchesReader(Namespace, slicer, reader_decoder, stream[0..at], output[0..len], scratch[0..len]);
+                for (room) |len| try expectSliceMatchesReader(Namespace, slicer, reader_decoder, stream[0..at], output, scratch[0..len]);
                 for ([_]u8{ 0x01, 0x80 }) |bit| {
                     damaged[at] ^= bit;
-                    for (room) |len| try expectSliceMatchesReader(Namespace, slicer, reader_decoder, damaged, output[0..len], scratch[0..len]);
+                    for (room) |len| try expectSliceMatchesReader(Namespace, slicer, reader_decoder, damaged, output, scratch[0..len]);
                     damaged[at] ^= bit;
                 }
             }

@@ -21,13 +21,20 @@ pub fn zero(bytes: []u8) void {
 }
 
 pub fn dist1Broadcast32(dst: []u8, v: u8) void {
-    const V = @Vector(32, u8);
+    const V = @Vector(16, u8);
     const splat: V = @splat(v);
+    if (dst.len < 16) {
+        for (dst) |*b| @as(*volatile u8, b).* = v;
+        return;
+    }
     var i: usize = 0;
     while (i + 32 <= dst.len) : (i += 32) {
-        dst[i..][0..32].* = splat;
+        const to: *align(1) volatile [2]V = @ptrCast(dst[i..][0..32]);
+        to[0] = splat;
+        to[1] = splat;
     }
-    if (i < dst.len) @memset(dst[i..], v);
+    if (i + 16 <= dst.len) @as(*align(1) volatile V, @ptrCast(dst[i..][0..16])).* = splat;
+    @as(*align(1) volatile V, @ptrCast(dst[dst.len - 16 ..][0..16])).* = splat;
 }
 
 fn matchByte(buf: []u8, start: usize, dist: usize, len: usize) void {

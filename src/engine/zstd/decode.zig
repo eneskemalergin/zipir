@@ -1,11 +1,14 @@
 //! zstd frame and block decoding (RFC 8878, section 3), following libzstd 1.5.7 (BSD; notice in `NOTICE`). A block
 //! decodes into `out[pos..]` with the history `History.ext` followed by `out[History.lowest..pos]`; a ring decoder
 //! puts the bytes before its wrap point in `ext`, and a match reaching them takes the exact path. Literals are first
-//! placed at the end of the block's room (`pos` plus the block maximum, or `out.len`), so they are copied once and
-//! the write position never passes the next unread literal. The fast loop runs while one sequence and `SLACK` bytes
-//! of over-copy fit before that literal; the rest takes the exact path. `out` past the returned position is
-//! unspecified. A block's damage is reported before an output limit it also passes: once the output has no room,
-//! literals are checked without being stored and sequences without being run, and `OutputLimitExceeded` comes last.
+//! placed at the end of the block's room (`pos` plus the block maximum, or `out.len`), so the write position never
+//! passes the next unread one, and the fast copies run while a sequence and `SLACK` bytes of over-copy fit before it.
+//! Up to `APART_MAX` literals stay in `Tables.lits` instead, which leaves room for the last sequences of a short block
+//! too; a block that fails that way runs again the first way, to find the error that comes first. `out` past the
+//! returned position is unspecified. A block's damage is reported before an output limit it also passes: once the
+//! output has no room, literals are checked without being stored and sequences without being run, and
+//! `OutputLimitExceeded` comes last. Copies store through volatile vectors, because a compiler turns plain loops of
+//! them into wider ones behind a check for overlap, and nearly every copy is short.
 
 const std = @import("std");
 const entropy = @import("entropy.zig");
@@ -35,12 +38,15 @@ pub const SKIPPABLE: u32 = 0x184D_2A50;
 pub const BLOCK_MAX = 1 << 17;
 pub const WINDOW_LOG_MAX = 31;
 pub const SLACK = 32;
+const LONG = 512;
+const APART_MAX = 8192 - SLACK;
 
 pub const Tables = struct {
     ll: [1 << entropy.LL_MAX_LOG]Seq = undefined,
     ml: [1 << entropy.ML_MAX_LOG]Seq = undefined,
     of: [1 << entropy.OF_MAX_LOG]Seq = undefined,
     huf: entropy.Huffman = undefined,
+    lits: [APART_MAX + SLACK]u8 = undefined,
 };
 
 const Source = enum { predefined, own };
@@ -100,7 +106,15 @@ pub fn frameHeader(src: []const u8) Error!Frame {
     return .{ .header_len = len, .window = window, .content = content, .checksum = fhd & 0x04 != 0, .block_max = @intCast(@min(window, BLOCK_MAX)) };
 }
 
-pub const History = struct { lowest: usize, ext: []const u8 = &.{}, ext_wide: bool = false };
+pub const History = struct {
+    lowest: usize,
+    ext: []const u8 = &.{},
+    ext_wide: bool = false,
+
+    inline fn reaches(self: History, back: u64, len: usize) bool {
+        return self.ext_wide and back >= len and back <= self.ext.len;
+    }
+};
 
 pub const BlockHeader = struct { last: bool, kind: u2, size: u32 };
 
@@ -212,11 +226,11 @@ fn literalsHeader(src: []const u8, block_len: usize) Error!Literals {
 pub fn decodeBlock(tables: *Tables, state: *Entropy, src: []const u8, out: []u8, pos: usize, history: History, block_max: u32) Error!usize {
     const head = src[0..@min(src.len, 5)];
     const section = try literalsLength(head, src.len);
-    const placed = try decodeLiterals(tables, state, head, src[0..section], out, pos, block_max);
+    const placed = try decodeLiterals(tables, state, head, src[0..section], out, pos, history, block_max);
     return decodeSequences(tables, state, src[section..], out, pos, history, placed);
 }
 
-pub const Placed = struct { lit: usize, end: usize, full_lit: usize, room_error: Error };
+pub const Placed = struct { lit: usize, end: usize, full_lit: usize, room_error: Error, apart: bool = false };
 
 pub fn literalsLength(head: []const u8, block_len: usize) Error!usize {
     if (block_len < 2) return error.BadBlock;
@@ -230,7 +244,7 @@ pub fn literalsLength(head: []const u8, block_len: usize) Error!usize {
     return lits.header + body;
 }
 
-pub fn decodeLiterals(tables: *Tables, state: *Entropy, head: []const u8, section: []const u8, out: []u8, pos: usize, block_max: u32) Error!Placed {
+pub fn decodeLiterals(tables: *Tables, state: *Entropy, head: []const u8, section: []const u8, out: []u8, pos: usize, history: History, block_max: u32) Error!Placed {
     const lits = try literalsHeader(head, head.len);
     if (lits.size > block_max) return error.BadLiterals;
     const full = pos + block_max <= out.len;
@@ -239,9 +253,11 @@ pub fn decodeLiterals(tables: *Tables, state: *Entropy, head: []const u8, sectio
     if (lits.size > end - pos) return room_error;
     const lit = end - lits.size;
     const body = section[lits.header..];
+    const apart = history.ext.len == 0 and lits.size <= APART_MAX;
+    const target = if (apart) tables.lits[0..lits.size] else out[lit..end];
     switch (lits.kind) {
-        0 => @memcpy(out[lit..end], body),
-        1 => copy.dist1Broadcast32(out[lit..end], body[0]),
+        0 => @memcpy(target, body),
+        1 => copy.dist1Broadcast32(target, body[0]),
         else => {
             if (lits.four and lits.size < 6) return error.BadLiterals;
             var stream = body;
@@ -251,14 +267,10 @@ pub fn decodeLiterals(tables: *Tables, state: *Entropy, head: []const u8, sectio
                 var count: u32 = undefined;
                 const w = entropy.readWeights(&weights, &count, body) catch return error.BadHuffman;
                 if (w.header >= body.len) return error.BadHuffman;
-                state.huf = if (lits.four and entropy.preferX2(lits.size, lits.compressed))
-                    entropy.buildX2(&tables.huf, &weights, count, w.table_log, &w.rank)
-                else
-                    entropy.buildX1(&tables.huf, &weights, count, w.table_log, &w.rank);
+                state.huf = entropy.buildHuffman(&tables.huf, &weights, count, w, lits.four and entropy.preferX2(lits.size, lits.compressed));
                 stream = body[w.header..];
             }
             const table = state.huf orelse return error.BadHuffman;
-            const target = out[lit..end];
             if (lits.four) {
                 entropy.decode4(&tables.huf, table, target, stream) catch return error.BadHuffman;
             } else {
@@ -266,12 +278,21 @@ pub fn decodeLiterals(tables: *Tables, state: *Entropy, head: []const u8, sectio
             }
         },
     }
-    return .{ .lit = lit, .end = end, .full_lit = pos + block_max - lits.size, .room_error = room_error };
+    return .{ .lit = lit, .end = end, .full_lit = pos + block_max - lits.size, .room_error = room_error, .apart = apart };
 }
 
 pub fn decodeSequences(tables: *Tables, state: *Entropy, src: []const u8, out: []u8, pos: usize, history: History, placed: Placed) Error!usize {
-    if (history.ext.len == 0) return sequences(false, false, tables, state, src, out, pos, history, placed);
-    return sequences(true, false, tables, state, src, out, pos, history, placed);
+    if (placed.apart) {
+        const rep = state.rep;
+        return sequences(.apart, tables, state, src, out, pos, history, placed) catch {
+            @branchHint(.cold);
+            state.rep = rep;
+            @memcpy(out[placed.lit..placed.end], tables.lits[0 .. placed.end - placed.lit]);
+            return sequences(.ahead, tables, state, src, out, pos, history, placed);
+        };
+    }
+    if (history.ext.len == 0) return sequences(.ahead, tables, state, src, out, pos, history, placed);
+    return sequences(.ahead_ext, tables, state, src, out, pos, history, placed);
 }
 
 fn sequencesHeader(tables: *Tables, state: *Entropy, src: []const u8, nseq: *u32) Error!usize {
@@ -323,7 +344,7 @@ fn seqTable(comptime kind: entropy.Kind, tables: *Tables, state: *Entropy, mode:
             return 1;
         },
         2 => {
-            var norm: [entropy.ML_MAX + 1]i16 = undefined;
+            var norm: [64]i16 = undefined;
             var max_symbol: u32 = kind.maxSymbol();
             var table_log: u32 = undefined;
             const n = entropy.readNCount(&norm, &max_symbol, &table_log, kind.maxLog(), src) catch return error.BadSequences;
@@ -342,29 +363,65 @@ fn seqTable(comptime kind: entropy.Kind, tables: *Tables, state: *Entropy, mode:
 fn tablePtr(comptime kind: entropy.Kind, tables: *const Tables, source: Source) [*]const Seq {
     return switch (source) {
         .own => &@field(tables, @tagName(kind)),
-        .predefined => switch (kind) {
-            .ll => &entropy.PREDEFINED_LL,
-            .ml => &entropy.PREDEFINED_ML,
-            .of => &entropy.PREDEFINED_OF,
-        },
+        .predefined => entropy.predefinedTable(kind).ptr,
     };
 }
 
-fn sequences(comptime has_ext: bool, comptime virtual: bool, tables: *Tables, state: *Entropy, src: []const u8, out: []u8, pos: usize, history: History, placed: Placed) Error!usize {
-    const lowest = history.lowest;
-    const lit_start = placed.lit;
-    const lit_end = placed.end;
-    var overflow = virtual;
+fn ownTables(tables: *Tables, state: *Entropy) void {
+    inline for (comptime std.enums.values(entropy.Kind)) |kind| {
+        const source = &@field(state, @tagName(kind));
+        if (source.* == .predefined) {
+            const given = entropy.predefinedTable(kind);
+            @memcpy(@field(tables, @tagName(kind))[0..given.len], given);
+            source.* = .own;
+        }
+    }
+}
+
+noinline fn sequenceSlowly(out: []u8, op: usize, lp: usize, ll: usize, ml: usize, offset: u64, history: History, placed: Placed, overflow: *bool) Error!void {
+    if (overflow.*) return checkVirtual(op, lp, ll, ml, offset, history, placed);
+    execExact(out, op, lp, ll, ml, offset, history, placed.end, placed.room_error) catch |e| {
+        if (e != error.OutputLimitExceeded) return e;
+        overflow.* = true;
+        try checkVirtual(op, lp, ll, ml, offset, history, placed);
+    };
+}
+
+noinline fn sequenceApart(out: []u8, op: usize, lits: []const u8, ll: usize, ml: usize, offset: u64, lowest: usize) Error!void {
+    const match_at = op + ll;
+    if (ll > lits.len or match_at + ml > out.len or offset -% 1 >= match_at - lowest) return error.BadSequences;
+    const to = out.ptr + match_at;
+    const back: usize = @intCast(offset);
+    copyExact(out.ptr + op, lits.ptr, ll);
+    if (ml > 32) return copyPeriodic(to, back, ml);
+    if (back >= 8) return copyExact(to, to - back, ml);
+    for (0..ml) |i| storeByte(to + i, (to + i - back)[0]);
+}
+
+const Mode = enum { ahead, ahead_ext, apart, virtual };
+
+inline fn bytesAt(address: u64) [*]u8 {
+    return @ptrFromInt(@as(usize, @intCast(address)));
+}
+
+fn sequences(comptime mode: Mode, tables: *Tables, state: *Entropy, src: []const u8, out: []u8, pos: usize, history: History, placed: Placed) Error!usize {
+    const apart = mode == .apart;
+    const base: u64 = if (out.len == 0) 1 else @intFromPtr(out.ptr);
+    const lowest = base + history.lowest;
+    const lit_start: u64 = if (apart) @intFromPtr(&tables.lits) else base + placed.lit;
+    const lit_end = lit_start + (placed.end - placed.lit);
+    var op = base + pos;
+    var lp = lit_start;
+    var overflow = mode == .virtual;
     var nseq: u32 = undefined;
     const header = try sequencesHeader(tables, state, src, &nseq);
-    var op = pos;
-    var lp = lit_start;
     if (nseq != 0) {
         state.seq_ready = true;
         var bits = entropy.BackwardBits.init(src[header..]) catch return error.BadSequences;
-        const ll_table = tablePtr(.ll, tables, state.ll);
-        const ml_table = tablePtr(.ml, tables, state.ml);
-        const of_table = tablePtr(.of, tables, state.of);
+        if (!apart) ownTables(tables, state);
+        const ll_table = if (apart) tablePtr(.ll, tables, state.ll) else &tables.ll;
+        const ml_table = if (apart) tablePtr(.ml, tables, state.ml) else &tables.ml;
+        const of_table = if (apart) tablePtr(.of, tables, state.of) else &tables.of;
         var ll_state: usize = @intCast(bits.read(state.ll_log));
         _ = bits.reload();
         var of_state: usize = @intCast(bits.read(state.of_log));
@@ -374,90 +431,88 @@ fn sequences(comptime has_ext: bool, comptime virtual: bool, tables: *Tables, st
         var rep0: u64 = state.rep[0];
         var rep1: u64 = state.rep[1];
         var rep2: u64 = state.rep[2];
-        const wide_lit_end = if (out.len >= 16) out.len - 16 else 0;
-        const fast_lit_end = @min(lit_end, wide_lit_end);
-        const o = out.ptr;
+        const fast_lit_end = if (apart) lit_end else @min(lit_end, base + (out.len -| 16));
+        const fast_end = base + (@min(out.len, placed.end + SLACK) -| SLACK);
+        const from = bits.bytes.ptr;
         var n = nseq;
         while (true) {
-            const llc = ll_table[ll_state];
-            const mlc = ml_table[ml_state];
-            const ofc = of_table[of_state];
-            const of_bits: u32 = ofc.extra_bits;
-            const ml_bits: u32 = mlc.extra_bits;
-            const ll_bits: u32 = llc.extra_bits;
-            var offset: u64 = undefined;
-            var ml: usize = mlc.base;
-            var ll: usize = llc.base;
-            if (of_bits > 1) {
-                offset = ofc.base + bits.readFast(of_bits) - 3;
+            const l: u64 = @bitCast(ll_table[ll_state]);
+            const m: u64 = @bitCast(ml_table[ml_state]);
+            const f: u64 = @bitCast(of_table[of_state]);
+            const sum = l + m + f;
+            const total = (sum & 0xff) + (sum >> 8 & 0xff);
+            var ll: usize = @intCast(l >> 32);
+            var ml: usize = @intCast(m >> 32);
+            var offset: u64 = f >> 32;
+            n -= 1;
+            if (n != 0 and bits.ptr >= 7 and total <= 56) {
+                const word = bits.container << @truncate(bits.consumed) >> 1 >> @truncate(63 - total);
+                const used = bits.consumed + @as(u32, @intCast(total));
+                bits.ptr -= used >> 3;
+                bits.consumed = used & 7;
+                bits.container = std.mem.readInt(u64, from[bits.ptr..][0..8], .little);
+                const past_of = word >> @truncate(f);
+                of_state = (f >> 16 & 0xffff) + (word ^ past_of << @truncate(f));
+                const past_ml = past_of >> @truncate(m);
+                ml_state = (m >> 16 & 0xffff) + (past_of ^ past_ml << @truncate(m));
+                const past_ll = past_ml >> @truncate(l);
+                ll_state = (l >> 16 & 0xffff) + (past_ml ^ past_ll << @truncate(l));
+                const with_ml = past_ll >> @truncate(l >> 8);
+                ll += @intCast(past_ll ^ with_ml << @truncate(l >> 8));
+                const with_of = with_ml >> @truncate(m >> 8);
+                ml += @intCast(with_ml ^ with_of << @truncate(m >> 8));
+                offset += with_of;
+            } else {
+                const of_bits: u32 = @intCast(f >> 8 & 0xff);
+                const ml_bits: u32 = @intCast(m >> 8 & 0xff);
+                const ll_bits: u32 = @intCast(l >> 8 & 0xff);
+                if (of_bits != 0) offset += bits.readFast(of_bits);
+                if (ml_bits != 0) ml += @intCast(bits.readFast(ml_bits));
+                if (of_bits + ml_bits + ll_bits >= 31) _ = bits.reload();
+                if (ll_bits != 0) ll += @intCast(bits.readFast(ll_bits));
+                if (n != 0) {
+                    var z = bits.container << @truncate(bits.consumed);
+                    ll_state = @intCast((l >> 16 & 0xffff) + (z >> 1 >> @truncate(63 - (l & 0xff))));
+                    z <<= @truncate(l);
+                    ml_state = @intCast((m >> 16 & 0xffff) + (z >> 1 >> @truncate(63 - (m & 0xff))));
+                    z <<= @truncate(m);
+                    of_state = @intCast((f >> 16 & 0xffff) + (z >> 1 >> @truncate(63 - (f & 0xff))));
+                    bits.consumed += @intCast((l & 0xff) + (m & 0xff) + (f & 0xff));
+                    _ = bits.reload();
+                }
+            }
+            if (f & 0xfe00 != 0) {
                 rep2 = rep1;
                 rep1 = rep0;
                 rep0 = offset;
-                if (ml_bits > 0) ml += @intCast(bits.readFast(ml_bits));
-                if (of_bits + ml_bits + ll_bits >= 31) _ = bits.reload();
-                if (ll_bits > 0) ll += @intCast(bits.readFast(ll_bits));
-            } else if (of_bits == 0) {
-                if (ml_bits > 0) ml += @intCast(bits.readFast(ml_bits));
-                if (ml_bits + ll_bits >= 31) _ = bits.reload();
-                if (ll_bits > 0) ll += @intCast(bits.readFast(ll_bits));
+            } else if (f & 0x100 == 0) {
                 const ll0 = ll == 0;
                 offset = if (ll0) rep1 else rep0;
                 rep1 = if (ll0) rep0 else rep1;
                 rep0 = offset;
             } else {
-                const of_value: u64 = ofc.base + bits.readFast(1);
-                if (ml_bits > 0) ml += @intCast(bits.readFast(ml_bits));
-                if (of_bits + ml_bits + ll_bits >= 31) _ = bits.reload();
-                if (ll_bits > 0) ll += @intCast(bits.readFast(ll_bits));
-                const index: u64 = of_value - 1 + @intFromBool(ll == 0);
-                if (index == 0) {
-                    offset = rep0;
-                } else {
-                    offset = switch (index) {
-                        1 => rep1,
-                        2 => rep2,
-                        else => rep0 -% 1,
-                    };
-                    if (offset == 0) offset = std.math.maxInt(u64);
-                    if (index != 1) rep2 = rep1;
-                    rep1 = rep0;
-                    rep0 = offset;
-                }
-            }
-            n -= 1;
-            if (n != 0) {
-                var z = bits.container << @as(u6, @truncate(bits.consumed));
-                const nl: u32 = llc.nb_bits;
-                const nm: u32 = mlc.nb_bits;
-                const no: u32 = ofc.nb_bits;
-                ll_state = llc.next_state + @as(usize, @intCast((z >> 1) >> @as(u6, @intCast(63 - nl))));
-                z <<= @as(u6, @intCast(nl));
-                ml_state = mlc.next_state + @as(usize, @intCast((z >> 1) >> @as(u6, @intCast(63 - nm))));
-                z <<= @as(u6, @intCast(nm));
-                of_state = ofc.next_state + @as(usize, @intCast((z >> 1) >> @as(u6, @intCast(63 - no))));
-                bits.consumed += nl + nm + no;
-                _ = bits.reload();
+                const index = offset - 1 + @intFromBool(ll == 0);
+                offset = switch (index) {
+                    1 => rep1,
+                    2 => rep2,
+                    else => rep0 -% 1,
+                };
+                if (index != 1) rep2 = rep1;
+                rep1 = rep0;
+                rep0 = offset;
             }
             const match_at = op + ll;
-            if (lp + ll <= fast_lit_end and op + ml + SLACK <= lp and offset -% 1 < match_at - lowest) {
-                copyLiterals(o + op, o + lp, ll);
-                copyMatch(o + match_at, @intCast(offset), ml);
-            } else if (has_ext and history.ext_wide and lp + ll <= lit_end and op + ml + SLACK <= lp and lp + ll <= wide_lit_end and
-                offset > match_at - lowest and offset - (match_at - lowest) <= history.ext.len and
-                offset - (match_at - lowest) >= ml)
-            {
-                copyLiterals(o + op, o + lp, ll);
-                const from = history.ext.ptr + history.ext.len - @as(usize, @intCast(offset - (match_at - lowest)));
-                var i: usize = 0;
-                while (i < ml) : (i += 16) copy16(o + match_at + i, from + i);
-            } else if (overflow) {
-                try checkVirtual(op, lp, ll, ml, offset, history, placed);
+            const fits = if (apart) match_at + ml <= fast_end else op + ml + SLACK <= lp;
+            if (lp + ll <= fast_lit_end and fits and offset -% 1 < match_at - lowest) {
+                copyFrom(bytesAt(op), bytesAt(lp), ll);
+                copyMatch(bytesAt(match_at), @intCast(offset), ml);
+            } else if (mode == .ahead_ext and lp + ll <= fast_lit_end and fits and history.reaches(offset -% (match_at - lowest), ml)) {
+                copyFrom(bytesAt(op), bytesAt(lp), ll);
+                copyFrom(bytesAt(match_at), history.ext.ptr + history.ext.len - @as(usize, @intCast(offset - (match_at - lowest))), ml);
+            } else if (apart) {
+                try sequenceApart(out[0..placed.end], @intCast(op - base), bytesAt(lp)[0..@intCast(lit_end - lp)], ll, ml, offset, history.lowest);
             } else {
-                execExact(out, op, lp, ll, ml, offset, history, lit_end, placed.room_error) catch |e| {
-                    if (e != error.OutputLimitExceeded) return e;
-                    overflow = true;
-                    try checkVirtual(op, lp, ll, ml, offset, history, placed);
-                };
+                try sequenceSlowly(out, @intCast(op - base), @intCast(lp - base), ll, ml, offset, history, placed, &overflow);
             }
             op = match_at + ml;
             lp += ll;
@@ -467,10 +522,14 @@ fn sequences(comptime has_ext: bool, comptime virtual: bool, tables: *Tables, st
         if (!bits.ended()) return error.BadSequences;
         if (overflow) return error.OutputLimitExceeded;
     }
-    if (virtual) return error.OutputLimitExceeded;
-    const rest = lit_end - lp;
-    if (op != lp) @memmove(out[op..][0..rest], out[lp..][0..rest]);
-    return op + rest;
+    if (mode == .virtual) return error.OutputLimitExceeded;
+    const done: usize = @intCast(op - base);
+    const rest = bytesAt(lp)[0..@intCast(lit_end - lp)];
+    if (apart) {
+        if (done + rest.len > placed.end) return error.BadSequences;
+        @memcpy(out[done..][0..rest.len], rest);
+    } else if (op != lp) @memmove(out[done..][0..rest.len], rest);
+    return done + rest.len;
 }
 
 fn checkVirtual(op: usize, lp: usize, ll: usize, ml: usize, offset: u64, history: History, placed: Placed) Error!void {
@@ -496,18 +555,17 @@ fn execExact(out: []u8, op: usize, lp: usize, ll: usize, ml: usize, offset: u64,
         @memcpy(out[at..][0..n], history.ext[history.ext.len - back ..][0..n]);
         done = n;
         if (done == ml) return;
-        copyPeriodic(out, at + done, history.lowest, ml - done);
+        copyPeriodic(out.ptr + at + done, near + done, ml - done);
         return;
     }
-    copyPeriodic(out, at, at - @as(usize, @intCast(offset)), ml);
+    copyPeriodic(out.ptr + at, @intCast(offset), ml);
 }
 
-fn copyPeriodic(out: []u8, at: usize, from: usize, len: usize) void {
-    const period = at - from;
+noinline fn copyPeriodic(dst: [*]u8, offset: usize, len: usize) void {
     var done: usize = 0;
     while (done < len) {
-        const n = @min(done + period, len - done);
-        @memcpy(out[at + done ..][0..n], out[from..][0..n]);
+        const n = @min(done + offset, len - done);
+        @memcpy(dst[done..][0..n], (dst - offset)[0..n]);
         done += n;
     }
 }
@@ -517,40 +575,64 @@ inline fn copy16(dst: [*]u8, src: [*]const u8) void {
     dst[0..16].* = v;
 }
 
-inline fn copy8(dst: [*]u8, src: [*]const u8) void {
-    const v: u64 = @bitCast(src[0..8].*);
-    dst[0..8].* = @bitCast(v);
+inline fn storeByte(dst: [*]u8, byte: u8) void {
+    @as(*volatile u8, @ptrCast(dst)).* = byte;
 }
 
-inline fn copyLiterals(dst: [*]u8, src: [*]const u8, len: usize) void {
+inline fn copyExact(dst: [*]u8, src: [*]const u8, len: usize) void {
+    var i: usize = 0;
+    while (i + 8 <= len) : (i += 8) @as(*align(1) volatile u64, @ptrCast(dst + i)).* = @bitCast((src + i)[0..8].*);
+    while (i < len) : (i += 1) storeByte(dst + i, src[i]);
+}
+
+inline fn copyFrom(dst: [*]u8, src: [*]const u8, len: usize) void {
     copy16(dst, src);
     var i: usize = 16;
-    while (i < len) : (i += 16) copy16(dst + i, src + i);
+    while (i < len) : (i += 16) {
+        const to: *align(1) volatile @Vector(16, u8) = @ptrCast(dst + i);
+        to.* = (src + i)[0..16].*;
+    }
 }
 
-fn patternMask(comptime offset: usize) @Vector(16, i32) {
-    var mask: [16]i32 = undefined;
-    for (0..16) |j| mask[j] = @intCast(j % offset);
-    return mask;
+inline fn copyWide(dst: [*]u8, src: [*]const u8, len: usize) bool {
+    copy16(dst, src);
+    if (len <= 16) return true;
+    if (len > LONG) return false;
+    var i: usize = 16;
+    while (true) {
+        const to: *align(1) volatile [2]@Vector(16, u8) = @ptrCast(dst + i);
+        to[0] = (src + i)[0..16].*;
+        to[1] = (src + i)[16..32].*;
+        i += 32;
+        if (i >= len) return true;
+    }
+}
+
+inline fn copyPattern(comptime offset: usize, dst: [*]u8, len: usize) bool {
+    comptime var mask: [16]i32 = undefined;
+    comptime for (0..16) |j| {
+        mask[j] = j % offset;
+    };
+    const head: @Vector(16, u8) = (dst - offset)[0..16].*;
+    const pattern = @shuffle(u8, head, undefined, mask);
+    const step = 16 - 16 % offset;
+    dst[0..16].* = pattern;
+    if (len <= 16) return true;
+    if (len > LONG) return false;
+    var i: usize = step;
+    while (i < len) : (i += step) {
+        const to: *align(1) volatile @Vector(16, u8) = @ptrCast(dst + i);
+        to.* = pattern;
+    }
+    return true;
 }
 
 inline fn copyMatch(dst: [*]u8, offset: usize, len: usize) void {
-    if (offset >= 16) {
-        const from: [*]const u8 = dst - offset;
-        var i: usize = 0;
-        while (i < len) : (i += 16) copy16(dst + i, from + i);
-        return;
-    }
-    switch (offset) {
-        inline 1...15 => |o| {
-            const head: @Vector(16, u8) = (dst - o)[0..16].*;
-            const pattern = @shuffle(u8, head, undefined, patternMask(o));
-            const step = 16 - 16 % o;
-            var i: usize = 0;
-            while (i < len) : (i += step) (dst + i)[0..16].* = pattern;
-        },
+    const done = if (offset >= 16) copyWide(dst, dst - offset, len) else switch (offset) {
+        inline 1...15 => |o| copyPattern(o, dst, len),
         else => unreachable,
-    }
+    };
+    if (!done) copyPeriodic(dst, offset, len);
 }
 
 noinline fn verifyBlock(tables: *Tables, state: *Entropy, src: []const u8, out: []u8, pos: usize, history: History, block_max: u32) Error!usize {
@@ -569,10 +651,7 @@ noinline fn verifyBlock(tables: *Tables, state: *Entropy, src: []const u8, out: 
             var count: u32 = undefined;
             const w = entropy.readWeights(&weights, &count, body) catch return error.BadHuffman;
             if (w.header >= body.len) return error.BadHuffman;
-            state.huf = if (lits.four and entropy.preferX2(lits.size, lits.compressed))
-                entropy.buildX2(&tables.huf, &weights, count, w.table_log, &w.rank)
-            else
-                entropy.buildX1(&tables.huf, &weights, count, w.table_log, &w.rank);
+            state.huf = entropy.buildHuffman(&tables.huf, &weights, count, w, lits.four and entropy.preferX2(lits.size, lits.compressed));
             stream = body[w.header..];
         }
         const table = state.huf orelse return error.BadHuffman;
@@ -580,5 +659,5 @@ noinline fn verifyBlock(tables: *Tables, state: *Entropy, src: []const u8, out: 
         checked catch return error.BadHuffman;
     }
     const placed: Placed = .{ .lit = out.len, .end = out.len + lits.size, .full_lit = pos + block_max - lits.size, .room_error = error.OutputLimitExceeded };
-    return sequences(false, true, tables, state, src[section..], out, pos, history, placed);
+    return sequences(.virtual, tables, state, src[section..], out, pos, history, placed);
 }
