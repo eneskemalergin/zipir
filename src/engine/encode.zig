@@ -114,7 +114,7 @@ const EncodeTree = struct {
     fn build(self: *EncodeTree, freq: []const u32, max_bits: u4) bool {
         var keys: [288]u64 = undefined;
         var n: usize = 0;
-        @memset(self.lens[0..freq.len], 0);
+        copy.zero(std.mem.sliceAsBytes(self.lens[0..freq.len]));
         for (freq, 0..) |f, i| {
             keys[n] = @as(u64, f) << 9 | i;
             n += @intFromBool(f != 0);
@@ -635,13 +635,15 @@ pub const Encoder = struct {
         return false;
     }
 
+    noinline fn startCounts(self: *Encoder) void {
+        copy.zero(std.mem.asBytes(&self.lit_freq));
+        copy.zero(std.mem.asBytes(&self.dist_freq));
+        self.lit_freq[256] = 1;
+        self.icf_count = 0;
+    }
+
     fn parseFast(self: *Encoder, start: usize, end: usize, fresh: bool) void {
-        if (fresh) {
-            @memset(&self.lit_freq, 0);
-            @memset(&self.dist_freq, 0);
-            self.lit_freq[256] = 1;
-            self.icf_count = 0;
-        }
+        if (fresh) self.startCounts();
         var n = self.icf_count;
         var p = start;
         var misses: usize = 0;
@@ -704,12 +706,7 @@ pub const Encoder = struct {
     }
 
     fn parseFastBlock(self: *Encoder, start: usize, end: usize, fresh: bool) void {
-        if (fresh) {
-            @memset(&self.lit_freq, 0);
-            @memset(&self.dist_freq, 0);
-            self.lit_freq[256] = 1;
-            self.icf_count = 0;
-        }
+        if (fresh) self.startCounts();
         var n = self.icf_count;
         var p = start;
         var held: ?u8 = null;
@@ -817,12 +814,7 @@ pub const Encoder = struct {
     }
 
     noinline fn parse(self: *Encoder, start: usize, end: usize, preset: Preset, skip_search: bool, fresh: bool, comptime key: u4, comptime dense: bool, comptime block: bool) void {
-        if (fresh) {
-            @memset(&self.lit_freq, 0);
-            @memset(&self.dist_freq, 0);
-            self.lit_freq[256] = 1;
-            self.icf_count = 0;
-        }
+        if (fresh) self.startCounts();
         std.debug.assert(preset != .fast);
         const budget: usize = if (dense) 100 else if (block) BLOCK_BUDGET else 12;
         const nice: usize = if (dense) 130 else if (block) 258 else 96;
