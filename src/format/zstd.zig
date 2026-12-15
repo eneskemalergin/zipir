@@ -469,6 +469,8 @@ comptime {
 }
 const TABLES_ALIGN = @max(@alignOf(FastFinder), @alignOf(DoubleFinder), @alignOf(LazyFinder), @alignOf(price.Parser));
 
+pub const SliceEncoder = stream_writer.SliceEncoder(Compressor);
+
 pub const Compressor = struct {
     pub const CompressOptions = format.CompressOptions;
     pub const CompressError = format.CompressError;

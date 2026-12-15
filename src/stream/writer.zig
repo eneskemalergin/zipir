@@ -1,9 +1,15 @@
 //! The `std.Io.Writer` the gzip, zlib, and raw DEFLATE compressors are. A `Framing` declares `Check`, `header`, and
 //! `trailer`. `take` copies what a `drain` is given into the buffer until that is full, and returns how much it took.
+//! `SliceEncoder` makes a format's `Compressor` the counterpart of its `SliceDecoder`: `encode` writes `input` as one
+//! stream into `output`, which must not overlap it (asserted), and returns the length. The bytes are the compressor's
+//! for the same input and options, and a zstd frame records its size. `OutputTooSmall` means that the stream is longer
+//! than `output`, which cannot happen from `compressBound(input.len)` on; `output` is unspecified after it, and past
+//! the returned length.
 
 const std = @import("std");
 const encode = @import("../engine/encode.zig");
 const codes = @import("../engine/codes.zig");
+const copy = @import("../kernel/copy.zig");
 
 const WINDOW = codes.WINDOW;
 
@@ -27,6 +33,28 @@ fn copyIn(w: *std.Io.Writer, bytes: []const u8) bool {
     @memcpy(w.buffer[w.end..][0..n], bytes[0..n]);
     w.end += n;
     return n == bytes.len;
+}
+
+pub fn SliceEncoder(comptime Stream: type) type {
+    return struct {
+        const Self = @This();
+
+        compressor: Stream,
+
+        pub fn encode(self: *Self, input: []const u8, output: []u8, options: Stream.CompressOptions) error{OutputTooSmall}!usize {
+            std.debug.assert(copy.apart(input, output));
+            var sink: std.Io.Writer = .fixed(output);
+            self.write(&sink, input, options) catch return error.OutputTooSmall;
+            return sink.end;
+        }
+
+        fn write(self: *Self, sink: *std.Io.Writer, input: []const u8, options: Stream.CompressOptions) std.Io.Writer.Error!void {
+            try self.compressor.init(sink, options);
+            if (@hasDecl(Stream, "pledge")) self.compressor.pledge(input.len);
+            try self.compressor.writer.writeAll(input);
+            _ = try self.compressor.finish();
+        }
+    };
 }
 
 pub fn Compressor(comptime Framing: type) type {

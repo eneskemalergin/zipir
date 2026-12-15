@@ -22,6 +22,7 @@ pub const gzip = struct {
     pub const CompressOptions = gzip_format.CompressOptions;
     pub const CompressError = gzip_format.CompressError;
     pub const Compressor = gzip_format.Compressor;
+    pub const SliceEncoder = gzip_format.SliceEncoder;
     pub const compressBound = gzip_format.compressBound;
 };
 pub const zlib = @import("format/zlib.zig");

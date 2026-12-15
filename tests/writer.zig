@@ -137,6 +137,37 @@ test "[property] - [compress bound]: a stream fits a buffer of its bound, and no
     }
 }
 
+test "[property] - [slice encoder]: a slice gives the stream's bytes, in an output of exactly their length" {
+    const allocator = std.testing.allocator;
+    const plain = try makePlain(allocator, support.pick(usize, 66_000, 300_000, 1_000_000));
+    defer allocator.free(plain);
+    inline for (FORMATS) |format| {
+        const namespace = @field(zipir, @tagName(format));
+        const output = try allocator.alloc(u8, namespace.compressBound(plain.len));
+        defer allocator.free(output);
+        const encoder = try allocator.create(namespace.SliceEncoder);
+        defer allocator.destroy(encoder);
+        const compressor = try allocator.create(namespace.Compressor);
+        defer allocator.destroy(compressor);
+        for (PRESETS) |preset| for ([_]usize{ 0, 300, plain.len }) |len| {
+            var stream: std.Io.Writer.Allocating = .init(allocator);
+            defer stream.deinit();
+            try compressor.init(&stream.writer, .{ .preset = preset });
+            if (format == .zstd) compressor.pledge(len);
+            try compressor.writer.writeAll(plain[0..len]);
+            _ = try compressor.finish();
+            const whole = stream.written();
+            for ([_]usize{ output.len, whole.len }) |room| {
+                const n = try encoder.encode(plain[0..len], output[0..room], .{ .preset = preset });
+                try support.expectBytes(whole, output[0..n]);
+            }
+            for ([_]usize{ 0, whole.len - 1 }) |room| {
+                try std.testing.expectError(error.OutputTooSmall, encoder.encode(plain[0..len], output[0..room], .{ .preset = preset }));
+            }
+        };
+    }
+}
+
 test "[edge] - [writer]: a contiguous request of 32 KiB fits at every fill" {
     const allocator = std.testing.allocator;
     const plain = try makePlain(allocator, 131_072 + 32_768);

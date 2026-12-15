@@ -35,6 +35,8 @@ pub const CompressError = std.Io.Writer.Error;
 
 pub const Compressor = stream_writer.Compressor(CompressFraming);
 
+pub const SliceEncoder = stream_writer.SliceEncoder(Compressor);
+
 pub fn compressBound(len: usize) usize {
     return encode.streamBound(len) +| (2 + 4);
 }

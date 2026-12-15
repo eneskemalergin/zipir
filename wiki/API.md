@@ -22,6 +22,7 @@ Each of `zipir.gzip`, `zipir.zlib`, and `zipir.deflate` declares:
 - `CompressOptions`: `preset: Preset = .even`.
 - `CompressError`: `std.Io.Writer.Error`.
 - `compressBound(len: usize) usize`: the most bytes a stream of `len` plain bytes takes, at every preset and whatever the write sizes, as long as `writer.flush()` is not used. It is `len`, 5 bytes for each 32 KiB begun, and the header and trailer (18 bytes for gzip, 6 for zlib). It also works at compile time, and it stops at the largest `usize` instead of wrapping.
+- `SliceEncoder`: `encode(self, input: []const u8, output: []u8, options: CompressOptions) error{OutputTooSmall}!usize` writes `input` as one stream into `output` and returns its length. The bytes are the ones `Compressor` writes; a zstd frame records its size, as after `pledge`. An output of `compressBound(input.len)` bytes is always large enough, and a shorter one works when the stream fits. `output` past the returned length, and all of it after an error, is unspecified, and the two slices must not overlap. The workspace is as large as the format's `Compressor` and keeps nothing between calls.
 
 Every decoder can fail with `Truncated`, `BadHuffman`, `BadSymbol`, `BadDistance`, `BadStored`, `BadBlock`, `OutputLimitExceeded`, or the input's `ReadFailed`, and with `TrailingData` under `.reject`. The formats add:
 
@@ -56,7 +57,7 @@ Every decoder can fail with `Truncated`, `BadHuffman`, `BadSymbol`, `BadDistance
 
 ## zstd
 
-`zipir.zstd` has the shared shape above, `Decompressor`, `DecompressOptions`, `DecompressError`, `Compressor`, `CompressOptions`, `CompressError`, `compressBound`, and a `SliceDecoder`:
+`zipir.zstd` has the shared shape above, `Decompressor`, `DecompressOptions`, `DecompressError`, `Compressor`, `CompressOptions`, `CompressError`, `compressBound`, `SliceEncoder`, and a `SliceDecoder`:
 
 - `Decompressor` reads every frame of the input in turn and skips skippable frames. Its window cap is 8 MiB: a frame that declares a larger window is `WindowTooLarge`. The workspace holds the cap plus three blocks, and a frame touches only its own window plus at most two blocks of it, so the cap costs address space, not memory, until a frame needs it. `SliceDecoder` takes any window.
 - `DecompressError` adds `InputBufferTooSmall` (`trailing_data = .leave` with an input reader whose buffer is under 4 bytes) and `PeekTooLarge` (a peek over 128 KiB).
@@ -92,6 +93,7 @@ Every workspace has a fixed size, checked at compile time, on the supported 64-b
 | `zstd.SliceDecoder`                         |     26,624 |
 | `zstd.Compressor`                           |  5,013,952 |
 
+- A `SliceEncoder` is as large as the `Compressor` of its format.
 - The gzip, zlib, and deflate `SliceDecoder.decode` also use about 16.3 KiB of stack for outputs under 16 KiB.
 - A zstd workspace is touched only as far as a frame or preset needs: a frame's window plus at most two blocks for `zstd.Decompressor`, and one preset's window, block, and tables for `zstd.Compressor`.
 - A release that changes one of these sizes says so in the changelog.

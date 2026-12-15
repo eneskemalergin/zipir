@@ -27,6 +27,8 @@ pub const CompressError = std.Io.Writer.Error;
 
 pub const Compressor = stream_writer.Compressor(CompressFraming);
 
+pub const SliceEncoder = stream_writer.SliceEncoder(Compressor);
+
 pub const compressBound = encode.streamBound;
 
 comptime {
