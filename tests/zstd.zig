@@ -396,6 +396,15 @@ test "[property] - [zstd round trip]: small arrays of widened 32-bit floats roun
     try std.testing.expect(at_limit.len <= above.len);
 }
 
+test "[regression] - [zstd round trip]: a dense block of header lines cut anywhere, where the first letters cost less than no letter" {
+    var plain: [2000]u8 = undefined;
+    var w: std.Io.Writer = .fixed(&plain);
+    for (0..30) |i| try w.print("##contig=<ID=chrUn_JTFH0100{d:0>4}v1_decoy,length={d},assembly=38>\n", .{ 600 + i, 1380 - i - i * 7 % 3 });
+    const pair = try Pair.init();
+    defer pair.deinit();
+    for (20..52) |cut| try pair.roundTrip(w.buffered()[cut..], .dense, null);
+}
+
 test "[property] - [zstd round trip]: the standard library's decoder reads every preset's frames" {
     const allocator = std.testing.allocator;
     const plain = try makePlain(allocator, support.pick(usize, 300_000, 5_000_000, 20_000_000));
@@ -889,6 +898,63 @@ test "[property] - [zstd round trip]: a reused compressor gives the same bytes a
             _ = try support.compressAll(fresh, &source, &want.writer, .{ .preset = preset });
             try std.testing.expectEqualSlices(u8, want.written(), got.written());
         }
+    }
+}
+
+fn fillSmall(kind: usize, plain: []u8, r: std.Random) void {
+    const period = 1 + r.uintLessThan(usize, 700);
+    var value: f64 = 400;
+    for (plain, 0..) |*byte, k| byte.* = switch (kind) {
+        0 => "ACGT"[r.uintLessThan(usize, 4)],
+        1 => blk: {
+            if (k % 8 == 0) value += @as(f64, @floatFromInt(r.uintLessThan(u32, 4000))) / 1024;
+            break :blk std.mem.asBytes(&value)[k % 8];
+        },
+        2 => if (k < period or r.uintLessThan(u16, 400) == 0) "0123456789abcdef, \n"[r.uintLessThan(usize, 19)] else plain[k - period],
+        3 => if (r.uintLessThan(u8, 40) == 0 or k == 0) r.int(u8) else plain[k - 1],
+        4 => "the quick brown fox jumps over a lazy dog\n"[(k * 7 / (1 + r.uintLessThan(usize, 2) * k % 5)) % 42],
+        else => r.int(u8),
+    };
+}
+
+test "[property] - [zstd round trip]: small dense frames are no larger than even's and the same whatever the compressor's memory held" {
+    const allocator = std.testing.allocator;
+    var rng = std.Random.DefaultPrng.init(132);
+    const r = rng.random();
+    const encoder = try allocator.create(zstd.Compressor);
+    defer allocator.destroy(encoder);
+    const plain = try allocator.alloc(u8, 16_386);
+    defer allocator.free(plain);
+    const few = [_]usize{ 1, 2, 3, 4, 7, 11, 33, 65, 255, 256, 257, 767, 1_300 };
+    const many = few ++ [_]usize{ 5, 9, 16, 31, 32, 64, 128, 511, 512, 513, 768, 1_023, 1_024, 1_025, 4_095, 4_096, 4_097, 16_383, 16_384, 16_385, 16_386 };
+    for (0..6) |kind| for (support.pick([]const usize, &few, &many, &many)) |len| {
+        fillSmall(kind, plain[0..len], r);
+        @memset(std.mem.asBytes(encoder), 0xFF);
+        const dense = try encodeOne(allocator, encoder, .dense, plain[0..len]);
+        defer allocator.free(dense);
+        try expectSlice(dense, plain[0..len]);
+        @memset(std.mem.asBytes(encoder), 0);
+        const again = try encodeOne(allocator, encoder, .dense, plain[0..len]);
+        defer allocator.free(again);
+        try std.testing.expectEqualSlices(u8, dense, again);
+        const even = try encodeOne(allocator, encoder, .even, plain[0..len]);
+        defer allocator.free(even);
+        try std.testing.expect(dense.len <= even.len);
+    };
+}
+
+test "[property] - [zstd round trip]: at dense a small piece of random bases costs two bits a base, not short matches" {
+    const allocator = std.testing.allocator;
+    var rng = std.Random.DefaultPrng.init(4);
+    const encoder = try allocator.create(zstd.Compressor);
+    defer allocator.destroy(encoder);
+    var bases: [4_096]u8 = undefined;
+    fillSmall(0, &bases, rng.random());
+    for (support.pick([]const usize, &.{ 256, 4_096 }, &.{ 256, 1_024, 4_096 }, &.{ 256, 1_024, 4_096 })) |len| {
+        const dense = try encodeOne(allocator, encoder, .dense, bases[0..len]);
+        defer allocator.free(dense);
+        try expectSlice(dense, bases[0..len]);
+        try std.testing.expect(dense.len <= len / 4 + len / 200 + 40);
     }
 }
 

@@ -18,6 +18,7 @@ const stream_reader = @import("../stream/reader.zig");
 const stream_writer = @import("../stream/writer.zig");
 const zenc = @import("../engine/zstd/encode.zig");
 const match = @import("../engine/zstd/match.zig");
+const price = @import("../engine/zstd/price.zig");
 const Preset = @import("../engine/encode.zig").Preset;
 
 pub const SliceError = engine.Error;
@@ -404,8 +405,6 @@ fn sameBytes(bytes: []const u8) bool {
     return true;
 }
 
-const DENSE_TRIAL_MAX = 4096;
-
 const SMALL_LIMIT = [6]u32{ 1024, 2048, 4096, 8192, 16384, BLOCK_MAX };
 
 const SMALL_MIN = [3][6]u32{
@@ -415,10 +414,10 @@ const SMALL_MIN = [3][6]u32{
 };
 
 const SMALL_SHAPES = .{
-    .{ Preset.fast, 8, 6 },   .{ Preset.fast, 10, 6 },  .{ Preset.fast, 12, 6 },  .{ Preset.fast, 12, 5 },
-    .{ Preset.fast, 8, 5 },   .{ Preset.fast, 10, 5 },  .{ Preset.even, 8, 5 },   .{ Preset.even, 10, 5 },
-    .{ Preset.even, 12, 5 },  .{ Preset.even, 14, 5 },  .{ Preset.even, 16, 6 },  .{ Preset.dense, 8, 5 },
-    .{ Preset.dense, 10, 5 }, .{ Preset.dense, 12, 5 }, .{ Preset.dense, 14, 5 }, .{ Preset.dense, 16, 5 },
+    .{ Preset.fast, 8, 6 },   .{ Preset.fast, 10, 6 }, .{ Preset.fast, 12, 6 }, .{ Preset.fast, 12, 5 },
+    .{ Preset.fast, 8, 5 },   .{ Preset.fast, 10, 5 }, .{ Preset.even, 8, 5 },  .{ Preset.even, 10, 5 },
+    .{ Preset.even, 12, 5 },  .{ Preset.even, 14, 5 }, .{ Preset.even, 16, 6 }, .{ Preset.dense, 14, 5 },
+    .{ Preset.dense, 16, 5 },
 };
 
 fn presetIndex(p: Preset) usize {
@@ -454,37 +453,6 @@ fn smallLog(n: u32) u32 {
     return std.math.clamp(want + (want & 1), 8, 16);
 }
 
-const Parse = struct {
-    anchor: u32,
-    n: u32,
-    long: zenc.Long,
-    long_at: u32,
-    seqs: [DENSE_TRIAL_MAX]zenc.Sequence,
-
-    fn save(self: *Parse, anchor: u32, store: *const match.Store) void {
-        std.debug.assert(store.n <= self.seqs.len);
-        self.anchor = anchor;
-        self.n = @intCast(store.n);
-        self.long = store.long;
-        self.long_at = @intCast(store.long_at);
-        @memcpy(self.seqs[0..store.n], store.seqs[0..store.n]);
-    }
-
-    fn matches(self: *const Parse, anchor: u32, store: *const match.Store) bool {
-        return self.anchor == anchor and self.n == store.n and self.long == store.long and self.long_at == store.long_at and
-            std.mem.eql(u8, std.mem.sliceAsBytes(self.seqs[0..store.n]), std.mem.sliceAsBytes(store.seqs[0..store.n]));
-    }
-};
-
-const Kept = struct {
-    entropy: [2]zenc.Entropy,
-    rep: [3]u32,
-    size: u32,
-    slot: u1,
-    block: [BLOCK_MAX]u8,
-    parses: [2]Parse,
-};
-
 const FastFinder = match.Fast(14, 6);
 const DoubleFinder = match.Double(17, 16, 6);
 const LazyFinder = match.Lazy(15, 6);
@@ -495,14 +463,13 @@ const SHORT_MIN_MATCHES = 64;
 const SHORT_FIRST_CHECKS = 8;
 const UNPLEDGED = std.math.maxInt(u64);
 const SMALL_ROOM = @sizeOf(DoubleFinder);
-const KEPT_AT = std.mem.alignForward(usize, SMALL_ROOM, @alignOf(Kept));
-const TABLES_SIZE = @max(@sizeOf(FastFinder), @sizeOf(DoubleFinder), @sizeOf(LazyFinder), KEPT_AT + @sizeOf(Kept));
+const TABLES_SIZE = @max(@sizeOf(FastFinder), @sizeOf(DoubleFinder), @sizeOf(LazyFinder));
 
 comptime {
     std.debug.assert(@sizeOf(LongKeyFinder) == @sizeOf(LazyFinder) and @offsetOf(LongKeyFinder, "key") == @offsetOf(LazyFinder, "key"));
     std.debug.assert(@sizeOf(ShortKeyFinder) == @sizeOf(LazyFinder) and @offsetOf(ShortKeyFinder, "key") == @offsetOf(LazyFinder, "key"));
 }
-const TABLES_ALIGN = @max(@alignOf(FastFinder), @alignOf(DoubleFinder), @alignOf(LazyFinder), @alignOf(Kept));
+const TABLES_ALIGN = @max(@alignOf(FastFinder), @alignOf(DoubleFinder), @alignOf(LazyFinder), @alignOf(price.Parser));
 
 pub const Compressor = struct {
     pub const CompressOptions = format.CompressOptions;
@@ -650,37 +617,47 @@ pub const Compressor = struct {
         return @ptrCast(&self.tables);
     }
 
-    fn compressSmall(self: *Compressor, h: *const match.History, n: u32, store: *match.Store) u32 {
+    fn compressSmall(self: *Compressor, preset: Preset, h: *const match.History, n: u32, store: *match.Store) u32 {
         const log = smallLog(n);
-        const values = self.preset == .fast and n <= SMALL_LIMIT[0] and eightByteValues(h.prefix(0)[0..n]);
-        const m: u32 = if (values) 5 else smallMin(self.preset, n);
+        const values = preset == .fast and n <= SMALL_LIMIT[0] and eightByteValues(h.prefix(0)[0..n]);
+        const m: u32 = if (values) 5 else smallMin(preset, n);
         inline for (SMALL_SHAPES) |s| {
-            if (self.preset == s[0] and log == s[1] and m == s[2]) return self.smallFinder(s[0], s[1], s[2], h, n, store);
+            if (preset == s[0] and log == s[1] and m == s[2]) return self.parseSmall(s, h, n, store);
         }
         unreachable;
     }
 
-    fn smallFinder(self: *Compressor, comptime preset: Preset, comptime log: u32, comptime mm: u32, h: *const match.History, n: u32, store: *match.Store) u32 {
-        switch (preset) {
-            .fast => {
-                const F = match.Fast(log, mm);
-                const t = self.finder(F);
-                t.clear();
-                return t.compress(false, h, 0, n, store);
-            },
-            .even => {
-                const D = match.Double(log, log, mm);
-                const t = self.finder(D);
-                t.clear();
-                return t.compress(false, h, 0, n, store);
-            },
-            .dense => {
-                const L = match.Lazy(log - 4, mm);
-                const t = self.finder(L);
-                t.clear();
-                return t.compress(false, false, h, 0, n, store);
-            },
-        }
+    noinline fn parseSmall(self: *Compressor, comptime shape: anytype, h: *const match.History, n: u32, store: *match.Store) u32 {
+        const t = self.finder(switch (shape[0]) {
+            .fast => match.Fast(shape[1], shape[2]),
+            .even => match.Double(shape[1], shape[1], shape[2]),
+            else => match.Lazy(shape[1] - 4, shape[2]),
+        });
+        t.clear();
+        return if (shape[0] == .dense) t.compress(false, false, h, 0, n, store) else t.compress(false, h, 0, n, store);
+    }
+
+    fn denseSmall(self: *Compressor, h: *const match.History, n: u32) ?[]const u8 {
+        const half = self.block.len / 2;
+        var store: match.Store = .{ .seqs = &self.seqs, .lits = &self.lits, .rep = self.rep };
+        const quick = self.compressSmall(.even, h, n, &store);
+        const first = self.codeSmall(h, n, quick, &store, self.block[0..half]);
+        const draft: price.Draft = .{ .seqs = self.seqs[0..store.n], .lits = self.lits[0..store.lit_len], .size = if (first) |body| body.len else n };
+        store = .{ .seqs = &self.seqs, .lits = &self.lits, .rep = self.rep };
+        const cheap = self.finder(price.Parser).parse(h.prefix(0), n, draft, &store);
+        const second = self.codeSmall(h, n, cheap, &store, self.block[half..]) orelse return first;
+        if (first) |body| if (body.len <= second.len) return body;
+        return second;
+    }
+
+    fn codeSmall(self: *Compressor, h: *const match.History, n: u32, anchor: u32, store: *match.Store, out: []u8) ?[]const u8 {
+        const tail = h.prefix(anchor)[0 .. n - anchor];
+        @memcpy(self.lits[store.lit_len..][0..tail.len], tail);
+        store.lit_len += tail.len;
+        const block: zenc.Sequences = .{ .items = self.seqs[0..store.n], .codes = &self.codes };
+        var next: zenc.Entropy = undefined;
+        const size = zenc.encodeBlock(&self.entropy, &next, self.lits[0..store.lit_len], block, null, true, out) orelse return null;
+        return if (size < n) out[0..size] else null;
     }
 
     fn keyedParse(self: *Compressor, two: bool, h: *const match.History, start: u32, n: u32, store: *match.Store) u32 {
@@ -710,66 +687,6 @@ pub const Compressor = struct {
     fn rowParse(self: *Compressor, comptime Finder: type, comptime tally: bool, two: bool, h: *const match.History, start: u32, n: u32, store: *match.Store) u32 {
         const t = self.whole(Finder);
         return if (two) t.compress(true, tally, h, start, start + n, store) else t.compress(false, tally, h, start, start + n, store);
-    }
-
-    fn doubleFinder(self: *Compressor, comptime long_log: u32, comptime short_log: u32, comptime mm: u32, h: *const match.History, n: u32, store: *match.Store) u32 {
-        const D = match.Double(long_log, short_log, mm);
-        const t = self.finder(D);
-        t.clear();
-        return t.compress(false, h, 0, n, store);
-    }
-
-    fn evenParse(self: *Compressor, h: *const match.History, n: u32, store: *match.Store) u32 {
-        const log = smallLog(n);
-        inline for (.{ 8, 10, 12, 14 }) |l| {
-            if (log == l) return self.doubleFinder(l, l, 5, h, n, store);
-        }
-        unreachable;
-    }
-
-    fn rivalParse(self: *Compressor, h: *const match.History, n: u32, store: *match.Store) u32 {
-        const log = smallLog(n);
-        inline for (.{ 8, 10, 12, 14 }) |l| {
-            if (log == l) return self.doubleFinder(l, l, 4, h, n, store);
-        }
-        unreachable;
-    }
-
-    fn parseBlock(self: *Compressor, h: *const match.History, n: u32, anchor: u32, store: *match.Store, next: *zenc.Entropy) ?usize {
-        const tail = h.prefix(anchor)[0 .. n - anchor];
-        @memcpy(self.lits[store.lit_len..][0..tail.len], tail);
-        store.lit_len += tail.len;
-        const block: zenc.Sequences = .{ .items = self.seqs[0..store.n], .codes = &self.codes, .long = store.long, .long_at = store.long_at };
-        const size = zenc.encodeBlock(&self.entropy, next, self.lits[0..store.lit_len], block, null, &self.block) orelse return null;
-        return if (size < n) size else null;
-    }
-
-    fn consider(self: *Compressor, kept: *Kept, have: *bool, h: *const match.History, n: u32, anchor: u32, store: *match.Store) void {
-        const slot: u1 = if (have.*) 1 - kept.slot else 0;
-        const size = self.parseBlock(h, n, anchor, store, &kept.entropy[slot]) orelse return;
-        if (have.* and size >= kept.size) return;
-        @memcpy(kept.block[0..size], self.block[0..size]);
-        kept.slot = slot;
-        kept.rep = store.rep;
-        kept.size = @intCast(size);
-        have.* = true;
-    }
-
-    fn denseSingle(self: *Compressor, h: *const match.History, n: u32) ?*Kept {
-        const kept: *Kept = @ptrCast(@alignCast(self.tables[KEPT_AT..][0..@sizeOf(Kept)]));
-        var have = false;
-        var store: match.Store = .{ .seqs = &self.seqs, .lits = &self.lits, .rep = self.rep };
-        const small = self.compressSmall(h, n, &store);
-        kept.parses[0].save(small, &store);
-        self.consider(kept, &have, h, n, small, &store);
-        store = .{ .seqs = &self.seqs, .lits = &self.lits, .rep = self.rep };
-        const rival = self.rivalParse(h, n, &store);
-        kept.parses[1].save(rival, &store);
-        if (!kept.parses[0].matches(rival, &store)) self.consider(kept, &have, h, n, rival, &store);
-        store = .{ .seqs = &self.seqs, .lits = &self.lits, .rep = self.rep };
-        const even = self.evenParse(h, n, &store);
-        if (!kept.parses[0].matches(even, &store) and !kept.parses[1].matches(even, &store)) self.consider(kept, &have, h, n, even, &store);
-        return if (have) kept else null;
     }
 
     fn compressPending(self: *Compressor, last: bool) format.CompressError!void {
@@ -807,17 +724,15 @@ pub const Compressor = struct {
             body = input[0..1];
         } else if (n > 0) {
             const h = self.history();
-            if (single and self.preset == .dense and n <= DENSE_TRIAL_MAX) {
-                if (self.denseSingle(&h, n)) |k| {
+            if (single and self.preset == .dense and n <= price.MAX) {
+                if (self.denseSmall(&h, n)) |coded| {
                     kind = 2;
-                    body = k.block[0..k.size];
-                    self.entropy = k.entropy[k.slot];
-                    self.rep = k.rep;
+                    body = coded;
                 }
             } else {
                 var store: match.Store = .{ .seqs = &self.seqs, .lits = &self.lits, .rep = self.rep };
                 const two = self.ext_lo < self.prefix_lo;
-                var anchor = if (small) self.compressSmall(&h, n, &store) else switch (self.preset) {
+                var anchor = if (small) self.compressSmall(self.preset, &h, n, &store) else switch (self.preset) {
                     .fast => if (two) self.whole(FastFinder).compress(true, &h, start, start + n, &store) else self.whole(FastFinder).compress(false, &h, start, start + n, &store),
                     .even => if (two) self.whole(DoubleFinder).compress(true, &h, start, start + n, &store) else self.whole(DoubleFinder).compress(false, &h, start, start + n, &store),
                     .dense => self.keyedParse(two, &h, start, n, &store),
@@ -839,7 +754,7 @@ pub const Compressor = struct {
                 if (parts > 1) {
                     try self.writeParts(input, &store, parts, last);
                     written = true;
-                } else if (zenc.encodeBlock(&self.entropy, &trial, self.lits[0..store.lit_len], block, if (parts == 1) &self.split.sums[self.split.parts[0].row] else null, &self.block)) |size| {
+                } else if (zenc.encodeBlock(&self.entropy, &trial, self.lits[0..store.lit_len], block, if (parts == 1) &self.split.sums[self.split.parts[0].row] else null, false, &self.block)) |size| {
                     if (size < n) {
                         if (!last) self.entropy = trial;
                         self.rep = store.rep;
@@ -882,7 +797,7 @@ pub const Compressor = struct {
             var trial: zenc.Entropy = undefined;
             var kind: u2 = 0;
             var body: []const u8 = input[before.bytes..part.bytes];
-            if (zenc.encodeBlock(&self.entropy, &trial, self.lits[before.lits..part.lits], block, if (apart) null else &counted, &self.block)) |size| {
+            if (zenc.encodeBlock(&self.entropy, &trial, self.lits[before.lits..part.lits], block, if (apart) null else &counted, false, &self.block)) |size| {
                 if (size < body.len) {
                     kind = 2;
                     body = self.block[0..size];
@@ -1030,7 +945,7 @@ test "[regression] - [zstd reader]: a match past the window after a ring wrap is
     const seqs = [_]zenc.Sequence{.{ .off_base = 2048 + 3, .lit_len = 0, .ml_base = 8 - zenc.MIN_MATCH }};
     var codes: [1]zenc.Code = undefined;
     var body: [64]u8 = undefined;
-    const len = zenc.encodeBlock(&state, &next, "", .{ .items = &seqs, .codes = &codes }, null, &body).?;
+    const len = zenc.encodeBlock(&state, &next, "", .{ .items = &seqs, .codes = &codes }, null, false, &body).?;
     try w.writeAll(&.{ @truncate(1 | (2 << 1) | (len << 3)), @truncate(len >> 5), 0 });
     try w.writeAll(body[0..len]);
     const decoder = try allocator.create(Decompressor);

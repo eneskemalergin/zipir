@@ -841,13 +841,13 @@ fn countCodes(block: Sequences, ll_count: *[LANE]u32, ml_count: *[LANE]u32, of_c
     }
 }
 
-pub fn encodeBlock(state: *const Entropy, next: *Entropy, lits: []const u8, block: Sequences, counted: ?*const Counts, out: []u8) ?usize {
+pub fn encodeBlock(state: *const Entropy, next: *Entropy, lits: []const u8, block: Sequences, counted: ?*const Counts, comptime every_byte: bool, out: []u8) ?usize {
     const seqs = block.items;
     if (state.huf_valid) next.huf = state.huf;
     next.huf_valid = state.huf_valid;
     next.started = state.started;
     const suspect = seqs.len == 0 or lits.len / seqs.len >= 20;
-    var at = encodeLiterals(next, lits, suspect, if (counted) |c| c[0..256] else null, out) orelse return null;
+    var at = encodeLiterals(next, lits, suspect, every_byte, if (counted) |c| c[0..256] else null, out) orelse return null;
     if (out.len - at < 4) return null;
     const n = seqs.len;
     if (n < 128) {
@@ -1035,7 +1035,7 @@ fn literalsHeader(out: []u8, kind: u2, size: usize, compressed: usize, four: boo
     return 5;
 }
 
-fn histogram(count: *[256]u32, bytes: []const u8) void {
+pub fn histogram(count: *[256]u32, bytes: []const u8) void {
     if (bytes.len < 256) {
         var short: [4][256]u8 = undefined;
         copy.zero(std.mem.asBytes(&short));
@@ -1072,8 +1072,9 @@ fn rawLiterals(out: []u8, lits: []const u8) ?usize {
 }
 
 const SAMPLE = 4096;
+const LITERALS_MIN = 32;
 
-fn encodeLiterals(state: *Entropy, lits: []const u8, suspect: bool, counted: ?*const [256]u32, out: []u8) ?usize {
+fn encodeLiterals(state: *Entropy, lits: []const u8, suspect: bool, comptime every_byte: bool, counted: ?*const [256]u32, out: []u8) ?usize {
     if (lits.len == 0) return rawLiterals(out, lits);
     var count: [256]u32 = undefined;
     if (counted == null and suspect and lits.len >= 10 * SAMPLE) {
@@ -1095,9 +1096,11 @@ fn encodeLiterals(state: *Entropy, lits: []const u8, suspect: bool, counted: ?*c
         }
         return rawLiterals(out, lits);
     }
-    if (lits.len <= 63) return rawLiterals(out, lits);
+    if (lits.len < 64 and !(every_byte and lits.len >= LITERALS_MIN)) return rawLiterals(out, lits);
     if (most <= (lits.len >> 7) + 4) return rawLiterals(out, lits);
-    const limit = lits.len - minGain(lits.len) - @min(6, lits.len - minGain(lits.len));
+    const four = lits.len > @as(usize, if (every_byte) 256 else 255);
+    const jumps: usize = if (four) 6 else 0;
+    const limit = lits.len - minGain(lits.len) - if (every_byte) jumps else 6;
     var used = countedAs(&count, 0);
     for (&used) |*word| word.* = ~word.*;
     const last = lastSymbol(used);
@@ -1112,7 +1115,6 @@ fn encodeLiterals(state: *Entropy, lits: []const u8, suspect: bool, counted: ?*c
     const new_cost = if (table_len) |t| fresh_cost + t else std.math.maxInt(u64);
     const use_old = old_cost != null and old_cost.? <= new_cost;
     if ((if (use_old) old_cost.? else new_cost) >= limit) return rawLiterals(out, lits);
-    const four = lits.len >= 256;
     const head: usize = if (lits.len < 1024) 3 else if (lits.len < 16384) 4 else 5;
     var at = head;
     if (!use_old) {
@@ -1142,7 +1144,7 @@ fn encodeLiterals(state: *Entropy, lits: []const u8, suspect: bool, counted: ?*c
         at += huffmanStream(code, lits, out[at..]) orelse return null;
     }
     const compressed = at - head;
-    if (compressed >= limit) return rawLiterals(out, lits);
+    if (compressed >= limit + if (every_byte) jumps else 0) return rawLiterals(out, lits);
     if (!use_old) {
         state.huf = fresh;
         state.huf_valid = true;
@@ -1199,9 +1201,9 @@ fn huffmanRoomy(code: *const HufCode, src: []const u8, out: []u8) usize {
 pub const SEGMENTS = 16;
 pub const SEGMENT_MIN = 4096;
 pub const COUNTS = 384;
-const LL_AT = 256;
-const ML_AT = 296;
-const OF_AT = 352;
+pub const LL_AT = 256;
+pub const ML_AT = 296;
+pub const OF_AT = 352;
 const LITERAL_TABLE_BITS = 88;
 const LITERAL_SYMBOL_BITS = 4;
 const RAW_LITERALS_BITS = 24;
@@ -1230,7 +1232,7 @@ pub const Split = struct {
     }
 };
 
-inline fn selfBits(c: Lanes) Lanes {
+inline fn logBits(c: Lanes) Lanes {
     const float: @Vector(8, f32) = @floatFromInt(c);
     const bits: Lanes = @bitCast(float);
     const exponent = (bits >> @splat(23)) -% @as(Lanes, @splat(127));
@@ -1238,7 +1240,11 @@ inline fn selfBits(c: Lanes) Lanes {
     const bend = (x * (@as(Lanes, @splat(32768)) - x)) >> @splat(15);
     const slope = @as(Lanes, @splat(13860)) - ((x * @as(Lanes, @splat(5220))) >> @splat(15));
     const fraction = x + ((bend * slope) >> @splat(15));
-    return c *% ((exponent << @splat(10)) +% (fraction >> @splat(5)));
+    return (exponent << @splat(10)) +% (fraction >> @splat(5));
+}
+
+inline fn selfBits(c: Lanes) Lanes {
+    return c *% logBits(c);
 }
 
 inline fn streamBits(hi: [*]const u32, lo: [*]const u32, comptime vectors: usize, symbol_bits: u64, table_bits: u64, comptime literals: bool) u64 {
@@ -1257,6 +1263,76 @@ inline fn streamBits(hi: [*]const u32, lo: [*]const u32, comptime vectors: usize
     const coded = whole - @min(whole, @as(u64, @reduce(.Add, spent))) + (distinct * symbol_bits + table_bits) * 1024;
     if (literals) return @min(coded, (@as(u64, n) * 8 + RAW_LITERALS_BITS) * 1024);
     return coded;
+}
+
+const NONE: Counts = @splat(0);
+const ONE_BIT = 1024;
+const LITERAL_PRICE_MAX = 12 * ONE_BIT;
+const CODE_PRICE_MAX = 9 * ONE_BIT;
+
+pub const START: Counts = blk: {
+    var t: Counts = @splat(0);
+    t[LL_AT..][0..16].* = .{ 4, 2 } ++ @as([14]u32, @splat(1));
+    t[ML_AT..][0..16].* = @as([4]u32, @splat(4)) ++ @as([12]u32, @splat(1));
+    t[OF_AT..][0..14].* = .{ 6, 2, 1, 1, 2, 3, 4, 4, 4, 3, 2, 1, 1, 1 };
+    break :blk t;
+};
+
+const FIXED: Counts = blk: {
+    var t: Counts = @splat(0);
+    for (.{ entropy.Kind.ll, entropy.Kind.ml, entropy.Kind.of }, .{ LL_AT, ML_AT, OF_AT }) |kind, at| {
+        for (t[at..][0..defaultNorm(kind).len], defaultPrices(kind)[0..defaultNorm(kind).len]) |*o, price| o.* = 4 * price;
+    }
+    break :blk t;
+};
+
+const EXTRA: Counts = blk: {
+    var t: Counts = @splat(0);
+    for (LL_EXTRA, t[LL_AT..][0..LL_EXTRA.len]) |bits, *o| o.* = @as(u32, bits) * ONE_BIT;
+    for (ML_EXTRA, t[ML_AT..][0..ML_EXTRA.len]) |bits, *o| o.* = @as(u32, bits) * ONE_BIT;
+    for (t[OF_AT..], 0..) |*o, bits| o.* = bits * ONE_BIT;
+    break :blk t;
+};
+
+pub fn literalSize(count: *const [256]u32) usize {
+    return @intCast(streamBits(count, &NONE, LL_AT / 8, LITERAL_SYMBOL_BITS, LITERAL_TABLE_BITS, true) / (8 * ONE_BIT));
+}
+
+pub fn priceCounts(counts: *const Counts, prices: *Counts) void {
+    const n: u64 = @reduce(.Add, @as(@Vector(256, u32), counts[0..256].*));
+    const coded = streamBits(counts, &NONE, LL_AT / 8, LITERAL_SYMBOL_BITS, LITERAL_TABLE_BITS, false);
+    if (n < LITERALS_MIN or coded >= n * 8 * ONE_BIT) {
+        prices[0..256].* = @splat(8 * ONE_BIT);
+    } else ownPrices(counts, prices, 0, LL_AT, @intCast(n), ONE_BIT, LITERAL_PRICE_MAX);
+    inline for (.{ .{ LL_AT, ML_AT }, .{ ML_AT, OF_AT }, .{ OF_AT, COUNTS } }) |stream| {
+        const at, const end = stream;
+        var total: Lanes = @splat(0);
+        var fixed: Lanes = @splat(0);
+        comptime var k = at;
+        inline while (k < end) : (k += 8) {
+            const c: Lanes = counts[k..][0..8].*;
+            total += c;
+            fixed += c * @as(Lanes, FIXED[k..][0..8].*);
+        }
+        const own = streamBits(counts[at..], NONE[at..], (end - at) / 8, CODE_SYMBOL_BITS, CODE_TABLE_BITS, false);
+        if (own < @reduce(.Add, fixed)) {
+            ownPrices(counts, prices, at, end, @reduce(.Add, total), 0, CODE_PRICE_MAX);
+        } else prices[at..end].* = FIXED[at..end].*;
+        k = at;
+        inline while (k < end) : (k += 8) prices[k..][0..8].* = @as(Lanes, prices[k..][0..8].*) + @as(Lanes, EXTRA[k..][0..8].*);
+    }
+}
+
+inline fn ownPrices(counts: *const Counts, prices: *Counts, comptime at: usize, comptime end: usize, n: u32, least: u32, most: u32) void {
+    const whole: Lanes = @splat(logBits(@splat(n))[0]);
+    var k = at;
+    while (k < end) : (k += 8) {
+        const c: Lanes = counts[k..][0..8].*;
+        const seen = @max(whole - @min(whole, logBits(c)), @as(Lanes, @splat(least)));
+        const unseen = whole + @as(Lanes, @splat(ONE_BIT));
+        const price = @select(u32, c == @as(Lanes, @splat(0)), unseen, seen);
+        prices[k..][0..8].* = @min(price, @as(Lanes, @splat(most)));
+    }
 }
 
 fn rangeBits(sums: *const [SEGMENTS + 1]Counts, a: usize, b: usize, part_bits: u64) u64 {
@@ -1556,6 +1632,43 @@ test "[unit] - [zstd split]: the fixed-point c log2 c is within 0.002 bit per co
         try std.testing.expect(@abs(got - count * @log2(count) * 1024) <= count * 2.048 + 1);
     }
     try std.testing.expectEqual(@as(u32, 0), selfBits(@splat(0))[0]);
+}
+
+test "[property] - [zstd prices]: a symbol costs its share of the counts, one that does not occur more, and literals never more than a byte when stored" {
+    var rng = std.Random.DefaultPrng.init(17);
+    const r = rng.random();
+    var stored: usize = 0;
+    var own: usize = 0;
+    for (0..300) |_| {
+        var counts = START;
+        const kinds = r.intRangeAtMost(usize, 2, 256);
+        for (0..r.uintLessThan(usize, 9000)) |_| counts[@min(r.uintLessThan(usize, kinds), r.uintLessThan(usize, kinds))] += 1;
+        for ([_]usize{ LL_AT, ML_AT, OF_AT }) |at| {
+            const width = 1 + r.uintLessThan(usize, 14);
+            for (0..r.uintLessThan(usize, 2000)) |_| counts[at + r.uintLessThan(usize, width)] += 1;
+        }
+        var prices: Counts = undefined;
+        priceCounts(&counts, &prices);
+        const given: Counts = @as(@Vector(COUNTS, u32), FIXED) + @as(@Vector(COUNTS, u32), EXTRA);
+        for ([_][2]usize{ .{ 0, 256 }, .{ LL_AT, LL_AT + 36 }, .{ ML_AT, ML_AT + 53 }, .{ OF_AT, OF_AT + 14 } }) |stream| {
+            const at, const end = stream;
+            var total: f64 = 0;
+            for (counts[at..end]) |c| total += @floatFromInt(c);
+            const plain = if (at == 0) prices[0] == 8 * ONE_BIT and prices[1] == 8 * ONE_BIT else std.mem.eql(u32, prices[at..end], given[at..end]);
+            if (plain) {
+                stored += 1;
+                continue;
+            }
+            own += 1;
+            for (counts[at..end], prices[at..end], EXTRA[at..end]) |c, price, extra| {
+                const bits = @as(f64, @floatFromInt(price - extra)) / ONE_BIT;
+                const share = @log2(total / @as(f64, @floatFromInt(@max(c, 1))));
+                const most: f64 = if (at == 0) 12 else 9;
+                if (c == 0) try std.testing.expect(bits > @min(share, most) - 0.01) else try std.testing.expectApproxEqAbs(std.math.clamp(share, @as(f64, if (at == 0) 1 else 0), most), bits, 0.01);
+            }
+        }
+    }
+    try std.testing.expect(stored > 30 and own > 500);
 }
 
 const RepeatHistory = struct {
