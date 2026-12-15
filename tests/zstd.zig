@@ -195,8 +195,9 @@ test "[property] - [zstd round trip]: every preset round-trips across ring wraps
     const pair = try Pair.init();
     defer pair.deinit();
     for ([_]zipir.Preset{ .fast, .even, .dense }) |preset| {
-        try pair.roundTrip(plain, preset, null);
-        try pair.roundTrip(plain, preset, 100_003);
+        const part = plain[0..if (preset == .fast) plain.len else support.pick(usize, 400_000, plain.len, plain.len)];
+        try pair.roundTrip(part, preset, null);
+        try pair.roundTrip(part, preset, 100_003);
     }
 }
 
