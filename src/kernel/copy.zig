@@ -1,5 +1,6 @@
-//! Bounded overlap-safe DEFLATE match copies, and zeroing that stays vectorized (`@memset` of a large buffer becomes
-//! compiler_rt's byte loop).
+//! Bounded overlap-safe DEFLATE match copies, and two loops over tables that stay vectorized: `zero` (`@memset` of a
+//! large buffer becomes compiler_rt's byte loop), and `moveBack`, which follows a window that moves down by `distance`
+//! and leaves 0 for every position that falls out of it. `apart` tells whether two slices share no byte.
 
 const std = @import("std");
 
@@ -18,6 +19,22 @@ pub fn zero(bytes: []u8) void {
         const byte: *volatile u8 = &bytes[i];
         byte.* = 0;
     }
+}
+
+pub fn apart(a: []const u8, b: []const u8) bool {
+    const at = @intFromPtr(a.ptr);
+    const other = @intFromPtr(b.ptr);
+    return a.len == 0 or b.len == 0 or at + a.len <= other or other + b.len <= at;
+}
+
+pub fn moveBack(positions: []u16, distance: u16) void {
+    const V = @Vector(16, u16);
+    var i: usize = 0;
+    while (i + 16 <= positions.len) : (i += 16) {
+        const values: V = positions[i..][0..16].*;
+        positions[i..][0..16].* = values -| @as(V, @splat(distance));
+    }
+    for (positions[i..]) |*value| value.* -|= distance;
 }
 
 pub fn dist1Broadcast32(dst: []u8, v: u8) void {
@@ -87,4 +104,27 @@ test "[property] - [copy]: zero clears exactly its bytes at every length and off
             }
         }
     }
+}
+
+test "[edge] - [copy]: positions move back by any distance, stop at 0, and none past the end is touched" {
+    const values = [_]u16{ 0, 1, 32767, 32768, 32769, 65534, 65535 };
+    var positions: [65]u16 = undefined;
+    for ([_]u16{ 0, 1, 32768, 65535 }) |distance| {
+        for (0..positions.len + 1) |n| {
+            for (&positions, 0..) |*p, i| p.* = values[i % values.len];
+            moveBack(positions[0..n], distance);
+            for (positions, 0..) |p, i| {
+                const original = values[i % values.len];
+                try std.testing.expectEqual(if (i < n) original -| distance else original, p);
+            }
+        }
+    }
+}
+
+test "[edge] - [copy]: slices are apart when they share no byte, and an empty one always is" {
+    const bytes: [8]u8 = @splat(0);
+    for (0..9) |a| for (a..9) |a_end| for (0..9) |b| for (b..9) |b_end| {
+        const shared = @max(a, b) < @min(a_end, b_end);
+        try std.testing.expectEqual(!shared, apart(bytes[a..a_end], bytes[b..b_end]));
+    };
 }

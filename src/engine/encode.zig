@@ -30,16 +30,6 @@ pub fn streamBound(len: usize) usize {
     return len +| STORED_HEADER * windows;
 }
 
-fn rebase(positions: []u16) void {
-    const V = @Vector(16, u16);
-    var p: usize = 0;
-    while (p + 16 <= positions.len) : (p += 16) {
-        const values: V = positions[p..][0..16].*;
-        positions[p..][0..16].* = values -| @as(V, @splat(WINDOW));
-    }
-    for (positions[p..]) |*value| value.* -|= WINDOW;
-}
-
 fn matchLength(a: []const u8, b: []const u8) usize {
     var n: usize = 0;
     while (n + 32 <= a.len) : (n += 32) {
@@ -499,8 +489,8 @@ pub const Encoder = struct {
         if (last) return;
         if (history != 0) {
             @memcpy(self.window[0..WINDOW], self.window[WINDOW..][0..WINDOW]);
-            rebase(self.headsFor(preset));
-            if (preset != .fast) rebase(&self.previous) else if (block) rebase(self.previous[0..FAST_HASH]);
+            copy.moveBack(self.headsFor(preset), WINDOW);
+            if (preset != .fast) copy.moveBack(&self.previous, WINDOW) else if (block) copy.moveBack(self.previous[0..FAST_HASH], WINDOW);
             @memcpy(self.window[WINDOW..][0..carried], self.window[2 * WINDOW ..][0..carried]);
         }
         self.history = WINDOW;
@@ -1367,20 +1357,6 @@ test "[property] - [deflate encoder]: BGZF block output does not depend on stale
             var got_check: NoCheck = .{};
             try stale.encodeBlock(NoCheck, input[0..len], &got_writer, &got_check, preset);
             try std.testing.expectEqualSlices(u8, want_writer.buffered(), got_writer.buffered());
-        }
-    }
-}
-
-test "[edge] - [deflate encoder]: position rebasing preserves sentinels and every vector tail" {
-    const values = [_]u16{ 0, 1, 32767, 32768, 32769, 65534, 65535 };
-    var positions: [65]u16 = undefined;
-    for (0..positions.len + 1) |n| {
-        for (&positions, 0..) |*p, i| p.* = values[i % values.len];
-        rebase(positions[0..n]);
-        for (positions, 0..) |p, i| {
-            const original = values[i % values.len];
-            const expected = if (i >= n) original else if (original <= 32768) 0 else original - 32768;
-            try std.testing.expectEqual(expected, p);
         }
     }
 }

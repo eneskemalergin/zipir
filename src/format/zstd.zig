@@ -33,9 +33,7 @@ pub const SliceDecoder = struct {
     tables: engine.Tables = .{},
 
     pub fn decode(self: *SliceDecoder, input: []const u8, output: []u8) SliceError!usize {
-        const in_start = @intFromPtr(input.ptr);
-        const out_start = @intFromPtr(output.ptr);
-        std.debug.assert(input.len == 0 or output.len == 0 or in_start + input.len <= out_start or out_start + output.len <= in_start);
+        std.debug.assert(copy.apart(input, output));
         return engine.decodeSlice(&self.tables, input, output);
     }
 };

@@ -9,6 +9,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const options = @import("kernel_options");
+const shuffle = @import("shuffle.zig").shuffle;
 
 pub fn update(crc_in: u32, data: []const u8) u32 {
     return run(false, crc_in, data, &.{});
@@ -64,19 +65,6 @@ inline fn clmul(a: X, b: X, comptime select: []const u8) X {
     );
 }
 
-inline fn shuffle(x: X, order: Bytes) X {
-    if (comptime AVX) return asm ("vpshufb %[order], %[x], %[out]"
-        : [out] "=x" (-> X),
-        : [x] "x" (x),
-          [order] "x" (order),
-    );
-    return asm ("pshufb %[order], %[out]"
-        : [out] "=x" (-> X),
-        : [_] "0" (x),
-          [order] "x" (order),
-    );
-}
-
 inline fn take(comptime copying: bool, data: []const u8, dest: []u8, at: usize) X {
     const x = @as(*align(1) const X, @ptrCast(data[at..][0..16])).*;
     if (copying) @as(*align(1) X, @ptrCast(dest[at..][0..16])).* = x;
@@ -115,9 +103,9 @@ fn run(comptime copying: bool, crc_in: u32, data: []const u8, dest: []u8) u32 {
     if (rest != 0) {
         const order: Bytes = SHIFTS[16 + rest ..][0..16].*;
         const last: Bytes = @bitCast(take(copying, data, dest, data.len - 16));
-        const kept: Bytes = @bitCast(shuffle(x, order));
+        const kept = shuffle(@bitCast(x), order);
         const next = @select(u8, @as(@Vector(16, i8), @bitCast(order)) < @as(@Vector(16, i8), @splat(0)), last, kept);
-        x = fold(shuffle(x, SHIFTS[rest..][0..16].*), FOLD_16, @bitCast(next));
+        x = fold(@bitCast(shuffle(@bitCast(x), SHIFTS[rest..][0..16].*)), FOLD_16, @bitCast(next));
     }
     return reduce(x);
 }

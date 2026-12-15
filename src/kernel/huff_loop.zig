@@ -14,6 +14,7 @@ const std = @import("std");
 const builtin = @import("builtin");
 const options = @import("kernel_options");
 const cpu = @import("cpu.zig");
+const shuffle = @import("shuffle.zig").shuffle;
 
 extern fn zipir_huff_loop_x86_bmi2_run(state: *State, variant: u32) callconv(.c) u32;
 
@@ -89,8 +90,7 @@ inline fn putLiteral(out: [*]u8, entry: anytype, comptime pairs: bool) [*]u8 {
     return out + (entry >> 30) - 1;
 }
 
-const SHUFFLE = options.kernel_backend != .portable and builtin.cpu.arch == .x86_64 and
-    std.Target.x86.featureSetHas(builtin.cpu.features, .ssse3);
+const SHUFFLE = @import("shuffle.zig").NATIVE and builtin.cpu.arch == .x86_64;
 
 const Unit = if (SHUFFLE) [16]u8 else [8]u8;
 
@@ -122,19 +122,6 @@ inline fn repeated(src: [*]const u8, distance: usize) Unit {
     var unit: Unit = undefined;
     std.mem.writeInt(u64, &unit, period *% SPREAD[distance], .little);
     return unit;
-}
-
-inline fn shuffle(bytes: @Vector(16, u8), order: @Vector(16, u8)) @Vector(16, u8) {
-    if (comptime std.Target.x86.featureSetHas(builtin.cpu.features, .avx)) return asm ("vpshufb %[order], %[bytes], %[out]"
-        : [out] "=x" (-> @Vector(16, u8)),
-        : [bytes] "x" (bytes),
-          [order] "x" (order),
-    );
-    return asm ("pshufb %[order], %[out]"
-        : [out] "=x" (-> @Vector(16, u8)),
-        : [_] "0" (bytes),
-          [order] "x" (order),
-    );
 }
 
 inline fn copyMatch(start: [*]u8, distance: usize, length: usize) void {
