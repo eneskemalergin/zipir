@@ -3,7 +3,7 @@
 //! `std.Io.Reader` with an 8 MiB window cap (`WindowTooLarge` past it); its workspace holds the cap plus three blocks,
 //! of which a frame touches its own window plus at most two. A `peek` or `fill` of up to 128 KiB always fits.
 //! `Compressor` is a `std.Io.Writer`; `finish` writes the last block and the checksum and returns the plain byte count;
-//! `writer.flush()` ends the current block. Apart from where `flush` falls, a frame depends only on its bytes and
+//! `writer.flush()` hands on the current block. Apart from where `flush` falls, a frame depends only on its bytes and
 //! preset, never on the write sizes: a contiguous request of up to 32 KiB always fits, out of a side buffer when the
 //! open block has no room, and a full block is written only once more bytes come or the frame ends. Without a flush it
 //! takes at most `compressBound` of its length. `init` sets a type up in place and assumes it stays there while
@@ -911,7 +911,6 @@ pub const Compressor = struct {
         errdefer self.close();
         try self.absorb();
         try self.compressPending(false);
-        try self.output.flush();
     }
 };
 

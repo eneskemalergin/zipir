@@ -256,6 +256,41 @@ test "[integration] - [writer]: flush makes everything written so far decodable"
     }
 }
 
+const Output = struct {
+    writer: std.Io.Writer,
+    flushed: bool = false,
+
+    fn init(buffer: []u8) Output {
+        return .{ .writer = .{ .vtable = &.{ .drain = std.Io.Writer.fixedDrain, .flush = flush }, .buffer = buffer } };
+    }
+
+    fn flush(w: *std.Io.Writer) std.Io.Writer.Error!void {
+        const self: *Output = @alignCast(@fieldParentPtr("writer", w));
+        self.flushed = true;
+    }
+};
+
+test "[integration] - [writer]: flush and finish hand every byte on and leave flushing the output to the caller" {
+    const allocator = std.testing.allocator;
+    const plain = support.repeat("handed on, not flushed\n", 20);
+    var stream: [4 * plain.len]u8 = undefined;
+    inline for (.{ zipir.gzip, zipir.zlib, zipir.deflate, zipir.bgzf, zipir.zstd }) |Codec| {
+        const encoder = try allocator.create(Codec.Compressor);
+        defer allocator.destroy(encoder);
+        const decoder = try allocator.create(Codec.Decompressor);
+        defer allocator.destroy(decoder);
+        var output: Output = .init(&stream);
+        try encoder.init(&output.writer, .{});
+        try encoder.writer.writeAll(plain);
+        try encoder.writer.flush();
+        var input = std.Io.Reader.fixed(output.writer.buffered());
+        decoder.init(&input, .{});
+        try std.testing.expectEqualStrings(plain, try decoder.reader.take(plain.len));
+        _ = try encoder.finish();
+        try std.testing.expect(!output.flushed);
+    }
+}
+
 test "[failure] - [writer]: the writer fails after finish and after a failed output" {
     const encoder = try std.testing.allocator.create(zipir.Compressor(.gzip));
     defer std.testing.allocator.destroy(encoder);
