@@ -8,6 +8,11 @@
 const std = @import("std");
 const copy = @import("../kernel/copy.zig");
 const decode = @import("../engine/lz4/decode.zig");
+const encode = @import("../engine/lz4/encode.zig");
+const Fast = @import("../engine/search.zig").Fast(encode.Sequences);
+const Even = @import("../engine/search/even.zig").Even(encode.Sequences, 4);
+const Dense = @import("../engine/search/dense.zig").Dense(encode.Sequences);
+const Preset = @import("../engine/encode.zig").Preset;
 const Xxh32 = @import("../kernel/xxh32.zig").Xxh32;
 const stream_reader = @import("../stream/reader.zig");
 
@@ -125,11 +130,47 @@ pub const Decompressor = struct {
     }
 };
 
+const Search = struct {
+    memory: [@max(@sizeOf(Fast), @sizeOf(Even), @sizeOf(Dense))]u8 align(ALIGN) = undefined,
+
+    const ALIGN = @max(@alignOf(Fast), @alignOf(Even), @alignOf(Dense));
+
+    fn of(self: *Search, comptime Kind: type) *Kind {
+        return @ptrCast(@alignCast(&self.memory));
+    }
+};
+
 pub const BlockError = decode.Error;
 
 pub const BlockDecoder = struct {
     pub fn decodeBlock(_: *const BlockDecoder, block: []const u8, output: []u8) BlockError!usize {
         return decode.block(block, output);
+    }
+};
+
+pub const blockBound = encode.blockBound;
+
+pub const BlockEncoder = struct {
+    search: Search = .{},
+
+    pub fn compressBlock(
+        self: *BlockEncoder,
+        input: []const u8,
+        output: []u8,
+        preset: Preset,
+    ) error{OutputTooSmall}!usize {
+        std.debug.assert(copy.apart(input, output));
+        if (output.len < blockBound(input.len)) return error.OutputTooSmall;
+        var sink: encode.Sequences = .{ .at = output.ptr };
+        switch (preset) {
+            .fast => self.search.of(Fast).block(input, &sink),
+            inline .even, .dense => |kind| {
+                const search = self.search.of(if (kind == .even) Even else Dense);
+                search.begin(input.len);
+                search.block(input, 0, &sink);
+            },
+        }
+        return sink.at - output.ptr;
     }
 };
 
@@ -335,10 +376,15 @@ const Frames = struct {
 comptime {
     if (@sizeOf(usize) == 8) {
         std.debug.assert(@sizeOf(Decompressor) == 174_432);
+        std.debug.assert(@sizeOf(BlockEncoder) == 262_784);
     }
 }
 
 test {
     _ = decode;
+    _ = encode;
+    _ = @import("../engine/search.zig");
+    _ = @import("../engine/search/even.zig");
+    _ = @import("../engine/search/dense.zig");
     _ = @import("../kernel/xxh32.zig");
 }

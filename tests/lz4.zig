@@ -1,6 +1,7 @@
 //! Public LZ4 contracts. The reader and the slice decoder give the bytes and the error of a plain reader that works
 //! byte by byte, however the input arrives and at every output room. Odd and damaged frames and blocks have the
-//! documented error after the bytes before it. The error sets are exactly the documented ones.
+//! documented error after the bytes before it. A bare block is the same from a new and a used workspace. The error sets
+//! are exactly the documented ones.
 
 const std = @import("std");
 const support = @import("support.zig");
@@ -8,12 +9,49 @@ const zipir = @import("zipir");
 const lz4 = zipir.lz4;
 const testing = std.testing;
 
+const PRESETS = [_]zipir.Preset{ .fast, .even, .dense };
 const MAGIC: u32 = 0x184D2204;
 const SKIPPABLE: u32 = 0x184D2A50;
 const STORED: u32 = 1 << 31;
+const BLOCK = 1 << 16;
 
 fn sumOf(bytes: []const u8) u32 {
     return std.hash.XxHash32.hash(0, bytes);
+}
+
+const Sample = enum { text, copies, noise, zeros };
+
+fn fill(kind: Sample, seed: u64, bytes: []u8) void {
+    var source = std.Random.DefaultPrng.init(seed);
+    const random = source.random();
+    var at: usize = 0;
+    switch (kind) {
+        .noise => random.bytes(bytes),
+        .zeros => @memset(bytes, 0),
+        .text => while (at < bytes.len) {
+            const words = "a reader stops inside a block and goes on where the next bytes begin ";
+            const n = @min(4 + random.uintLessThan(usize, 9), bytes.len - at);
+            @memcpy(bytes[at..][0..n], words[random.uintLessThan(usize, words.len - 12)..][0..n]);
+            at += n;
+        },
+        .copies => while (at < bytes.len) {
+            const n = @min(1 + random.uintLessThan(usize, 40), bytes.len - at);
+            if (at == 0 or random.boolean()) random.bytes(bytes[at..][0..n]) else {
+                const from = at - 1 - random.uintLessThan(usize, @min(at, BLOCK - 1));
+                for (0..n) |i| bytes[at + i] = bytes[from + i];
+            }
+            at += n;
+        },
+    }
+}
+
+fn mixture(bytes: []u8) void {
+    @memset(bytes, 'z');
+    var at: usize = 0;
+    while (at < bytes.len) : (at += 13_000) {
+        fill(if (at % 2 == 0) .copies else .text, at, bytes[at..@min(at + 1500, bytes.len)]);
+    }
+    if (bytes.len > 150_000) fill(.noise, 98, bytes[70_000..150_000]);
 }
 
 const Plain = struct {
@@ -298,6 +336,64 @@ test "[edge] - [lz4]: a match longer than the workspace is given out whole befor
             try testing.expectError(error.BadBlock, slicer.decode(w.buffered(), room));
         }
     }
+}
+
+test "[property] - [lz4 block]: a block of any length decodes to its input and is the same from a used workspace" {
+    const allocator = testing.allocator;
+    const plain = try allocator.alloc(u8, 200_000);
+    defer allocator.free(plain);
+    const got = try allocator.alloc(u8, plain.len + 9);
+    defer allocator.free(got);
+    const encoder = try allocator.create(lz4.BlockEncoder);
+    defer allocator.destroy(encoder);
+    const blocks = try allocator.alloc(u8, 2 * lz4.blockBound(plain.len) + BLOCK);
+    defer allocator.free(blocks);
+    var decoder: lz4.BlockDecoder = .{};
+    const short = [_]usize{ 0, 1, 4, 5, 12, 13, 14, 60, 999, 5000 };
+    const lengths = short ++ [_]usize{ 16_384, 16_385, BLOCK - 1, BLOCK, BLOCK + 1, plain.len };
+    const used = support.pick(usize, 3000, @sizeOf(lz4.BlockEncoder), @sizeOf(lz4.BlockEncoder));
+    for (0..2) |kind| {
+        if (kind == 0) mixture(plain) else fill(.noise, 102, plain);
+        var last: usize = std.math.maxInt(usize);
+        for (PRESETS) |preset| for (lengths) |len| {
+            const bound = lz4.blockBound(len);
+            var coded: [2][]const u8 = undefined;
+            for (&coded, [_]u8{ 0, 0xA5 }, 0..) |*block, garbage, i| {
+                const room = blocks[i * (bound + 64) ..][0 .. bound + 64];
+                @memset(room, 0xA5);
+                @memset(std.mem.asBytes(encoder)[0..used], garbage);
+                block.* = room[0..try encoder.compressBlock(plain[0..len], room[0..bound], preset)];
+                try testing.expect(std.mem.allEqual(u8, room[bound..], 0xA5));
+            }
+            try support.expectBytes(coded[0], coded[1]);
+            for ([_]usize{ len, len + 9 }) |room| {
+                try testing.expectEqual(len, try decoder.decodeBlock(coded[0], got[0..room]));
+                try support.expectBytes(plain[0..len], got[0..len]);
+            }
+            if (len == 0) continue;
+            try testing.expectError(error.OutputLimitExceeded, decoder.decodeBlock(coded[0], got[0 .. len - 1]));
+            if (len < plain.len or kind != 0) continue;
+            try testing.expect(coded[0].len < last);
+            last = coded[0].len;
+        };
+    }
+}
+
+test "[edge] - [lz4 block]: an output is too small exactly when it is shorter than the bound" {
+    const encoder = try testing.allocator.create(lz4.BlockEncoder);
+    defer testing.allocator.destroy(encoder);
+    const zeros: [1000]u8 = @splat(0);
+    var room: [lz4.blockBound(zeros.len)]u8 = undefined;
+    for (PRESETS) |preset| for ([_]usize{ 0, 1, 254, 255, 256, zeros.len }) |len| {
+        const bound = lz4.blockBound(len);
+        try testing.expect(try encoder.compressBlock(zeros[0..len], room[0..bound], preset) <= bound);
+        for ([_]usize{ 0, bound / 2, bound - 1 }) |less| {
+            try testing.expectError(error.OutputTooSmall, encoder.compressBlock(zeros[0..len], room[0..less], preset));
+        }
+    };
+    try testing.expectEqual(16, lz4.blockBound(0));
+    try testing.expectEqual(BLOCK + 257 + 16, lz4.blockBound(BLOCK));
+    try testing.expectEqual(std.math.maxInt(usize), lz4.blockBound(std.math.maxInt(usize)));
 }
 
 test "[failure] - [lz4 block]: each odd or damaged block has its length or its documented error" {
