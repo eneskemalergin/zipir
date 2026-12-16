@@ -275,6 +275,66 @@ test "[edge] - [reader]: the input stands after the stream when trailing data is
     }
 }
 
+test "[property] - [detect]: every format with a signature is named from its first bytes, and still read whole" {
+    const allocator = std.testing.allocator;
+    const plain = support.repeat("zipir names the format of these bytes\n", 40);
+    inline for (FORMATS) |format| {
+        const encoder = try allocator.create(zipir.Compressor(format));
+        defer allocator.destroy(encoder);
+        const decoder = try allocator.create(zipir.Decompressor(format));
+        defer allocator.destroy(decoder);
+        const named: ?Format = if (format == .deflate) null else format;
+        for ([_]zipir.Preset{ .fast, .even, .dense }) |preset| {
+            var stream: [2 * plain.len]u8 = undefined;
+            var sink: std.Io.Writer = .fixed(&stream);
+            var input = std.Io.Reader.fixed(plain);
+            _ = try support.compressAll(encoder, &input, &sink, .{ .preset = preset });
+            for ([_][2]usize{ .{ 4, 1 }, .{ 5, 2 }, .{ 4096, 4096 } }) |shape| {
+                var buffer: [4096]u8 = undefined;
+                var source = support.Source.init(sink.buffered(), buffer[0..shape[0]], shape[1]);
+                source.fail_at = 4;
+                try std.testing.expectEqual(named, try zipir.detect(&source.reader));
+                source.fail_at = std.math.maxInt(usize);
+                decoder.init(&source.reader, .{});
+                try readAll(&decoder.reader, .borrow, plain);
+            }
+        }
+    }
+}
+
+test "[edge] - [detect]: skippable frames are zstd, and too few or strange bytes have no format" {
+    const zstd = "\x28\xb5\x2f\xfd";
+    const cases = [_]struct { []const u8, ?Format }{
+        .{ "", null },
+        .{ "\x1f", null },
+        .{ "\x1f\x8b", .gzip },
+        .{ "\x78\x9c", .zlib },
+        .{ "\x78\x9d", null },
+        .{ "\x88\x1c", null },
+        .{ zstd, .zstd },
+        .{ zstd[0..3], null },
+        .{ "\x50\x2a\x4d\x18", .zstd },
+        .{ "\x5f\x2a\x4d\x18text", .zstd },
+        .{ "\x4f\x2a\x4d\x18", null },
+    };
+    var buffer: [64]u8 = undefined;
+    for (cases) |case| {
+        var input = std.Io.Reader.fixed(case[0]);
+        try std.testing.expectEqual(case[1], try zipir.detect(&input));
+        try std.testing.expectEqualStrings(case[0], input.buffered());
+        var source = support.Source.init(case[0], &buffer, 1);
+        try std.testing.expectEqual(case[1], try zipir.detect(&source.reader));
+        for (0..4) |room| {
+            source = .init(case[0], buffer[0..room], 1);
+            const short = try zipir.detect(&source.reader);
+            try std.testing.expect(short == null or (room >= 2 and short == case[1]));
+        }
+    }
+    var source = support.Source.init(zstd, &buffer, 1);
+    source.fail_at = 3;
+    try std.testing.expectError(error.ReadFailed, zipir.detect(&source.reader));
+}
+
 const CODECS = .{ zipir.gzip, zipir.zlib, zipir.deflate, zipir.bgzf, zipir.zstd };
 
 test "[property] - [reader]: at every cut of a stream, all that decodes is readable before the input is asked for more" {

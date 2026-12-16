@@ -109,7 +109,20 @@ In a smaller buffer, `encode` fails with `OutputTooSmall` when the stream does n
 
 ## zlib and raw DEFLATE
 
-`zipir.gzip`, `zipir.zlib`, `zipir.deflate`, and `zipir.zstd` have the same `Decompressor`, `DecompressOptions`, `DecompressError`, `Compressor`, `CompressOptions`, `CompressError`, `SliceDecoder`, and `SliceEncoder`, so zlib and raw DEFLATE read and write exactly as above; `zipir.bgzf` has the same names with options and results of its own ([BGZF, indexes, and seeking](#bgzf-indexes-and-seeking)). `zipir.Decompressor(.zlib)` and `zipir.Compressor(.zlib)` name the same types when the format is a comptime value.
+`zipir.gzip`, `zipir.zlib`, `zipir.deflate`, and `zipir.zstd` have the same `Decompressor`, `DecompressOptions`, `DecompressError`, `Compressor`, `CompressOptions`, `CompressError`, `SliceDecoder`, and `SliceEncoder`, so zlib and raw DEFLATE read and write exactly as above; `zipir.bgzf` has the same names with options and results of its own ([BGZF, indexes, and seeking](#bgzf-indexes-and-seeking)). `zipir.Decompressor(.zlib)` and `zipir.Compressor(.zlib)` name the same types when the format is a comptime value. When only the data knows its format, `zipir.detect` looks at a reader's next bytes and consumes none of them:
+
+```zig
+// Any format that announces itself, read through one function.
+const format = try zipir.detect(&file.interface) orelse return error.UnknownFormat;
+switch (format) {
+    inline else => |known| {
+        const decoder = try allocator.create(zipir.Decompressor(known));
+        defer allocator.destroy(decoder);
+        decoder.init(&file.interface, .{});
+        _ = try decoder.reader.streamRemaining(out);
+    },
+}
+```
 
 For many independent streams already in memory, such as the pages of a columnar file or the binary arrays of an mzML file, `SliceDecoder` decodes one complete gzip, zlib, or raw DEFLATE stream straight into a buffer you own, with an 11 KB workspace and up to about 16.3 KiB of stack:
 

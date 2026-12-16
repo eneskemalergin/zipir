@@ -7,6 +7,7 @@ Everything below is reached through `@import("zipir")`. The [library guide](Libr
 - `gzip`, `zlib`, `deflate`, `zstd`, `bgzf`, `tar`: the format namespaces below.
 - `Format`: `enum { gzip, zlib, deflate, zstd }`.
 - `Decompressor(format)`, `Compressor(format)`: the namespace's `Decompressor` or `Compressor` for a comptime `Format`.
+- `detect(reader: *std.Io.Reader) error{ReadFailed}!?Format`: the format that the next bytes of `reader` announce, or null. It consumes nothing and asks the input for no more than it needs, so the decoder can be given the same reader. Raw DEFLATE has no signature and is never named, and BGZF is `gzip`.
 - `Preset`: `enum { fast = 1, even = 5, dense = 9 }`. The tag values are the command's `--level 1|5|9` spellings; [Presets](Presets) says what each preset means.
 - `Crc32`, `Adler32`: gzip's CRC-32 and zlib's Adler-32, the same checks the codecs run, with the fastest kernel the CPU has (PCLMUL CRC-32 and AVX2 Adler-32 on x86-64, chosen at run time). `init()`, `update(self, bytes)` any number of times, then `final(self) u32`; `hash(bytes) u32` does all three for one buffer. Empty input gives `0` for `Crc32` and `1` for `Adler32`.
 - `version`: a `std.SemanticVersion`.

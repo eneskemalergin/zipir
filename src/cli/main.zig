@@ -1,15 +1,15 @@
 //! Streams gzip, BGZF, zlib, raw DEFLATE, and zstd files and standard input through zipir, and lists, tests, and
 //! creates tar archives in those formats or plain. `--format auto` tries a plain tar header first (tar commands),
-//! then gzip (BGZF by its first member's `BC` subfield), zlib by its header, and zstd by its frame or skippable
-//! frame magic; input under two bytes is truncated gzip. gzip, zlib, raw DEFLATE, and zstd workspaces come from the
-//! page allocator without a fill, so the zstd reader's 8 MiB window cap costs only what a frame touches. A zstd frame
-//! records the size that a regular file of 128 KiB or more reports; the compressor counts shorter input itself, so a
-//! small wrong report does no harm. A compressor that fails while standard output has no error was given another
-//! number of bytes than the file reported, which is `InputSizeChanged`. Standard output and error are written at the
-//! position they share with other commands. `tar list` prints GNU `tar -tv --full-time`'s line without the owner
-//! column, in UTC. `tar create` never follows symlinks, refuses absolute and `..` names, writes directory contents in
-//! byte order of names, does not detect hardlinks (`std.Io.File.Stat` has no device number), and copies file data
-//! itself, because the kernel's file copy refuses an output opened to append.
+//! then `zipir.detect`, and tells BGZF from gzip by the first member's `BC` subfield; input under two bytes is
+//! truncated gzip. gzip, zlib, raw DEFLATE, and zstd workspaces come from the page allocator without a fill, so the
+//! zstd reader's 8 MiB window cap costs only what a frame touches. A zstd frame records the size that a regular file
+//! of 128 KiB or more reports; the compressor counts shorter input itself, so a small wrong report does no harm. A
+//! compressor that fails while standard output has no error was given another number of bytes than the file reported,
+//! which is `InputSizeChanged`. Standard output and error are written at the position they share with other commands.
+//! `tar list` prints GNU `tar -tv --full-time`'s line without the owner column, in UTC. `tar create` never follows
+//! symlinks, refuses absolute and `..` names, writes directory contents in byte order of names, does not detect
+//! hardlinks (`std.Io.File.Stat` has no device number), and copies file data itself, because the kernel's file copy
+//! refuses an output opened to append.
 
 const std = @import("std");
 const zipir = @import("zipir");
@@ -234,20 +234,12 @@ fn detect(reader: *std.Io.Reader, archive: bool) !?Input {
             error.ReadFailed => return err,
         }
     }
-    const head = reader.peek(2) catch |err| switch (err) {
+    _ = reader.peek(2) catch |err| switch (err) {
         error.EndOfStream => return .{ .codec = .gzip },
         error.ReadFailed => return err,
     };
-    if (head[0] == 0x1f and head[1] == 0x8b) return if (try isBgzf(reader)) .bgzf else .{ .codec = .gzip };
-    if (head[0] & 0x0f == 8 and head[0] >> 4 <= 7 and (@as(u16, head[0]) << 8 | head[1]) % 31 == 0) return .{ .codec = .zlib };
-    if (reader.peek(4)) |magic| {
-        const word = std.mem.readInt(u32, magic[0..4], .little);
-        if (word == 0xFD2FB528 or word & 0xFFFFFFF0 == 0x184D2A50) return .{ .codec = .zstd };
-    } else |err| switch (err) {
-        error.EndOfStream => {},
-        error.ReadFailed => return err,
-    }
-    return null;
+    const format = try zipir.detect(reader) orelse return null;
+    return if (format == .gzip and try isBgzf(reader)) .bgzf else .{ .codec = format };
 }
 
 fn unknownFormat(io: std.Io) !u8 {

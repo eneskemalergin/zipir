@@ -1,7 +1,9 @@
 //! The zipir package root: the public API. `gzip` re-exports only gzip's public API; the header and trailer helpers
 //! it shares with BGZF stay internal. `Crc32` (gzip's CRC-32) and `Adler32` (zlib's) are the checks the codecs use,
-//! with their CPU-chosen kernels, exposed as `init`, `update`, and `final`, or `hash` for one buffer. The engines read
-//! the lanes of a vector as the bits of a little-endian word, so zipir does not build for big-endian CPUs.
+//! with their CPU-chosen kernels, exposed as `init`, `update`, and `final`, or `hash` for one buffer. `detect` names
+//! the format that a reader's next bytes announce: it consumes none, and waits for no more than it needs. Raw DEFLATE
+//! has no signature, so it is never named, and BGZF is gzip. The engines read the lanes of a vector as the bits of a
+//! little-endian word, so zipir does not build for big-endian CPUs.
 
 const std = @import("std");
 const builtin = @import("builtin");
@@ -81,6 +83,26 @@ pub fn Decompressor(comptime format: Format) type {
         .deflate => deflate.Decompressor,
         .zstd => zstd.Decompressor,
     };
+}
+
+pub fn detect(reader: *std.Io.Reader) error{ReadFailed}!?Format {
+    const head = try lookAhead(reader, 2) orelse return null;
+    if (head[0] == 0x1f and head[1] == 0x8b) return .gzip;
+    if (head[0] & 0x0f == 8 and head[0] >> 4 <= 7 and std.mem.readInt(u16, head, .big) % 31 == 0) return .zlib;
+    const magic = try lookAhead(reader, 4) orelse return null;
+    return switch (std.mem.readInt(u32, magic, .little)) {
+        0xFD2FB528, 0x184D2A50...0x184D2A5F => .zstd,
+        else => null,
+    };
+}
+
+fn lookAhead(reader: *std.Io.Reader, comptime n: usize) error{ReadFailed}!?*const [n]u8 {
+    if (reader.buffer.len < n) return null;
+    const bytes = reader.peek(n) catch |err| switch (err) {
+        error.EndOfStream => return null,
+        error.ReadFailed => return error.ReadFailed,
+    };
+    return bytes[0..n];
 }
 
 pub fn Compressor(comptime format: Format) type {

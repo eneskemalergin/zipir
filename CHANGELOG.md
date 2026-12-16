@@ -7,6 +7,7 @@ Changes by version, newest first. Before 1.0, a minor version may change the API
 ### Added
 
 - **Slices into slices** (`SliceEncoder` in `gzip`, `zlib`, `deflate`, and `zstd`): compresses a slice straight into a buffer of your own, and says `OutputTooSmall` when the stream does not fit.
+- **Which format is it?** (`zipir.detect`): names the format that a reader's next bytes announce, without consuming any, as `--format auto` does in the command.
 
 ### Changed
 
