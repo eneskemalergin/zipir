@@ -613,7 +613,7 @@ const Tree = struct {
                     try spans.append(self.allocator, .{ .start = bytes.items.len, .len = e.name.len });
                     try bytes.appendSlice(self.allocator, e.name);
                 }
-                std.mem.sort(Span, spans.items, bytes.items, lessThan);
+                std.sort.heap(Span, spans.items, bytes.items, lessThan);
                 var frame: Frame = .{ .prefix_len = path.len, .bytes = try bytes.toOwnedSlice(self.allocator), .spans = &.{}, .next = 0 };
                 frame.spans = spans.toOwnedSlice(self.allocator) catch |err| {
                     self.allocator.free(frame.bytes);
