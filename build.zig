@@ -25,6 +25,7 @@ const SUITES = [_]struct { name: []const u8, root: []const u8, what: []const u8 
         .what = "Run the gzip, zlib, raw DEFLATE, BGZF, tar, and reader suites",
     },
     .{ .name = "zstd", .root = "tests/zstd_group.zig", .what = "Run the zstd, writer, and checksum suites" },
+    .{ .name = "lz", .root = "tests/lz_group.zig", .what = "Run the LZ4 suite" },
 };
 
 const BACKENDS = [_]struct { name: []const u8, features: []const std.Target.x86.Feature }{
