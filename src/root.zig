@@ -35,6 +35,7 @@ pub const bgzf = @import("format/bgzf.zig");
 pub const tar = @import("archive/tar.zig");
 pub const zstd = @import("format/zstd.zig");
 pub const lz4 = @import("format/lz4.zig");
+pub const snappy = @import("format/snappy.zig");
 pub const Format = enum { gzip, zlib, deflate, zstd, lz4 };
 
 pub const Crc32 = struct {
@@ -142,4 +143,5 @@ test {
     _ = tar;
     _ = zstd;
     _ = lz4;
+    _ = snappy;
 }

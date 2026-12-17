@@ -25,7 +25,7 @@ const SUITES = [_]struct { name: []const u8, root: []const u8, what: []const u8 
         .what = "Run the gzip, zlib, raw DEFLATE, BGZF, tar, and reader suites",
     },
     .{ .name = "zstd", .root = "tests/zstd_group.zig", .what = "Run the zstd, writer, and checksum suites" },
-    .{ .name = "lz", .root = "tests/lz_group.zig", .what = "Run the LZ4 suite" },
+    .{ .name = "lz", .root = "tests/lz_group.zig", .what = "Run the LZ4 and Snappy suites" },
 };
 
 const BACKENDS = [_]struct { name: []const u8, features: []const std.Target.x86.Feature }{
@@ -33,6 +33,7 @@ const BACKENDS = [_]struct { name: []const u8, features: []const std.Target.x86.
     .{ .name = "adler32_x86_avx2", .features = &.{.avx2} },
     .{ .name = "huff_loop_x86_bmi2", .features = &.{ .sse4_1, .bmi, .bmi2 } },
     .{ .name = "crc32c_lanes", .features = &.{ .sse4_2, .pclmul } },
+    .{ .name = "snappy_loop_x86_avx2", .features = &.{.avx2} },
 };
 
 pub fn build(b: *std.Build) void {
