@@ -1,7 +1,9 @@
-//! Public LZ4 contracts. The reader and the slice decoder give the bytes and the error of a plain reader that works
-//! byte by byte, however the input arrives and at every output room. Odd and damaged frames and blocks have the
-//! documented error after the bytes before it. A bare block is the same from a new and a used workspace. The error sets
-//! are exactly the documented ones.
+//! Public LZ4 contracts. Frames of every kind the format allows are built here from bare blocks and from the writer's
+//! linked ones, with sums by the standard library. The reader and the slice decoder give the bytes and the error of a
+//! plain reader that works byte by byte, on whole, damaged and cut-off frames, however the input arrives and at every
+//! output room; odd and damaged frames and blocks have the documented error after the bytes before it. The writer's
+//! frame depends on its bytes, its options and its flushes alone and stays in its bound. A bare block is the same from
+//! a new and a used workspace. The error sets are exactly the documented ones.
 
 const std = @import("std");
 const support = @import("support.zig");
@@ -151,6 +153,69 @@ const Plain = struct {
     }
 };
 
+const Shape = struct {
+    linked: bool = false,
+    size: bool = false,
+    block_check: bool = false,
+    check: bool = false,
+    code: u3 = 4,
+};
+
+fn writeBlock(w: *std.Io.Writer, block: []const u8, stored: bool, shape: Shape) !void {
+    try w.writeInt(u32, @as(u32, @intCast(block.len)) | if (stored) STORED else 0, .little);
+    try w.writeAll(block);
+    if (shape.block_check) try w.writeInt(u32, sumOf(block), .little);
+}
+
+fn writeFrame(w: *std.Io.Writer, plain: []const u8, shape: Shape, longest: usize, random: std.Random) !void {
+    var size: [8]u8 = undefined;
+    std.mem.writeInt(u64, &size, plain.len, .little);
+    var flags: u8 = 0x41;
+    if (!shape.linked) flags |= 0x20;
+    if (shape.block_check) flags |= 0x10;
+    if (shape.size) flags |= 8;
+    if (shape.check) flags |= 4;
+    var fields: [12]u8 = @splat(0);
+    fields[0..8].* = size;
+    try writeHead(w, flags, @as(u8, shape.code) << 4, if (shape.size) &fields else fields[8..]);
+    var linked: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer linked.deinit();
+    const writer = try testing.allocator.create(lz4.Compressor);
+    defer testing.allocator.destroy(writer);
+    const encoder = try testing.allocator.create(lz4.BlockEncoder);
+    defer testing.allocator.destroy(encoder);
+    const coded = try testing.allocator.alloc(u8, lz4.blockBound(longest));
+    defer testing.allocator.free(coded);
+    const preset = PRESETS[random.uintLessThan(usize, if (longest > BLOCK) 2 else 3)];
+    try writer.init(&linked.writer, .{ .preset = .even, .checksum = false });
+    var seen: usize = linked.written().len;
+    var at: usize = 0;
+    while (at < plain.len or random.boolean()) {
+        if (random.uintLessThan(usize, 4) == 0) {
+            const stored = random.boolean();
+            try writeBlock(w, if (stored) "" else "\x00", stored, shape);
+        }
+        const most = if (shape.linked) BLOCK - at % BLOCK else longest;
+        const n = @min(random.uintAtMost(usize, longest), plain.len - at, most);
+        if (n == 0) continue;
+        const part = plain[at..][0..n];
+        at += n;
+        var block: []const u8 = coded[0..try encoder.compressBlock(part, coded, preset)];
+        var stored = random.uintLessThan(usize, 5) == 0;
+        if (shape.linked) {
+            try writer.writer.writeAll(part);
+            try writer.writer.flush();
+            const head = std.mem.readInt(u32, linked.written()[seen..][0..4], .little);
+            block = linked.written()[seen + 4 ..];
+            stored = stored or head & STORED != 0;
+            seen = linked.written().len;
+        }
+        try writeBlock(w, if (stored) part else block, stored, shape);
+    }
+    try w.writeInt(u32, 0, .little);
+    if (shape.check) try w.writeInt(u32, sumOf(plain), .little);
+}
+
 fn writeHead(w: *std.Io.Writer, flags: u8, size: u8, fields: []const u8) !void {
     var head: [14]u8 = undefined;
     head[0..2].* = .{ flags, size };
@@ -201,6 +266,51 @@ fn expectAsPlain(stream: []const u8, room: []u8, source_buffer: []u8, random: st
     try support.expectBytes(room[0..plain.len], got[0..plain.len]);
     try testing.expectEqual(if (verdict == null) error.EndOfStream else error.ReadFailed, ended);
     try testing.expectEqual(verdict, if (decoder.err) |e| @as(?lz4.SliceError, @errorCast(e)) else null);
+}
+
+test "[property] - [lz4]: the slice decoder and the reader agree on every cut and flip, at every output room" {
+    try support.expectSliceDecoderPropertyScaled(lz4);
+}
+
+test "[property] - [lz4]: whole, damaged and cut-off frames give a plain reader's bytes and error however they arrive" {
+    var source = std.Random.DefaultPrng.init(91);
+    const random = source.random();
+    var plain: [700]u8 = undefined;
+    var room: [1 << 17]u8 = undefined;
+    var source_buffer: [600]u8 = undefined;
+    for (0..support.pick(usize, 36, 2000, 30_000)) |turn| {
+        var written: std.Io.Writer.Allocating = .init(testing.allocator);
+        defer written.deinit();
+        for (0..1 + turn % 3) |_| {
+            const part = plain[0..random.uintLessThan(usize, plain.len)];
+            fill(random.enumValue(Sample), turn, part);
+            const shape: Shape = .{
+                .linked = random.boolean(),
+                .size = random.boolean(),
+                .block_check = random.boolean(),
+                .check = random.boolean(),
+            };
+            try writeFrame(&written.writer, part, shape, 1 + random.uintLessThan(usize, 400), random);
+            if (random.uintLessThan(usize, 4) != 0) continue;
+            try written.writer.writeInt(u32, SKIPPABLE + random.int(u4), .little);
+            try written.writer.writeInt(u32, 9, .little);
+            try written.writer.writeAll("skip this");
+        }
+        for (0..8) |change| {
+            const stream = try testing.allocator.dupe(u8, written.written());
+            defer testing.allocator.free(stream);
+            if (change >= 2) for (0..1 + change % 2) |_| {
+                stream[random.uintLessThan(usize, stream.len)] = random.int(u8);
+            };
+            const cut = if (change % 3 == 1) random.uintAtMost(usize, stream.len) else stream.len;
+            const size = if (random.boolean()) random.uintLessThan(usize, 24) else source_buffer.len;
+            try expectAsPlain(stream[0..cut], &room, source_buffer[0..size], random);
+            var whole: Plain = .{ .input = stream[0..cut], .output = &room };
+            whole.frames() catch {};
+            const less = room[0..random.uintAtMost(usize, whole.len)];
+            try expectAsPlain(stream[0..cut], less, source_buffer[0..size], random);
+        }
+    }
 }
 
 test "[failure] - [lz4]: each odd or damaged frame has its bytes and its documented error" {
@@ -307,6 +417,53 @@ fn expectRead(stream: []const u8, chunk: usize, limit: u64, bytes: usize, err: ?
     try testing.expectEqual(err, decoder.err);
 }
 
+test "[property] - [lz4]: at every cut of a frame, all that decodes is readable before the input is asked for more" {
+    var random_source = std.Random.DefaultPrng.init(93);
+    const random = random_source.random();
+    const decoder = try testing.allocator.create(lz4.Decompressor);
+    defer testing.allocator.destroy(decoder);
+    var plain: [900]u8 = undefined;
+    var room: [900]u8 = undefined;
+    var got: [900]u8 = undefined;
+    var source_buffer: [30]u8 = undefined;
+    for (0..4) |turn| {
+        fill(if (turn % 2 == 0) .text else .copies, turn, &plain);
+        var stream: [1500]u8 = undefined;
+        var w: std.Io.Writer = .fixed(&stream);
+        const shape: Shape = .{ .linked = turn < 2, .size = true, .block_check = turn % 2 == 0, .check = true };
+        try writeFrame(&w, &plain, shape, 300, random);
+        for (0..w.end) |cut| {
+            var model: Plain = .{ .input = stream[0..cut], .output = &room };
+            try testing.expectError(error.Truncated, model.frames());
+            var source: support.Source = .init(stream[0..w.end], source_buffer[0 .. 4 + cut % 27], 1 + cut % 40);
+            source.fail_at = cut;
+            decoder.init(&source.reader, .{});
+            try decoder.reader.readSliceAll(got[0..model.len]);
+            try testing.expect(!source.failed);
+            try support.expectBytes(plain[0..model.len], got[0..model.len]);
+        }
+    }
+}
+
+test "[property] - [lz4]: runs with lengths of many bytes read through a source buffer of any size" {
+    var source = std.Random.DefaultPrng.init(97);
+    const plain = try testing.allocator.alloc(u8, 48_000);
+    defer testing.allocator.free(plain);
+    for (0..4) |i| {
+        const part = plain[12_000 * i ..][0..12_000];
+        fill(.copies, i, part[0..600]);
+        fill(.zeros, i, part[600..6000]);
+        fill(.noise, 97 + i, part[6000..]);
+    }
+    var written: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer written.deinit();
+    try writeFrame(&written.writer, plain, .{ .check = true }, 60_000, source.random());
+    var source_buffer: [200]u8 = undefined;
+    for (0..support.pick(usize, 14, 28, 28)) |i| {
+        try expectAsPlain(written.written(), plain, source_buffer[0 .. 4 + 7 * i], source.random());
+    }
+}
+
 test "[edge] - [lz4]: a match longer than the workspace is given out whole before the input is asked for more" {
     const LEN = 200_000;
     var source = std.Random.DefaultPrng.init(98);
@@ -334,6 +491,396 @@ test "[edge] - [lz4]: a match longer than the workspace is given out whole befor
         if (declared == 0) {
             var slicer: lz4.SliceDecoder = .{};
             try testing.expectError(error.BadBlock, slicer.decode(w.buffered(), room));
+        }
+    }
+}
+
+test "[edge] - [lz4]: frames far larger than the workspace read in every way, and a peek of 64 KiB always fits" {
+    var random_source = std.Random.DefaultPrng.init(94);
+    const random = random_source.random();
+    const decoder = try testing.allocator.create(lz4.Decompressor);
+    defer testing.allocator.destroy(decoder);
+    const plain = try testing.allocator.alloc(u8, 500_000);
+    defer testing.allocator.free(plain);
+    fill(.copies, 94, plain[0..100_000]);
+    fill(.noise, 94, plain[100_000..170_000]);
+    for (100_000 + BLOCK - 1..360_000) |i| plain[i] = plain[i - BLOCK + 1];
+    fill(.zeros, 94, plain[360_000..430_000]);
+    fill(.copies, 95, plain[430_000..]);
+    var source_buffer: [5000]u8 = undefined;
+    for ([_]bool{ false, false, true }, [_]u3{ 7, 4, 4 }) |linked, code| {
+        var written: std.Io.Writer.Allocating = .init(testing.allocator);
+        defer written.deinit();
+        const shape: Shape = .{ .linked = linked, .size = true, .code = code };
+        try writeFrame(&written.writer, plain, shape, if (code == 7) plain.len else BLOCK, random);
+        var source: support.Source = .init(written.written(), &source_buffer, 4000);
+        decoder.init(&source.reader, .{});
+        const r = &decoder.reader;
+        var at: usize = 0;
+        while (plain.len - at >= BLOCK) {
+            try support.expectBytes(plain[at..][0..BLOCK], try r.peek(BLOCK));
+            const n = random.uintLessThan(usize, 60_000);
+            switch (random.uintLessThan(u8, 3)) {
+                0 => r.toss(n),
+                1 => try r.discardAll(n),
+                else => try support.expectBytes(plain[at..][0..n], try r.take(n)),
+            }
+            at += n;
+        }
+        try support.expectBytes(plain[at..], try r.take(plain.len - at));
+        try testing.expectError(error.EndOfStream, r.takeByte());
+
+        source = .init(written.written(), &source_buffer, 4000);
+        decoder.init(&source.reader, .{});
+        if (linked) try r.discardAll(plain.len - 1);
+        try testing.expectError(error.ReadFailed, r.peek(r.buffer.len + 1));
+        try testing.expectEqual(error.PeekTooLarge, decoder.err.?);
+    }
+
+    const room = decoder.reader.buffer.len;
+    @memset(plain, 'a');
+    plain[room + 10] = '\n';
+    var written: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer written.deinit();
+    try writeFrame(&written.writer, plain, .{ .check = true }, BLOCK, random);
+    var fixed: std.Io.Reader = .fixed(written.written());
+    decoder.init(&fixed, .{});
+    try testing.expectError(error.StreamTooLong, decoder.reader.takeDelimiterInclusive('\n'));
+    try decoder.reader.discardAll(100);
+    try testing.expectEqual(room - 89, (try decoder.reader.takeDelimiterInclusive('\n')).len);
+}
+
+test "[edge] - [lz4]: every output limit is met to the byte, and the input stands after the last frame" {
+    var random_source = std.Random.DefaultPrng.init(95);
+    const random = random_source.random();
+    const decoder = try testing.allocator.create(lz4.Decompressor);
+    defer testing.allocator.destroy(decoder);
+    var plain: [500]u8 = undefined;
+    var room: [500]u8 = undefined;
+    var stream: [1300]u8 = undefined;
+    fill(.copies, 96, &plain);
+    var w: std.Io.Writer = .fixed(&stream);
+    try writeFrame(&w, plain[0..300], .{ .linked = true, .block_check = true, .check = true }, 90, random);
+    try writeFrame(&w, plain[300..], .{ .size = true }, 90, random);
+    try writeHead(&w, 0x60, 0x40, "");
+    try w.writeAll("\x00\x00\x00\x80\x00\x00\x00\x00");
+    for (0..plain.len + 1) |limit| {
+        var fixed: std.Io.Reader = .fixed(w.buffered());
+        decoder.init(&fixed, .{ .max_output_bytes = limit });
+        var sink: std.Io.Writer = .fixed(&room);
+        const end = decoder.reader.streamRemaining(&sink);
+        try support.expectBytes(plain[0..limit], sink.buffered());
+        if (limit == plain.len) _ = try end else {
+            try testing.expectError(error.ReadFailed, end);
+            try testing.expectEqual(error.OutputLimitExceeded, decoder.err.?);
+        }
+    }
+    const len = w.end;
+    try w.writeAll("rest");
+    for ([_]usize{ 4, 3, 0 }) |left| {
+        var fixed: std.Io.Reader = .fixed(stream[0 .. len + left]);
+        decoder.init(&fixed, .{ .trailing_data = .leave });
+        try decoder.reader.readSliceAll(&room);
+        try testing.expectError(error.EndOfStream, decoder.reader.takeByte());
+        try testing.expectEqualStrings("rest"[0..left], fixed.buffered());
+    }
+    var small: [3]u8 = undefined;
+    var source: support.Source = .init(stream[0..len], &small, 3);
+    decoder.init(&source.reader, .{ .trailing_data = .leave });
+    try testing.expectError(error.ReadFailed, decoder.reader.takeByte());
+    try testing.expectEqual(error.InputBufferTooSmall, decoder.err.?);
+}
+
+fn write(
+    encoder: *lz4.Compressor,
+    out: *std.Io.Writer,
+    plain: []const u8,
+    options: lz4.CompressOptions,
+    flushes: []const usize,
+    sizes: ?std.Random,
+) !void {
+    try encoder.init(out, options);
+    const w = &encoder.writer;
+    var at: usize = 0;
+    for (0..flushes.len + 1) |i| {
+        const end = if (i < flushes.len) flushes[i] else plain.len;
+        while (at < end) {
+            const random = sizes orelse {
+                try w.writeAll(plain[at..end]);
+                at = end;
+                break;
+            };
+            const most = @as(usize, 16) << 2 * random.uintLessThan(u5, 8);
+            const n = @min(1 + random.uintLessThan(usize, most), end - at);
+            if (random.boolean()) _ = try w.writableSliceGreedy(1 + random.uintLessThan(usize, 32_768));
+            if (random.boolean() and n <= 32_768) {
+                @memcpy(try w.writableSlice(n), plain[at..][0..n]);
+            } else try w.writeAll(plain[at..][0..n]);
+            at += n;
+            if (random.uintLessThan(usize, 4) == 0) at += try writeInto(w, plain[at..end], most);
+        }
+        if (i < flushes.len) try w.flush();
+    }
+    if (sizes != null) _ = try w.writableSliceGreedy(32_768);
+    try testing.expectEqual(plain.len, try encoder.finish());
+}
+
+fn writeInto(w: *std.Io.Writer, plain: []const u8, most: usize) !usize {
+    if (plain.len == 0) return 0;
+    const room = try w.writableSliceGreedy(1);
+    const n = @min(room.len, plain.len, most);
+    @memcpy(room[0..n], plain[0..n]);
+    w.advance(n);
+    return n;
+}
+
+fn expectSameFrame(options: lz4.CompressOptions, plain: []const u8, flushes: []const usize, turns: usize) !void {
+    const allocator = testing.allocator;
+    const encoder = try allocator.create(lz4.Compressor);
+    defer allocator.destroy(encoder);
+    const room = try allocator.alloc(u8, lz4.compressBound(plain.len) + 4 * flushes.len);
+    defer allocator.free(room);
+    var whole: std.Io.Writer = .fixed(room);
+    try write(encoder, &whole, plain, options, flushes, null);
+    const got = try allocator.alloc(u8, plain.len);
+    defer allocator.free(got);
+    var slicer: lz4.SliceDecoder = .{};
+    try testing.expectEqual(plain.len, try slicer.decode(whole.buffered(), got));
+    try support.expectBytes(plain, got);
+    const flags = whole.buffered()[4];
+    try testing.expectEqual(options.preset != .fast, flags & 0x20 == 0);
+    try testing.expectEqual(options.checksum, flags & 4 != 0);
+    var source = std.Random.DefaultPrng.init(plain.len);
+    for (0..turns) |_| {
+        var out: std.Io.Writer.Allocating = .init(allocator);
+        defer out.deinit();
+        @memset(std.mem.asBytes(encoder), 0xA5);
+        try write(encoder, &out.writer, plain, options, flushes, source.random());
+        try support.expectBytes(whole.buffered(), out.written());
+    }
+}
+
+test "[property] - [lz4 writer]: a frame depends on its bytes alone, whatever the write sizes and requests for room" {
+    const plain = try testing.allocator.alloc(u8, 200_000);
+    defer testing.allocator.free(plain);
+    mixture(plain);
+    for (PRESETS) |preset| {
+        const turns = support.pick(usize, 1, 20, 200);
+        for ([_]usize{ 0, 1, 13, 900, BLOCK - 1, BLOCK, BLOCK + 1, 2 * BLOCK, plain.len }) |len| {
+            try expectSameFrame(.{ .preset = preset }, plain[0..len], &.{}, if (len <= 900) 3 * turns else turns);
+        }
+    }
+}
+
+test "[property] - [lz4 writer]: a frame depends on where it is flushed, and all before a flush is readable" {
+    const plain = try testing.allocator.alloc(u8, 170_000);
+    defer testing.allocator.free(plain);
+    mixture(plain);
+    const flushes = [_]usize{ 0, 1, 300, 300, 40_000, BLOCK, BLOCK + 9, 2 * BLOCK - 1, 2 * BLOCK + 70 };
+    const encoder = try testing.allocator.create(lz4.Compressor);
+    defer testing.allocator.destroy(encoder);
+    const decoder = try testing.allocator.create(lz4.Decompressor);
+    defer testing.allocator.destroy(decoder);
+    for (PRESETS) |preset| {
+        try expectSameFrame(.{ .preset = preset }, plain, &flushes, support.pick(usize, 1, 20, 200));
+        var out: std.Io.Writer.Allocating = .init(testing.allocator);
+        defer out.deinit();
+        try encoder.init(&out.writer, .{ .preset = preset });
+        var at: usize = 0;
+        for (flushes[0..6]) |to| {
+            try encoder.writer.writeAll(plain[at..to]);
+            try encoder.writer.flush();
+            at = to;
+            var fixed: std.Io.Reader = .fixed(out.written());
+            decoder.init(&fixed, .{});
+            try decoder.reader.discardAll(to -| 1000);
+            try support.expectBytes(plain[to -| 1000..to], try decoder.reader.take(@min(to, 1000)));
+            try testing.expectError(error.ReadFailed, decoder.reader.takeByte());
+            try testing.expectEqual(error.Truncated, decoder.err.?);
+        }
+        var behind: [1000]u8 = undefined;
+        var sink: std.Io.Writer.Discarding = .init(&behind);
+        try encoder.init(&sink.writer, .{ .preset = preset });
+        try encoder.writer.writeAll("abc");
+        try encoder.writer.flush();
+        try testing.expectEqual(7 + 4 + 3, sink.writer.end);
+    }
+}
+
+test "[edge] - [lz4 writer]: 32 KiB fit in one piece at every fill, and a refused request harms nothing" {
+    const plain = try testing.allocator.alloc(u8, 140_000);
+    defer testing.allocator.free(plain);
+    mixture(plain);
+    const encoder = try testing.allocator.create(lz4.Compressor);
+    defer testing.allocator.destroy(encoder);
+    const Case = struct { usize, enum { ask_again, finish, flush } };
+    for (PRESETS) |preset| for ([_]Case{
+        .{ 0, .ask_again },   .{ 50_000, .finish },    .{ 1, .flush },
+        .{ BLOCK, .finish },  .{ BLOCK, .ask_again },  .{ 32_769, .flush },
+        .{ 98_304, .finish }, .{ 50_000, .ask_again }, .{ BLOCK - 1, .flush },
+    }) |case| {
+        const fill_to, const then = case;
+        const len = fill_to + 32_768;
+        const half = if (then == .flush) fill_to / 2 else 0;
+        const flushes: []const usize = if (then == .flush) &.{ half, len } else &.{};
+        var whole: std.Io.Writer.Allocating = .init(testing.allocator);
+        defer whole.deinit();
+        try write(encoder, &whole.writer, plain[0..len], .{ .preset = preset }, flushes, null);
+        var out: std.Io.Writer.Allocating = .init(testing.allocator);
+        defer out.deinit();
+        try encoder.init(&out.writer, .{ .preset = preset });
+        const w = &encoder.writer;
+        try w.writeAll(plain[0..half]);
+        if (then == .flush) try w.flush();
+        try w.writeAll(plain[half..fill_to]);
+        try testing.expectError(error.WriteFailed, w.writableSliceGreedy(BLOCK + 32_769 - w.end));
+        @memcpy(try w.writableSlice(32_768), plain[fill_to..len]);
+        switch (then) {
+            .finish => {},
+            .flush => {
+                try w.flush();
+                try testing.expectEqual(0, w.end);
+            },
+            .ask_again => {
+                try testing.expectError(error.WriteFailed, w.rebase(1, w.buffer.len - w.end + 1));
+                try w.rebase(0, 32_768);
+                try support.expectBytes(plain[len - w.end .. len], w.buffered());
+            },
+        }
+        try testing.expectEqual(len, try encoder.finish());
+        try support.expectBytes(whole.written(), out.written());
+    };
+}
+
+test "[edge] - [lz4 writer]: a request for one byte gives the rest of a block, so a stream needs few of them" {
+    const plain = try testing.allocator.alloc(u8, 3 * BLOCK + 1000);
+    defer testing.allocator.free(plain);
+    mixture(plain);
+    const encoder = try testing.allocator.create(lz4.Compressor);
+    defer testing.allocator.destroy(encoder);
+    for (PRESETS) |preset| for ([_]usize{ 0, 1, 40_000, BLOCK }) |flushed| {
+        var whole: std.Io.Writer.Allocating = .init(testing.allocator);
+        defer whole.deinit();
+        try write(encoder, &whole.writer, plain, .{ .preset = preset }, &.{flushed}, null);
+        var out: std.Io.Writer.Allocating = .init(testing.allocator);
+        defer out.deinit();
+        try encoder.init(&out.writer, .{ .preset = preset });
+        try encoder.writer.writeAll(plain[0..flushed]);
+        try encoder.writer.flush();
+        var at = flushed;
+        var requests: usize = 0;
+        while (at < plain.len) : (requests += 1) at += try writeInto(&encoder.writer, plain[at..], plain.len);
+        try testing.expect(requests <= 5);
+        try testing.expectEqual(plain.len, try encoder.finish());
+        try support.expectBytes(whole.written(), out.written());
+    };
+}
+
+test "[failure] - [lz4 writer]: a reader that needs its last 32 KiB in the writer's buffer is refused" {
+    const plain = try testing.allocator.alloc(u8, 70_000);
+    defer testing.allocator.free(plain);
+    fill(.text, 5, plain);
+    const packer = try testing.allocator.create(zipir.gzip.SliceEncoder);
+    defer testing.allocator.destroy(packer);
+    const coded = try testing.allocator.alloc(u8, zipir.gzip.compressBound(plain.len));
+    defer testing.allocator.free(coded);
+    const size = try packer.encode(plain, coded, .{ .preset = .fast });
+    const encoder = try testing.allocator.create(lz4.Compressor);
+    defer testing.allocator.destroy(encoder);
+    for (PRESETS) |preset| for ([_]usize{ 0, BLOCK - 501 }) |flushed| {
+        var sink: std.Io.Writer.Discarding = .init(&.{});
+        try encoder.init(&sink.writer, .{ .preset = preset });
+        try encoder.writer.writeAll(plain[0..flushed]);
+        try encoder.writer.flush();
+        var source: std.Io.Reader = .fixed(coded[0..size]);
+        var unpacker: std.compress.flate.Decompress = .init(&source, .gzip, &.{});
+        try testing.expectError(error.WriteFailed, unpacker.reader.streamRemaining(&encoder.writer));
+        _ = try encoder.finish();
+    };
+}
+
+test "[property] - [lz4 writer]: linked blocks find what the 64 KiB before them hold" {
+    const plain = try testing.allocator.alloc(u8, 200_000);
+    defer testing.allocator.free(plain);
+    fill(.noise, 101, plain[0..50_000]);
+    for (50_000..plain.len) |i| plain[i] = plain[i - 50_000];
+    const encoder = try testing.allocator.create(lz4.Compressor);
+    defer testing.allocator.destroy(encoder);
+    for ([_]zipir.Preset{ .even, .dense }) |preset| for ([_][]const usize{ &.{}, &.{ 30_000, 99_000 } }) |flushes| {
+        var out: std.Io.Writer.Allocating = .init(testing.allocator);
+        defer out.deinit();
+        try write(encoder, &out.writer, plain, .{ .preset = preset }, flushes, null);
+        try testing.expect(out.written().len < 52_000);
+    };
+}
+
+test "[edge] - [lz4 writer]: each preset beats the last in size, and only a flag and the sum go with the check" {
+    const plain = try testing.allocator.alloc(u8, 80_000);
+    defer testing.allocator.free(plain);
+    mixture(plain);
+    const encoder = try testing.allocator.create(lz4.Compressor);
+    defer testing.allocator.destroy(encoder);
+    var last: usize = plain.len;
+    for (PRESETS) |preset| {
+        try expectSameFrame(.{ .preset = preset, .checksum = false }, plain, &.{70_000}, 1);
+        var frames: [2]std.Io.Writer.Allocating = .{ .init(testing.allocator), .init(testing.allocator) };
+        defer for (&frames) |*frame| frame.deinit();
+        for (&frames, [_]bool{ true, false }) |*frame, checksum| {
+            try write(encoder, &frame.writer, plain, .{ .preset = preset, .checksum = checksum }, &.{}, null);
+        }
+        const with = frames[0].written();
+        const without = frames[1].written();
+        try testing.expectEqual(sumOf(plain), std.mem.readInt(u32, with[with.len - 4 ..][0..4], .little));
+        try testing.expectEqual(with[4] & ~@as(u8, 4), without[4]);
+        try support.expectBytes(with[7 .. with.len - 4], without[7..]);
+        try testing.expect(with.len < last);
+        last = with.len;
+    }
+}
+
+test "[edge] - [lz4 writer]: noise fills the bound, which stops at the largest usize" {
+    const noise = try testing.allocator.alloc(u8, 2 * BLOCK + 1);
+    defer testing.allocator.free(noise);
+    fill(.noise, 99, noise);
+    const encoder = try testing.allocator.create(lz4.Compressor);
+    defer testing.allocator.destroy(encoder);
+    const room = try testing.allocator.alloc(u8, lz4.compressBound(noise.len) + BLOCK);
+    defer testing.allocator.free(room);
+    @memset(room, 0xA5);
+    for (PRESETS) |preset| for ([_]usize{ 0, 1, 300, BLOCK, BLOCK + 1, 2 * BLOCK, noise.len }) |len| {
+        var out: std.Io.Writer = .fixed(room[0..lz4.compressBound(len)]);
+        try write(encoder, &out, noise[0..len], .{ .preset = preset }, &.{}, null);
+        try testing.expectEqual(lz4.compressBound(len), out.end);
+        try testing.expect(std.mem.allEqual(u8, room[out.end..], 0xA5));
+        @memset(room[0..out.end], 0xA5);
+    };
+    try testing.expectEqual(std.math.maxInt(usize), lz4.compressBound(std.math.maxInt(usize)));
+}
+
+test "[failure] - [lz4 writer]: the writer fails after finish and after a failed output, until init" {
+    const plain = try testing.allocator.alloc(u8, 3 * BLOCK);
+    defer testing.allocator.free(plain);
+    fill(.noise, 100, plain);
+    const encoder = try testing.allocator.create(lz4.Compressor);
+    defer testing.allocator.destroy(encoder);
+    for (PRESETS) |preset| {
+        var sink: std.Io.Writer.Discarding = .init(&.{});
+        try encoder.init(&sink.writer, .{ .preset = preset });
+        try encoder.writer.writeAll("abc");
+        try testing.expectEqual(3, try encoder.finish());
+        try testing.expectError(error.WriteFailed, encoder.writer.writeAll("more"));
+        try testing.expectError(error.WriteFailed, encoder.finish());
+        var small: [100]u8 = undefined;
+        for ([_]usize{ 6, 7, 90 }) |room| {
+            var out: std.Io.Writer = .fixed(small[0..room]);
+            encoder.init(&out, .{ .preset = preset }) catch {
+                try testing.expect(room < 7);
+                try testing.expectError(error.WriteFailed, encoder.writer.writeAll("x"));
+                continue;
+            };
+            try testing.expectError(error.WriteFailed, encoder.writer.writeAll(plain));
+            try testing.expectError(error.WriteFailed, encoder.writer.writeAll("x"));
+            try testing.expectError(error.WriteFailed, encoder.finish());
         }
     }
 }
@@ -444,6 +991,9 @@ test "[unit] - [lz4]: the error sets are the documented ones, and names reach ge
         "DictionaryUnsupported", "ChecksumMismatch", "ContentSizeMismatch", "TrailingData", "ReadFailed",
         "InputBufferTooSmall",   "PeekTooLarge",
     });
+    try support.expectErrorNames(lz4.CompressError, &.{"WriteFailed"});
     try testing.expect(lz4.Decompressor.DecompressOptions == lz4.DecompressOptions);
     try testing.expect(lz4.Decompressor.DecompressError == lz4.DecompressError);
+    try testing.expect(lz4.Compressor.CompressOptions == lz4.CompressOptions);
+    try testing.expect(lz4.Compressor.CompressError == lz4.CompressError);
 }

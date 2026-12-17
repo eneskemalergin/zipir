@@ -2,8 +2,14 @@
 //! after an error, `output` is unspecified. The reader can stop inside a block, so it holds 64 KiB of history for
 //! blocks of any size, and gives bytes out before the check behind them. It asks `input` for more only when it has
 //! nothing to return, and a `peek` or `fill` of up to 64 KiB always fits. `err` holds the reason of a `ReadFailed`.
-//! After the end the input stands behind the last frame, unless its buffer is under 4 bytes. `init` sets the reader up
-//! in place and assumes it stays there while it is used.
+//! After the end the input stands behind the last frame, unless its buffer is under 4 bytes. `Compressor` writes one
+//! frame in blocks of 64 KiB, each alone at `fast` and referring to the 64 KiB before it at `even` and `dense`. Its
+//! bytes depend on the plain bytes, the options and `writer.flush()` only, which ends the block at hand and does not
+//! flush `output`. A frame takes at most `compressBound`, and 4 bytes more for each flush. A contiguous request of up
+//! to 32 KiB always fits, unless it asks to keep bytes. The first block of `even` and `dense` waits for a byte more or
+//! the end, because the search is set up for the length of a frame that ends with it. Unless `output` has room for it,
+//! a coded block lies in the part of the window that no match can reach any more, and `GAP` bytes in front of that make
+//! up for what coding may add. `init` sets a type up in place and assumes it stays there while it is used.
 
 const std = @import("std");
 const copy = @import("../kernel/copy.zig");
@@ -15,6 +21,7 @@ const Dense = @import("../engine/search/dense.zig").Dense(encode.Sequences);
 const Preset = @import("../engine/encode.zig").Preset;
 const Xxh32 = @import("../kernel/xxh32.zig").Xxh32;
 const stream_reader = @import("../stream/reader.zig");
+const stream_writer = @import("../stream/writer.zig");
 
 pub const DecompressOptions = stream_reader.Options;
 
@@ -130,6 +137,10 @@ pub const Decompressor = struct {
     }
 };
 
+pub const CompressOptions = struct { preset: Preset = .even, checksum: bool = true };
+
+pub const CompressError = std.Io.Writer.Error;
+
 const Search = struct {
     memory: [@max(@sizeOf(Fast), @sizeOf(Even), @sizeOf(Dense))]u8 align(ALIGN) = undefined,
 
@@ -171,6 +182,189 @@ pub const BlockEncoder = struct {
             },
         }
         return sink.at - output.ptr;
+    }
+};
+
+const BLOCK = 1 << 16;
+const HEAD = 7;
+const TAIL = 8;
+const CODED = 4 + encode.blockBound(BLOCK);
+const GAP = 320;
+const STOP = GAP + 2 * BLOCK;
+const CARRY = 32 << 10;
+
+pub fn compressBound(len: usize) usize {
+    return len +| (HEAD + 4 * (len / BLOCK + @intFromBool(len % BLOCK != 0)) + TAIL);
+}
+
+pub const SliceEncoder = stream_writer.SliceEncoder(Compressor);
+
+pub const Compressor = struct {
+    const Self = @This();
+    pub const CompressOptions = format.CompressOptions;
+    pub const CompressError = format.CompressError;
+
+    writer: std.Io.Writer,
+    output: *std.Io.Writer,
+    options: format.CompressOptions,
+    open: bool,
+    begun: bool,
+    total: u64,
+    oldest: usize,
+    start: usize,
+    check: Xxh32,
+    search: Search,
+    window: [STOP + CARRY]u8,
+
+    comptime {
+        std.debug.assert(CODED <= STOP - BLOCK);
+    }
+
+    const vtable: std.Io.Writer.VTable = .{ .drain = drain, .flush = flush, .rebase = rebase };
+
+    pub fn init(self: *Self, output: *std.Io.Writer, options: format.CompressOptions) format.CompressError!void {
+        self.close();
+        self.output = output;
+        self.options = options;
+        self.begun = false;
+        self.total = 0;
+        self.oldest = STOP - BLOCK;
+        self.start = STOP - BLOCK;
+        self.check = .init();
+        var flags: u8 = 0x40;
+        if (options.preset == .fast) flags |= 0x20;
+        if (options.checksum) flags |= 4;
+        const sum: u8 = @truncate(Xxh32.hash(&.{ flags, 0x40 }) >> 8);
+        try output.writeAll(&(std.mem.toBytes(std.mem.nativeToLittle(u32, MAGIC)) ++ [_]u8{ flags, 0x40, sum }));
+        self.open = true;
+        self.writer = .{ .vtable = &vtable, .buffer = &.{}, .end = 0 };
+        self.offer();
+    }
+
+    pub fn finish(self: *Self) format.CompressError!u64 {
+        if (!self.open) return error.WriteFailed;
+        errdefer self.close();
+        while (self.writer.end != 0) try self.codePending(true);
+        try self.output.writeInt(u32, 0, .little);
+        if (self.options.checksum) try self.output.writeInt(u32, self.check.final(), .little);
+        self.close();
+        return self.total;
+    }
+
+    fn close(self: *Self) void {
+        self.open = false;
+        self.writer = .failing;
+    }
+
+    fn parent(w: *std.Io.Writer) *Self {
+        return @alignCast(@fieldParentPtr("writer", w));
+    }
+
+    fn offer(self: *Self) void {
+        const w = &self.writer;
+        const usual = STOP - self.start - @intFromBool(self.options.preset == .fast);
+        w.buffer = self.window[self.start..][0..@max(usual, w.end)];
+    }
+
+    fn code(self: *Self, plain: []const u8, last: bool) format.CompressError!void {
+        const out = self.output;
+        if (self.options.checksum) self.check.update(plain);
+        self.total += plain.len;
+        const direct = out.buffer.len - out.end >= CODED;
+        const room: [*]u8 = if (direct) out.buffer[out.end..].ptr else &self.window;
+        var sink: encode.Sequences = .{ .at = room + 4 };
+        switch (self.options.preset) {
+            .fast => self.search.of(Fast).block(plain, &sink),
+            .even => self.codeLinked(Even, plain.len, last, &sink),
+            .dense => self.codeLinked(Dense, plain.len, last, &sink),
+        }
+        const size = sink.at - (room + 4);
+        if (size >= plain.len) {
+            try out.writeInt(u32, @as(u32, @intCast(plain.len)) | STORED, .little);
+            return out.writeAll(plain);
+        }
+        std.mem.writeInt(u32, room[0..4], @intCast(size), .little);
+        if (direct) out.end += 4 + size else try out.writeAll(room[0 .. 4 + size]);
+    }
+
+    fn codeLinked(self: *Self, comptime Kind: type, len: usize, last: bool, sink: *encode.Sequences) void {
+        const search = self.search.of(Kind);
+        if (!self.begun) search.begin(if (last) len else std.math.maxInt(usize));
+        self.begun = true;
+        search.block(self.window[self.oldest .. self.start + len], self.start - self.oldest, sink);
+    }
+
+    fn codePending(self: *Self, last: bool) format.CompressError!void {
+        const w = &self.writer;
+        const n = @min(w.end, STOP - self.start);
+        const carried = w.end - n;
+        const next = self.start + n;
+        try self.code(self.window[self.start..next], last and carried == 0);
+        if (self.options.preset == .fast) {
+            @memmove(self.window[self.start..][0..carried], self.window[next..][0..carried]);
+        } else if (next < STOP) {
+            self.start = next;
+        } else {
+            @memmove(self.window[GAP..][0 .. BLOCK + carried], self.window[GAP + BLOCK ..][0 .. BLOCK + carried]);
+            if (self.options.preset == .dense and self.oldest == GAP) self.search.of(Dense).slide();
+            self.oldest = GAP;
+            self.start = GAP + BLOCK;
+        }
+        w.end = carried;
+        self.offer();
+    }
+
+    fn take(self: *Self, bytes: []const u8) format.CompressError!usize {
+        const w = &self.writer;
+        var rest = bytes;
+        while (rest.len != 0) {
+            const at = self.start + w.end;
+            if (at >= STOP) {
+                try self.codePending(false);
+            } else if (self.options.preset == .fast and w.end == 0 and rest.len >= BLOCK) {
+                try self.code(rest[0..BLOCK], false);
+                rest = rest[BLOCK..];
+            } else {
+                const n = @min(rest.len, STOP - at);
+                @memcpy(self.window[at..][0..n], rest[0..n]);
+                w.end += n;
+                rest = rest[n..];
+            }
+        }
+        return bytes.len;
+    }
+
+    fn drain(w: *std.Io.Writer, data: []const []const u8, splat: usize) format.CompressError!usize {
+        const self = parent(w);
+        if (!self.open) return error.WriteFailed;
+        errdefer self.close();
+        var taken: usize = 0;
+        for (data[0 .. data.len - 1]) |bytes| taken += try self.take(bytes);
+        for (0..splat) |_| taken += try self.take(data[data.len - 1]);
+        self.offer();
+        return taken;
+    }
+
+    fn flush(w: *std.Io.Writer) format.CompressError!void {
+        const self = parent(w);
+        if (!self.open) return error.WriteFailed;
+        errdefer self.close();
+        while (w.end != 0) try self.codePending(false);
+    }
+
+    fn rebase(w: *std.Io.Writer, preserve: usize, capacity: usize) format.CompressError!void {
+        const self = parent(w);
+        if (!self.open) return error.WriteFailed;
+        if (w.buffer.len - w.end >= capacity) return;
+        if (preserve != 0) return error.WriteFailed;
+        const first = !self.begun and self.options.preset != .fast;
+        if (self.start + w.end >= @as(usize, STOP) + @intFromBool(first)) {
+            errdefer self.close();
+            try self.codePending(false);
+        }
+        const at = self.start + w.end;
+        if (self.window.len - at < capacity) return error.WriteFailed;
+        w.buffer = self.window[self.start..if (at == STOP) self.window.len else @max(STOP, at + capacity)];
     }
 };
 
@@ -376,6 +570,7 @@ const Frames = struct {
 comptime {
     if (@sizeOf(usize) == 8) {
         std.debug.assert(@sizeOf(Decompressor) == 174_432);
+        std.debug.assert(@sizeOf(Compressor) == 427_072);
         std.debug.assert(@sizeOf(BlockEncoder) == 262_784);
     }
 }
