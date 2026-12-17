@@ -1,6 +1,7 @@
 //! Public Snappy contracts. Framed streams: odd, damaged and cut-off ones give their whole chunks and then the
-//! documented error, however they arrive and however they are read. Each odd or damaged block has its documented error.
-//! The error sets are exactly the documented ones. The checksum is computed here on its own.
+//! documented error, however they arrive and however they are read. Bare blocks: every length reads back at every
+//! preset, from a used workspace too, and each odd or damaged block has its documented error. The error sets are
+//! exactly the documented ones. The checksum is computed here on its own.
 
 const std = @import("std");
 const support = @import("support.zig");
@@ -8,6 +9,7 @@ const zipir = @import("zipir");
 const snappy = zipir.snappy;
 const testing = std.testing;
 
+const PRESETS = [_]zipir.Preset{ .fast, .even, .dense };
 const IDENTIFIER = "sNaPpY";
 const START = "\xff\x06\x00\x00" ++ IDENTIFIER;
 const PLAIN_MAX = 65536;
@@ -458,6 +460,85 @@ test "[edge] - [snappy]: a read that ends short leaves the rest of the caller's 
         try support.expectBytes(text, checking.output[0..1000]);
         try testing.expect(std.mem.allEqual(u8, checking.output[1000..], 0));
     }
+}
+
+fn mixture(plain: []u8) void {
+    var prng = std.Random.DefaultPrng.init(98);
+    const random = prng.random();
+    const words = "a block of words that come again, in one order and another, ";
+    for (plain, 0..) |*byte, i| byte.* = switch (i / 3000 % 4) {
+        0 => words[(i * 9 / 8 + random.uintLessThan(u32, 2)) % words.len],
+        1 => if (i % 8 < 3) random.int(u8) & 15 else @truncate(i % 8),
+        2 => if (i >= 2500 and random.uintLessThan(u32, 40) != 0) plain[i - 2500] else random.int(u8),
+        else => if (i / 3000 % 8 == 3) random.int(u8) else 0,
+    };
+}
+
+test "[property] - [snappy block]: a block of any length decodes to its input and is the same from a used workspace" {
+    const allocator = testing.allocator;
+    const Room = struct {
+        encoder: snappy.BlockEncoder,
+        plain: [150_000]u8,
+        coded: [2][snappy.blockBound(150_000) + 64]u8,
+        got: [150_009]u8,
+    };
+    const room = try allocator.create(Room);
+    defer allocator.destroy(room);
+    const decoder: snappy.BlockDecoder = .{};
+    const lengths = [_]usize{
+        0,   1,    4,      8,      9,         60,            61,
+        999, 5000, 16_384, 16_385, PLAIN_MAX, PLAIN_MAX + 1, room.plain.len,
+    };
+    const dense_most = support.pick(usize, 16_385, room.plain.len, room.plain.len);
+    const used = support.pick(usize, 3000, @sizeOf(snappy.BlockEncoder), @sizeOf(snappy.BlockEncoder));
+    for (0..2) |kind| {
+        var prng = std.Random.DefaultPrng.init(99);
+        if (kind == 0) mixture(&room.plain) else prng.fill(&room.plain);
+        var last: usize = std.math.maxInt(usize);
+        for (PRESETS) |preset| for (lengths) |len| {
+            if (preset == .dense and len > dense_most) continue;
+            const bound = snappy.blockBound(len);
+            var blocks: [2][]const u8 = undefined;
+            for (&blocks, &room.coded, [_]u8{ 0, 0xA5 }) |*block, *coded, garbage| {
+                @memset(coded[bound..][0..64], 0xA5);
+                @memset(std.mem.asBytes(&room.encoder)[0..used], garbage);
+                block.* = coded[0..try room.encoder.compressBlock(room.plain[0..len], coded[0..bound], preset)];
+                try testing.expect(std.mem.allEqual(u8, coded[bound..][0..64], 0xA5));
+            }
+            try support.expectBytes(blocks[0], blocks[1]);
+            try testing.expectEqual(len, try snappy.decodedSize(blocks[0]));
+            for ([_]usize{ len, len + 9 }) |given| {
+                try testing.expectEqual(len, try decoder.decodeBlock(blocks[0], room.got[0..given]));
+                try support.expectBytes(room.plain[0..len], room.got[0..len]);
+            }
+            if (len == 0) continue;
+            try testing.expectError(error.OutputLimitExceeded, decoder.decodeBlock(blocks[0], room.got[0 .. len - 1]));
+            if (len != 16_385 or kind != 0) continue;
+            try testing.expect(blocks[0].len < last);
+            last = blocks[0].len;
+        };
+    }
+}
+
+test "[edge] - [snappy block]: an output is too small exactly when it is shorter than the bound" {
+    const encoder = try testing.allocator.create(snappy.BlockEncoder);
+    defer testing.allocator.destroy(encoder);
+    const zeros: [1000]u8 = @splat(0);
+    var room: [snappy.blockBound(zeros.len)]u8 = undefined;
+    for (PRESETS) |preset| for ([_]usize{ 0, 1, 63, 64, 65, zeros.len }) |len| {
+        const bound = snappy.blockBound(len);
+        try testing.expect(try encoder.compressBlock(zeros[0..len], room[0..bound], preset) <= bound);
+        for ([_]usize{ 0, bound / 2, bound - 1 }) |less| {
+            try testing.expectError(error.OutputTooSmall, encoder.compressBlock(zeros[0..len], room[0..less], preset));
+        }
+    };
+    try testing.expectEqual(32, comptime snappy.blockBound(0));
+    try testing.expectEqual(PLAIN_MAX + 1024 + 32, comptime snappy.blockBound(PLAIN_MAX));
+    try testing.expectEqual(std.math.maxInt(usize), snappy.blockBound(std.math.maxInt(usize)));
+    if (@sizeOf(usize) < 8) return;
+    const most = std.math.maxInt(u32);
+    try testing.expectEqual(most + most / 64 + 32, snappy.blockBound(most));
+    try testing.expectEqual(std.math.maxInt(usize), snappy.blockBound(most + 1));
 }
 
 test "[failure] - [snappy block]: each odd or damaged block, and its head, gives its length or its documented error" {

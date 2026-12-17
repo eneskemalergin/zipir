@@ -5,12 +5,15 @@
 //! `CODED_MAX` bytes is `BadBlock`, as is any fault but `BadOffset` in a whole block. A `peek` or `fill` of up to 64
 //! KiB always fits. No bytes at all are an empty stream, and `trailing_data` has no effect: only another chunk can
 //! follow. `init` sets the reader up in place and assumes it stays there. A bare block has no check, and `decodedSize`
-//! only reads the length it declares.
+//! only reads the length it declares. `compressBlock` gives the same bytes for the same input and preset, and
+//! `OutputTooSmall` exactly when `output` is shorter than `blockBound`, which is the largest `usize` from 4 GiB on.
 
 const std = @import("std");
 const engine = @import("../engine/snappy/decode.zig");
+const encode = @import("../engine/snappy/encode.zig");
 const Crc32c = @import("../kernel/crc32c.zig").Crc32c;
 const copy = @import("../kernel/copy.zig");
+const Preset = @import("../engine/encode.zig").Preset;
 const stream_reader = @import("../stream/reader.zig");
 
 pub const SliceError = error{ Truncated, BadHeader, BadBlock, BadOffset, ChecksumMismatch, OutputLimitExceeded };
@@ -303,7 +306,40 @@ pub const BlockDecoder = struct {
     }
 };
 
+pub const blockBound = encode.blockBound;
+
+pub const BlockEncoder = struct {
+    tables: Tables = undefined,
+
+    pub fn compressBlock(
+        self: *BlockEncoder,
+        input: []const u8,
+        output: []u8,
+        preset: Preset,
+    ) error{OutputTooSmall}!usize {
+        std.debug.assert(copy.apart(input, output));
+        return switch (preset) {
+            inline else => |known| self.tables.coder(known).block(input, output),
+        };
+    }
+};
+
+const Tables = struct {
+    memory: [@max(@sizeOf(encode.Fast), @sizeOf(encode.Even), @sizeOf(encode.Dense))]u8 align(ALIGN),
+
+    const ALIGN = @max(@alignOf(encode.Fast), @alignOf(encode.Even), @alignOf(encode.Dense));
+
+    fn coder(self: *Tables, comptime preset: Preset) *switch (preset) {
+        .fast => encode.Fast,
+        .even => encode.Even,
+        .dense => encode.Dense,
+    } {
+        return @ptrCast(&self.memory);
+    }
+};
+
 comptime {
     std.debug.assert(PEEK_MAX - 1 + PLAIN_MAX <= Decompressor.BUFFER);
     if (@sizeOf(usize) == 8) std.debug.assert(@sizeOf(Decompressor) == 146240);
+    if (@sizeOf(usize) == 8) std.debug.assert(@sizeOf(BlockEncoder) == 262784);
 }
