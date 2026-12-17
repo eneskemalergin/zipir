@@ -10,7 +10,8 @@ pub const Features = packed struct(u8) {
     avx2: bool = false,
     bmi: bool = false,
     bmi2: bool = false,
-    _: u3 = 0,
+    sse4_2: bool = false,
+    _: u2 = 0,
 };
 
 var cached_features: std.atomic.Value(u16) = .init(0);
@@ -99,6 +100,7 @@ fn detectX86Features() Features {
         .avx2 = maximum >= 7 and avx_state and cpuid(7, 0).ebx & (1 << 5) != 0,
         .bmi = maximum >= 7 and cpuid(7, 0).ebx & (1 << 3) != 0,
         .bmi2 = maximum >= 7 and cpuid(7, 0).ebx & (1 << 8) != 0,
+        .sse4_2 = leaf1.ecx & (1 << 20) != 0,
     };
 }
 
@@ -112,7 +114,7 @@ test "[unit] - [cpu]: AVX state requires OSXSAVE and XMM/YMM state" {
 test "[unit] - [cpu]: detection agrees with every feature the build target guarantees" {
     if (comptime builtin.cpu.arch != .x86_64) return error.SkipZigTest;
     const detected = features();
-    inline for (0..5) |bit| {
+    inline for (0..6) |bit| {
         const one: Features = comptime @bitCast(@as(u8, 1 << bit));
         if (comptime guaranteed(one)) try std.testing.expect(@as(u8, @bitCast(detected)) & 1 << bit != 0);
     }
@@ -121,8 +123,8 @@ test "[unit] - [cpu]: detection agrees with every feature the build target guara
 
 test "[unit] - [cpu]: has() follows the portable override, then target guarantees, then detection" {
     const detected: u8 = @bitCast(features());
-    @setEvalBranchQuota(4_000);
-    inline for (0..32) |bits| {
+    @setEvalBranchQuota(8_000);
+    inline for (0..64) |bits| {
         const wanted: Features = comptime @bitCast(@as(u8, bits));
         const expected = if (options.kernel_backend == .portable)
             false
