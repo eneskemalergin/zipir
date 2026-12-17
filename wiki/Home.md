@@ -1,6 +1,6 @@
 # zipir
 
-zipir is a streaming compression library and command for Zig 0.16 and 0.17: gzip, zlib, raw DEFLATE, BGZF, and zstd, compressed and decompressed, plus tar archives read and written through gzip, zlib, BGZF and zstd, or plain.
+zipir is a streaming compression library and command for Zig 0.16 and 0.17: gzip, zlib, raw DEFLATE, BGZF, zstd, and LZ4, compressed and decompressed, plus tar archives read and written through all of them but raw DEFLATE, or plain.
 
 Every `Decompressor` reads through a `std.Io.Reader` and every `Compressor` writes through a `std.Io.Writer`, their `reader` and `writer` fields. Each works in a fixed workspace the caller owns, allocates nothing, and starts no threads, so memory does not grow with input size, and a program can run as many streams in parallel as its memory allows, each in its own workspace.
 
@@ -13,9 +13,10 @@ Every `Decompressor` reads through a `std.Io.Reader` and every `Compressor` writ
 | raw DEFLATE | yes  |  yes  | `SliceDecoder`         | no            |
 | BGZF        | yes  |  yes  | `BlockDecoder`, a block | `.gzi` index |
 | zstd        | yes  |  yes  | `SliceDecoder`         | no            |
+| LZ4         | yes  |  yes  | `SliceDecoder`         | no            |
 | tar         | list, test | create | no              | no            |
 
-In the command, tar travels inside gzip, zlib, BGZF or zstd, or plain; in the library, inside any reader and writer. Every compressor has the same three [presets](Presets), `fast`, `even` and `dense`.
+LZ4 is its frame format, `.lz4` files; the library also reads and writes the bare blocks that other formats hold. In the command, tar travels inside any of these formats but raw DEFLATE, or plain; in the library, inside any reader and writer. Every compressor has the same three [presets](Presets), `fast`, `even` and `dense`.
 
 ## Start here
 
@@ -34,7 +35,6 @@ In the command, tar travels inside gzip, zlib, BGZF or zstd, or plain; in the li
 
 ## What comes next
 
-- Read and write LZ4 and Snappy (planned for 0.6.0).
 - Smaller gzip, zlib, raw DEFLATE and BGZF output at the same or lower cost, with `dense` choosing between a match and its literals by their cost in bits (planned for 0.7.0).
 - Every supported system, Linux and macOS on x86-64 and ARM64, given the same long tests and published speed measurements that Linux x86-64 has today (planned for 0.8.0).
 - Recover the few percent of speed that gzip, zlib, and raw DEFLATE compression gave up for the writer interface in 0.2.0.

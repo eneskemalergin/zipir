@@ -29,6 +29,7 @@ pub const Source = struct {
     bytes: []const u8,
     position: usize = 0,
     chunk: usize,
+    calls: usize = 0,
     fail_at: usize = std.math.maxInt(usize),
     failed: bool = false,
     split_at: usize = std.math.maxInt(usize),
@@ -39,6 +40,7 @@ pub const Source = struct {
 
     fn read(reader: *std.Io.Reader, writer: *std.Io.Writer, limit: std.Io.Limit) std.Io.Reader.StreamError!usize {
         const self: *Source = @alignCast(@fieldParentPtr("reader", reader));
+        self.calls += 1;
         if (self.position >= self.fail_at) {
             self.failed = true;
             return error.ReadFailed;
@@ -58,12 +60,14 @@ pub const Sink = struct {
     sink: ?[]u8 = null,
     oracle: ?*std.Io.Reader = null,
     count: usize = 0,
+    calls: usize = 0,
     fail_at: usize = std.math.maxInt(usize),
     mismatch: bool = false,
     max_drain: usize = std.math.maxInt(usize),
 
     fn drain(writer: *std.Io.Writer, data: []const []const u8, splat: usize) std.Io.Writer.Error!usize {
         const self: *Sink = @alignCast(@fieldParentPtr("writer", writer));
+        self.calls += 1;
         const start = self.count;
         for (data, 0..) |bytes, i| {
             const repeats = if (i + 1 == data.len) splat else 1;

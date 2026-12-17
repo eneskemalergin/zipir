@@ -4,28 +4,29 @@ Everything below is reached through `@import("zipir")`. The [library guide](Libr
 
 ## Package root
 
-- `gzip`, `zlib`, `deflate`, `zstd`, `bgzf`, `tar`: the format namespaces below.
-- `Format`: `enum { gzip, zlib, deflate, zstd }`.
+- `gzip`, `zlib`, `deflate`, `zstd`, `lz4`, `bgzf`, `tar`: the format namespaces below.
+- `Format`: `enum { gzip, zlib, deflate, zstd, lz4 }`.
 - `Decompressor(format)`, `Compressor(format)`: the namespace's `Decompressor` or `Compressor` for a comptime `Format`.
-- `detect(reader: *std.Io.Reader) error{ReadFailed}!?Format`: the format that the next bytes of `reader` announce, or null. It consumes nothing and asks the input for no more than it needs, so the decoder can be given the same reader. Raw DEFLATE has no signature and is never named, and BGZF is `gzip`.
+- `detect(reader: *std.Io.Reader) error{ReadFailed}!?Format`: the format that the next bytes of `reader` announce, or null. It consumes nothing and asks the input for no more than it needs, so the decoder can be given the same reader. Raw DEFLATE has no signature and is never named, and BGZF is `gzip`. zstd and LZ4 share their skippable frames, so `detect` looks behind those that fit the reader's buffer; when no frame of either format follows there, it names `zstd`.
 - `Preset`: `enum { fast = 1, even = 5, dense = 9 }`. The tag values are the command's `--level 1|5|9` spellings; [Presets](Presets) says what each preset means.
 - `Crc32`, `Adler32`: gzip's CRC-32 and zlib's Adler-32, the same checks the codecs run, with the fastest kernel the CPU has (PCLMUL CRC-32 and AVX2 Adler-32 on x86-64, chosen at run time). `init()`, `update(self, bytes)` any number of times, then `final(self) u32`; `hash(bytes) u32` does all three for one buffer. Empty input gives `0` for `Crc32` and `1` for `Adler32`.
 - `version`: a `std.SemanticVersion`.
 
-## The shared shape of gzip, zlib, and deflate
+## The shared shape
 
-Each of `zipir.gzip`, `zipir.zlib`, and `zipir.deflate` declares:
+Each of `zipir.gzip`, `zipir.zlib`, `zipir.deflate`, `zipir.zstd`, and `zipir.lz4` declares the names below. Where zstd and LZ4 differ, their own sections say so.
 
 - `Decompressor`: `init(self, input: *std.Io.Reader, options: DecompressOptions) void`; fields `reader: std.Io.Reader` (the decoded bytes) and `err: ?DecompressError` (the reason for a `ReadFailed`).
 - `DecompressOptions`: `max_output_bytes: u64 = maxInt(u64)`, `trailing_data: enum { reject, leave } = .reject`; gzip adds `max_header_bytes: u64 = 1 << 20`.
-- `DecompressError`: the errors below, plus `InputBufferTooSmall` (`trailing_data = .leave` with an input reader whose buffer is under 16 bytes, 28 for BGZF) and `PeekTooLarge` (a peek larger than the decoded-byte buffer can hold).
+- `DecompressError`: the errors of the format, plus `InputBufferTooSmall` (`trailing_data = .leave` with an input reader whose buffer is under 16 bytes, 28 for BGZF, 4 for zstd and LZ4) and `PeekTooLarge` (a peek larger than the decoded-byte buffer can hold).
 - `Compressor`: `init(self, output: *std.Io.Writer, options: CompressOptions) CompressError!void`; field `writer: std.Io.Writer`; `finish(self) CompressError!u64` returns the number of plain bytes. `writer.flush()` makes everything written so far decodable and hands it to `output`, which the caller flushes itself.
 - `CompressOptions`: `preset: Preset = .even`.
 - `CompressError`: `std.Io.Writer.Error`.
-- `compressBound(len: usize) usize`: the most bytes a stream of `len` plain bytes takes, at every preset and whatever the write sizes, as long as `writer.flush()` is not used. It is `len`, 5 bytes for each 32 KiB begun, and the header and trailer (18 bytes for gzip, 6 for zlib). It also works at compile time, and it stops at the largest `usize` instead of wrapping.
+- `compressBound(len: usize) usize`: the most bytes a stream of `len` plain bytes takes, at every preset and whatever the write sizes, as long as `writer.flush()` is not used. For gzip, zlib, and raw DEFLATE it is `len`, 5 bytes for each 32 KiB begun, and the header and trailer (18 bytes for gzip, 6 for zlib). It also works at compile time, and it stops at the largest `usize` instead of wrapping.
 - `SliceEncoder`: `encode(self, input: []const u8, output: []u8, options: CompressOptions) error{OutputTooSmall}!usize` writes `input` as one stream into `output` and returns its length. The bytes are the ones `Compressor` writes; a zstd frame records its size, as after `pledge`. An output of `compressBound(input.len)` bytes is always large enough, and a shorter one works when the stream fits. `output` past the returned length, and all of it after an error, is unspecified, and the two slices must not overlap. The workspace is as large as the format's `Compressor` and keeps nothing between calls.
+- `SliceDecoder`: decodes a complete stream held in memory, below.
 
-Every decoder can fail with `Truncated`, `BadHuffman`, `BadSymbol`, `BadDistance`, `BadStored`, `BadBlock`, `OutputLimitExceeded`, or the input's `ReadFailed`, and with `TrailingData` under `.reject`. The formats add:
+Every decoder of the DEFLATE family can fail with `Truncated`, `BadHuffman`, `BadSymbol`, `BadDistance`, `BadStored`, `BadBlock`, `OutputLimitExceeded`, or the input's `ReadFailed`, and with `TrailingData` under `.reject`. The formats add:
 
 - gzip: `BadHeader`, `UnsupportedMethod`, `ReservedFlag`, `HeaderCrcMismatch`, `HeaderTooLong`, `IsizeMismatch`, `CrcMismatch`.
 - zlib: `BadHeader`, `UnsupportedMethod`, `WindowTooLarge`, `DictionaryUnsupported`, `BadAdler`.
@@ -58,13 +59,26 @@ Every decoder can fail with `Truncated`, `BadHuffman`, `BadSymbol`, `BadDistance
 
 ## zstd
 
-`zipir.zstd` has the shared shape above, `Decompressor`, `DecompressOptions`, `DecompressError`, `Compressor`, `CompressOptions`, `CompressError`, `compressBound`, `SliceEncoder`, and a `SliceDecoder`:
+`zipir.zstd` has the shared shape, with these differences and additions:
 
 - `Decompressor` reads every frame of the input in turn and skips skippable frames. Its window cap is 8 MiB: a frame that declares a larger window is `WindowTooLarge`. The workspace holds the cap plus three blocks, and a frame touches only its own window plus at most two blocks of it, so the cap costs address space, not memory, until a frame needs it. `SliceDecoder` takes any window.
 - `DecompressError` adds `InputBufferTooSmall` (`trailing_data = .leave` with an input reader whose buffer is under 4 bytes) and `PeekTooLarge` (a peek over 128 KiB).
 - `SliceDecoder.decode(self, input, output) SliceError!usize` decodes every frame in `input` into `output`, which is also the history, so it takes frames of any window. Its workspace is tables only (26,624 bytes) and may be reused after any result; `SliceError` is `DecompressError` without `ReadFailed`, `InputBufferTooSmall`, and `PeekTooLarge`.
 - `Compressor` writes one frame. `writer.flush()` ends the current block, without restarting the history; `finish` writes the last block and the content checksum. Apart from where `flush` falls, the frame depends only on the bytes and the preset, not on the write sizes, and a contiguous request of up to 32 KiB (`writableSlice`, `writeInt`, `print`) always fits. A larger one fits while the current block still has that much room, or when the block is full, which ends it, so a frame finished right after such a request holds one more, empty block. Otherwise it is `WriteFailed` and the compressor is closed, because ending the block early would make the frame depend on the write sizes. `writeAll` takes any length. Input of at most one block (128 KiB) is written as a single-segment frame with its content size. For longer input, call `pledge(size)` after `init` and before writing: the frame header then records `size`, as a single segment when it fits the preset's window and beside the window otherwise, so a reader such as `SliceDecoder` can size its output from the header. Writing more than `size` or finishing with less is `WriteFailed`, and the compressor is closed. The presets use windows of 512 KiB (`fast`) and 2 MiB (`even` and `dense`). `even` and `dense` write a block as several where its content changes, so a frame can hold more blocks than its size divided by 128 KiB. Each open compressor holds its own workspace of 5,013,952 bytes, so a program that writes many small arrays should finish one and call `init` again for the next rather than keep one compressor per array: a reused compressor writes the same frame as a fresh one.
 - Errors: `Truncated`, `BadHeader`, `WindowTooLarge`, `DictionaryUnsupported` (a nonzero dictionary ID), `BadBlock`, `BadLiterals`, `BadHuffman`, `BadSequences`, `BadOffset`, `ContentSizeMismatch`, `ChecksumMismatch`, `TrailingData`, `OutputLimitExceeded`. A block's damage is reported before an output limit it also passes.
+
+## lz4
+
+`zipir.lz4` has the shared shape for the LZ4 frame format, with these differences and additions:
+
+- `Decompressor` reads every frame of the input in turn and skips skippable frames. Its workspace holds the last 64 KiB of output and room behind them, whatever the size of the blocks. A `peek` or `fill` of up to 64 KiB always fits.
+- `SliceDecoder.decode(self, input, output)` decodes every frame in `input` into `output`, which is also the history. It needs no workspace of its own.
+- `Compressor` writes one frame in blocks of 64 KiB, with a check of the content unless `CompressOptions.checksum` is false (`checksum: bool = true`). Apart from where `flush` falls, the frame depends only on the bytes and the options, not on the write sizes. A contiguous request of up to 32 KiB (`writableSlice`, `writeInt`, `print`) always fits.
+- `compressBound` is `len`, 4 bytes for each 64 KiB begun, and 15 bytes.
+- Errors: `Truncated`, `BadHeader`, `DictionaryUnsupported`, `BadBlock`, `BadOffset`, `ChecksumMismatch`, `ContentSizeMismatch`, `TrailingData`, `OutputLimitExceeded`.
+- `BlockDecoder`: `decodeBlock(self, block: []const u8, output: []u8) BlockError!usize` decodes one bare block, which has neither a length nor a check, and returns the decoded length. `BlockError`: `Truncated`, `BadOffset`, `OutputLimitExceeded`.
+- `BlockEncoder`: `compressBlock(self, input: []const u8, output: []u8, preset: Preset) error{OutputTooSmall}!usize` writes `input` as one bare block. `output` must hold `blockBound(input.len)` bytes, or the call is `OutputTooSmall`.
+- `blockBound(len: usize) usize`: the room `compressBlock` needs for `len` plain bytes.
 
 ## Workspace sizes
 
@@ -74,10 +88,10 @@ Every workspace has a fixed size, checked at compile time, on the supported 64-b
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/workspaces-dark.png">
     <source media="(prefers-color-scheme: light)" srcset="assets/workspaces-light.png">
-    <img alt="Bar chart of every zipir workspace size on a log scale, from 10,980 bytes for the gzip, zlib and deflate SliceDecoder to 8,808,832 bytes for zstd.Decompressor." src="assets/workspaces-light.png">
+    <img alt="Bar chart of the zipir workspace sizes on a log scale, from 10,980 bytes for the gzip, zlib and deflate SliceDecoder to 8,808,832 bytes for zstd.Decompressor." src="assets/workspaces-light.png">
   </picture>
 </p>
-<p align="center"><sub><b>Figure 1.</b> Each bar is one workspace's fixed size, on a log scale. The zstd reader and writer hold a window of megabytes, the DEFLATE family a 32 KiB window, its tables and a buffer of decoded bytes, and the slice decoders tables only.</sub></p>
+<p align="center"><sub><b>Figure 1.</b> Each bar is one workspace's fixed size, on a log scale. The zstd reader and writer hold a window of megabytes, the DEFLATE family a 32 KiB window, its tables and a buffer of decoded bytes, LZ4 at most 64 KiB of history, and the slice decoders tables only.</sub></p>
 
 | Workspace                                   |      Bytes |
 | ------------------------------------------- | ---------: |
@@ -93,9 +107,12 @@ Every workspace has a fixed size, checked at compile time, on the supported 64-b
 | `zstd.Decompressor`                         |  8,808,832 |
 | `zstd.SliceDecoder`                         |     26,624 |
 | `zstd.Compressor`                           |  5,013,952 |
+| `lz4.Decompressor`                          |    174,432 |
+| `lz4.Compressor`                            |    427,072 |
+| `lz4.BlockEncoder`                          |    262,784 |
 
-- A `SliceEncoder` is as large as the `Compressor` of its format.
-- The gzip, zlib, and deflate `SliceDecoder.decode` also use about 16.3 KiB of stack for outputs under 16 KiB.
+- A `SliceEncoder` is as large as the `Compressor` of its format. `lz4.SliceDecoder` and `lz4.BlockDecoder` hold nothing.
+- The gzip, zlib, and deflate `SliceDecoder.decode` also use about 16.3 KiB of stack for outputs under 16 KiB, and `dense` in LZ4 about 17 KiB while it codes a block.
 - A zstd workspace is touched only as far as a frame or preset needs: a frame's window plus at most two blocks for `zstd.Decompressor`, and one preset's window, block, and tables for `zstd.Compressor`.
 - A release that changes one of these sizes says so in the changelog.
 

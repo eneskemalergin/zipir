@@ -125,7 +125,7 @@ package_binary() {
             done
         fi
         awk 'BEGIN { for (i = 0; i < 40000; i++) printf "@read%d\nACGTACGTNNACGT%d\n+\nIIIIIIIIIIIIII\n", i, i % 97 }' > reads.fastq
-        for format in gzip zlib deflate bgzf zstd; do
+        for format in gzip zlib deflate bgzf zstd lz4; do
             decode=auto
             [[ "$format" == deflate ]] && decode=deflate
             [[ "$format" == bgzf ]] && decode=gzip

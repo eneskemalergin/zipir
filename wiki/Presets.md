@@ -1,6 +1,6 @@
 # Presets
 
-A preset says what a stream is for, not how hard an algorithm should try, so `fast`, `even` and `dense` mean the same in gzip, zlib, raw DEFLATE, BGZF and zstd, and at every input size:
+A preset says what a stream is for, not how hard an algorithm should try, so `fast`, `even` and `dense` mean the same in gzip, zlib, raw DEFLATE, BGZF, zstd and LZ4, and at every input size:
 
 - **`fast`** puts speed first. Its only promise about size is that the output is never much larger than the input: data that does not compress is stored as it is, so a stream grows by a few fixed bytes per block and per stream ([Formats and limits](Formats-and-Limits#zstd) works the bound out for zstd).
 - **`even`** is the default: fast enough for everyday use, and aiming to compress about as well as the middle levels of the format's other tools.

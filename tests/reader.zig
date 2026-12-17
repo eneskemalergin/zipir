@@ -5,7 +5,7 @@ const zipir = @import("zipir");
 const support = @import("support.zig");
 
 const Format = zipir.Format;
-const FORMATS = [_]Format{ .gzip, .zlib, .deflate, .zstd };
+const FORMATS = [_]Format{ .gzip, .zlib, .deflate, .zstd, .lz4 };
 
 fn makePlain(allocator: std.mem.Allocator) ![]u8 {
     return makePlainSized(allocator, 700_001);
@@ -16,7 +16,7 @@ fn makePlainSized(allocator: std.mem.Allocator, len: usize) ![]u8 {
     var random = std.Random.DefaultPrng.init(17);
     for (plain, 0..) |*b, i| b.* = switch (i / (len / 7)) {
         0, 1, 2 => if (i % 61 == 60) '\n' else "ACGTNacgt"[(i * 7 + i / 13) % 9],
-        3 => 'r',
+        3 => if (i % 60_001 == 60_000) '\n' else 'r',
         4 => random.random().int(u8),
         else => if (i % 97 == 96) '\n' else @as(u8, 'a' + @as(u8, @intCast(i % 26))),
     };
@@ -115,6 +115,13 @@ test "[integration] - [reader]: every read pattern returns the decoded stream in
     const plain = try makePlainSized(allocator, support.pick(usize, 140_001, 700_001, 2_100_001));
     defer allocator.free(plain);
     try expectReadPatterns(allocator, .zstd, plain);
+}
+
+test "[integration] - [reader]: every read pattern returns the decoded stream in LZ4" {
+    const allocator = std.testing.allocator;
+    const plain = try makePlainSized(allocator, support.pick(usize, 140_001, 700_001, 2_100_001));
+    defer allocator.free(plain);
+    try expectReadPatterns(allocator, .lz4, plain);
 }
 
 test "[integration] - [reader]: one-byte copies return a stream" {
@@ -302,8 +309,10 @@ test "[property] - [detect]: every format with a signature is named from its fir
     }
 }
 
-test "[edge] - [detect]: skippable frames are zstd, and too few or strange bytes have no format" {
+test "[edge] - [detect]: skippable frames are looked behind, and too few or strange bytes have no format" {
     const zstd = "\x28\xb5\x2f\xfd";
+    const lz4 = "\x04\x22\x4d\x18";
+    const skipped = "\x50\x2a\x4d\x18\x03\x00\x00\x00abc\x5f\x2a\x4d\x18\x00\x00\x00\x00";
     const cases = [_]struct { []const u8, ?Format }{
         .{ "", null },
         .{ "\x1f", null },
@@ -313,15 +322,21 @@ test "[edge] - [detect]: skippable frames are zstd, and too few or strange bytes
         .{ "\x88\x1c", null },
         .{ zstd, .zstd },
         .{ zstd[0..3], null },
-        .{ "\x50\x2a\x4d\x18", .zstd },
-        .{ "\x5f\x2a\x4d\x18text", .zstd },
-        .{ "\x4f\x2a\x4d\x18", null },
+        .{ lz4, .lz4 },
+        .{ skipped ++ zstd, .zstd },
+        .{ skipped ++ lz4, .lz4 },
+        .{ skipped ++ lz4[0..3], .zstd },
+        .{ skipped ++ "text", .zstd },
+        .{ skipped, .zstd },
+        .{ skipped[0..5], .zstd },
+        .{ "\x50\x2a\x4d\x18\xff\xff\xff\xff" ++ lz4, .zstd },
+        .{ "\x4f\x2a\x4d\x18\x00\x00\x00\x00" ++ lz4, null },
     };
-    var buffer: [64]u8 = undefined;
     for (cases) |case| {
         var input = std.Io.Reader.fixed(case[0]);
         try std.testing.expectEqual(case[1], try zipir.detect(&input));
         try std.testing.expectEqualStrings(case[0], input.buffered());
+        var buffer: [64]u8 = undefined;
         var source = support.Source.init(case[0], &buffer, 1);
         try std.testing.expectEqual(case[1], try zipir.detect(&source.reader));
         for (0..4) |room| {
@@ -330,12 +345,15 @@ test "[edge] - [detect]: skippable frames are zstd, and too few or strange bytes
             try std.testing.expect(short == null or (room >= 2 and short == case[1]));
         }
     }
-    var source = support.Source.init(zstd, &buffer, 1);
+    var buffer: [18]u8 = undefined;
+    var source = support.Source.init(skipped ++ lz4, &buffer, 7);
+    try std.testing.expectEqual(@as(?Format, .zstd), try zipir.detect(&source.reader));
+    source = .init(lz4, &buffer, 1);
     source.fail_at = 3;
     try std.testing.expectError(error.ReadFailed, zipir.detect(&source.reader));
 }
 
-const CODECS = .{ zipir.gzip, zipir.zlib, zipir.deflate, zipir.bgzf, zipir.zstd };
+const CODECS = .{ zipir.gzip, zipir.zlib, zipir.deflate, zipir.bgzf, zipir.zstd, zipir.lz4 };
 
 test "[property] - [reader]: at every cut of a stream, all that decodes is readable before the input is asked for more" {
     const allocator = std.testing.allocator;
@@ -538,6 +556,13 @@ test "[property] - [reader]: zstd readers of every small buffer size decode as a
     try expectSmallBuffersOnDamage(allocator, .zstd, plain[260_000..300_000]);
 }
 
+test "[property] - [reader]: LZ4 readers of every small buffer size decode as a large one does" {
+    const allocator = std.testing.allocator;
+    const plain = try makePlain(allocator);
+    defer allocator.free(plain);
+    try expectSmallBuffersOnDamage(allocator, .lz4, plain[260_000..300_000]);
+}
+
 test "[failure] - [reader]: a damaged BGZF block's bytes are never readable" {
     const allocator = std.testing.allocator;
     const plain = try makePlain(allocator);
@@ -562,4 +587,49 @@ test "[failure] - [reader]: a damaged BGZF block's bytes are never readable" {
     try std.testing.expectError(error.ReadFailed, decoder.reader.streamRemaining(&sink.writer));
     try std.testing.expect(decoder.err.? == error.CrcMismatch);
     try std.testing.expectEqualSlices(u8, plain[0..@intCast(before)], sink.written());
+}
+
+test "[property] - [reader]: input and output are called about once per buffer, however a stream is read" {
+    const allocator = std.testing.allocator;
+    const plain = try makePlainSized(allocator, 200_000);
+    defer allocator.free(plain);
+    var held: [4096]u8 = undefined;
+    var copied: [100]u8 = undefined;
+    inline for (CODECS) |codec| {
+        const encoder = try allocator.create(codec.Compressor);
+        defer allocator.destroy(encoder);
+        var coded: std.Io.Writer.Allocating = .init(allocator);
+        defer coded.deinit();
+        try encoder.init(&coded.writer, .{ .preset = .fast });
+        try encoder.writer.writeAll(plain);
+        _ = try encoder.finish();
+        const stream = coded.written();
+        const decoder = try allocator.create(codec.Decompressor);
+        defer allocator.destroy(decoder);
+        for (std.enums.values(enum { stream, borrow, copy, discard })) |way| {
+            var source: support.Source = .init(stream, &held, stream.len);
+            var output: [16 << 10]u8 = undefined;
+            var sink: support.Sink = .{ .output = &output };
+            decoder.init(&source.reader, .{});
+            const r = &decoder.reader;
+            var got: usize = 0;
+            var pieces: usize = 0;
+            switch (way) {
+                .stream => got = try r.streamRemaining(&sink.writer),
+                .borrow => while (r.peekGreedy(1)) |bytes| : (pieces += 1) {
+                    got += bytes.len;
+                    r.toss(bytes.len);
+                } else |e| try std.testing.expectEqual(error.EndOfStream, e),
+                .copy => while (true) {
+                    const n = try r.readSliceShort(&copied);
+                    got += n;
+                    if (n < copied.len) break;
+                },
+                .discard => got = try r.discardRemaining(),
+            }
+            try std.testing.expectEqual(plain.len, got);
+            const most = 2 * stream.len / held.len + 8;
+            try std.testing.expect(source.calls <= most and sink.calls <= most + 8 and pieces <= most + 8);
+        }
+    }
 }

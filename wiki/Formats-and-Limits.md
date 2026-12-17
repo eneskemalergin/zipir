@@ -102,6 +102,26 @@ $ for preset in fast even dense; do zipir compress --format zstd --$preset < noi
 - A compressed block of size zero is `BadBlock`, as in libzstd 1.6.0; libzstd 1.5.7 accepted it when streaming.
 - A frame zipir writes grows past its input only by fixed bytes: at most 13 for the frame, or 18 when a recorded content size sits beside the window (a size pledged over the preset's window), and 3 for each block, where every 128 KiB of input is one block and one more can end the frame. 2 MiB of random bytes streamed without a size becomes 2 MiB and 58 bytes at every preset. `even` and `dense` may write a block as up to 16 parts of 3 bytes each, and cut one only where they estimate the parts come out smaller.
 
+## LZ4
+
+An LZ4 frame, which is what a `.lz4` file holds, is a header, a run of blocks that each start with their length, an end mark, and an optional check of the content, which zipir writes. The six bytes of text from above make a 25-byte frame:
+
+```console
+$ zipir compress --format lz4 word.txt | od -An -tx1
+ 04 22 4d 18 44 40 5e 06 00 00 80 7a 69 70 69 72
+ 0a 00 00 00 00 e6 ee 0e f4
+```
+
+The header takes seven bytes and ends with a check of itself, `5e`. The block's length is 6, and its highest bit says that the block is stored as it is. Four zero bytes end the frame, and the last four are the xxHash32 of the text.
+
+- The reader takes blocks of every size the format has, up to 4 MiB, whether each stands alone or refers to the ones before it, in the same fixed workspace. Concatenated frames decode as one stream, and skippable frames are skipped wherever they stand; bytes after the last frame that start no frame are `TrailingData` under `.reject`, and empty input is `Truncated`.
+- Every check that is present is compared: a wrong header check is `BadHeader`, a wrong check of a block or of the content `ChecksumMismatch`. A declared content size must be met (`ContentSizeMismatch`); 0 counts as not known, as in liblz4.
+- A block is `BadBlock` when its stored length is over the frame's block size, when it decodes to more than that, and when it ends inside a sequence. A match at distance 0, or one that reaches before the start of the frame or of a block that stands alone, is `BadOffset`. liblz4 takes distance 0 and returns zero bytes for it, so on a damaged frame without checks it can return wrong bytes where zipir returns the error.
+- A dictionary ID other than 0 is `DictionaryUnsupported`. The legacy format, which `lz4 -l` writes, is `BadHeader`.
+- zipir writes one frame in blocks of 64 KiB, without a content size. At `fast` each block stands alone; at `even` and `dense` a match can reach up to 64 KiB back, into the blocks before. A block that does not get smaller is stored, so a frame is at most 15 bytes longer than its input, and 4 more for each 64 KiB begun.
+
+A bare LZ4 block, the form that databases, file systems and column formats store, has no header, no length and no check. `lz4.BlockDecoder` and `lz4.BlockEncoder` read and write one in memory; the command does not.
+
 ## tar
 
 - Reads ustar, pax (`path`, `linkpath`, `size`), GNU long names and link targets, GNU base-256 numbers, and pre-POSIX archives, which store directories as regular-file entries ending in `/` and are read back as directories.
@@ -112,12 +132,12 @@ $ for preset in fast even dense; do zipir compress --format zstd --$preset < noi
 
 ## When decoded bytes become readable
 
-A read asks the input for more only when the input so far holds nothing new. From gzip, zlib, and raw DEFLATE it returns every byte that can be decoded by then, from BGZF and zstd every whole block.
+A read asks the input for more only when the input so far holds nothing new. From gzip, zlib, raw DEFLATE, and LZ4 it returns every byte that can be decoded by then, from BGZF and zstd every whole block.
 
-gzip and zlib hand out decoded bytes before the check that ends their stream or member, and a failed check is reported by a later read; raw DEFLATE has no check at all. Bytes read before an error are therefore unverified: trust them only once the reader reports the end of the stream. zlib's `inflate` and Go's `compress/gzip` work the same way. A gzip member can be any length, so a decoder with bounded memory cannot hold all of it back until its check: the bytes before a failed check reach the caller, and the error, or the command's exit status, is what reports them.
+gzip, zlib, and LZ4 hand out decoded bytes before the check that follows them, and a failed check is reported by a later read; raw DEFLATE has no check at all. Bytes read before an error are therefore unverified: trust them only once the reader reports the end of the stream. zlib's `inflate` and Go's `compress/gzip` work the same way. A gzip member can be any length, so a decoder with bounded memory cannot hold all of it back until its check: the bytes before a failed check reach the caller, and the error, or the command's exit status, is what reports them.
 
-BGZF is the exception: `bgzf.Decompressor` makes a block readable only after its CRC-32 and ISIZE pass, so a damaged block's bytes are never read. zstd sits between: a block is readable once the whole block has decoded, so damage that breaks a block's structure stops the stream before any of that block's bytes are read, but damage that still decodes (a changed literal byte) is caught only by the frame's checksum after its last block, as gzip's is. Read BGZF input with it when unverified bytes must never reach the caller.
+BGZF is the exception: `bgzf.Decompressor` makes a block readable only after its CRC-32 and ISIZE pass, so a damaged block's bytes are never read. zstd sits between: a block is readable once the whole block has decoded, so damage that breaks a block's structure stops the stream before any of that block's bytes are read, but damage that still decodes (a changed literal byte) is caught only by the frame's checksum after its last block, as gzip's is. Read BGZF input with it when unverified bytes must never reach the caller, because the gzip reader takes BGZF as plain gzip.
 
 ## Memory
 
-Each workspace has a fixed size that does not grow with input, output, header fields, or block count; the exact sizes are in the [API reference](API#workspace-sizes). The `zipir` command is designed to stay below 2 MiB of peak memory on every DEFLATE-family path; a zstd frame adds its window, as any zstd decoder must hold it; the [benchmark report](https://github.com/eneskemalergin/zipir/blob/main/bench/linux-x86-avx2/README.md) shows the measured peaks.
+Each workspace has a fixed size that does not grow with input, output, header fields, or block count; the exact sizes are in the [API reference](API#workspace-sizes). The `zipir` command is designed to stay below 2 MiB of peak memory in every format but zstd; a zstd frame adds its window, as any zstd decoder must hold it; the [benchmark report](https://github.com/eneskemalergin/zipir/blob/main/bench/linux-x86-avx2/README.md) shows the measured peaks.

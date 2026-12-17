@@ -26,7 +26,7 @@ const FIXTURES = [_][2][]const u8{
     .{ "zstd_corpus_e", "zstd-corpus-e.zst" },
 };
 
-const SUITES = [_][]const u8{ "gzip", "zlib", "deflate", "bgzf", "tar", "reader", "writer", "checksum", "zstd" };
+const SUITES = [_][]const u8{ "gzip", "zlib", "deflate", "bgzf", "tar", "reader", "writer", "checksum", "zstd", "lz4" };
 
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});

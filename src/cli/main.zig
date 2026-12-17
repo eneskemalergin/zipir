@@ -1,43 +1,44 @@
-//! Streams gzip, BGZF, zlib, raw DEFLATE, and zstd files and standard input through zipir, and lists, tests, and
-//! creates tar archives in those formats or plain. `--format auto` tries a plain tar header first (tar commands),
-//! then `zipir.detect`, and tells BGZF from gzip by the first member's `BC` subfield; input under two bytes is
-//! truncated gzip. gzip, zlib, raw DEFLATE, and zstd workspaces come from the page allocator without a fill, so the
-//! zstd reader's 8 MiB window cap costs only what a frame touches. A zstd frame records the size that a regular file
-//! of 128 KiB or more reports; the compressor counts shorter input itself, so a small wrong report does no harm. A
+//! Streams gzip, BGZF, zlib, raw DEFLATE, zstd, and LZ4 files and standard input through zipir, and lists, tests,
+//! and creates tar archives in those formats or plain. `--format auto` tries a plain tar header first (tar
+//! commands), then `zipir.detect`, and tells BGZF from gzip by the first member's `BC` subfield; input under two
+//! bytes is truncated gzip. Workspaces other than BGZF's come from the page allocator without a fill, so the zstd
+//! reader's 8 MiB window cap costs only what a frame touches. A zstd frame records the size that a regular file of
+//! 128 KiB or more reports; the compressor counts shorter input itself, so a small wrong report does no harm. A
 //! compressor that fails while standard output has no error was given another number of bytes than the file reported,
 //! which is `InputSizeChanged`. Standard output and error are written at the position they share with other commands.
 //! `tar list` prints GNU `tar -tv --full-time`'s line without the owner column, in UTC. `tar create` never follows
-//! symlinks, refuses absolute and `..` names, writes directory contents in byte order of names, does not detect
-//! hardlinks (`std.Io.File.Stat` has no device number), and copies file data itself, because the kernel's file copy
-//! refuses an output opened to append.
+//! symlinks, refuses absolute and `..` names, writes directory contents in byte order of names, detects no hardlinks
+//! (`std.Io.File.Stat` has no device number), and copies file data itself: the kernel's copy refuses appended output.
 
 const std = @import("std");
 const zipir = @import("zipir");
 
 const USAGE =
-    \\Usage: zipir compress [--format gzip|zlib|deflate|zstd|bgzf] [--binary] [--fast|--even|--dense] [--] [FILE|-]
-    \\       zipir decompress [--format auto|gzip|zlib|deflate|zstd] [--max-output-bytes N] [--] [FILE|-]
-    \\       zipir test [--format auto|gzip|zlib|deflate|zstd] [--max-output-bytes N] [--] [FILE|-]
+    \\Usage: zipir compress [--format FORMAT] [--binary] [--fast|--even|--dense] [--] [FILE|-]
+    \\       zipir decompress [--format auto|FORMAT] [--max-output-bytes N] [--] [FILE|-]
+    \\       zipir test [--format auto|FORMAT] [--max-output-bytes N] [--] [FILE|-]
     \\       zipir bgzf index [--] FILE
-    \\       zipir tar list|test [--format auto|gzip|zlib|zstd|bgzf|none] [--] [FILE|-]
-    \\       zipir tar create [--format gzip|zlib|zstd|bgzf|none] [--fast|--even|--dense] [--] PATH...
+    \\       zipir tar list|test [--format auto|FORMAT|none] [--] [FILE|-]
+    \\       zipir tar create [--format FORMAT|none] [--fast|--even|--dense] [--] PATH...
     \\       zipir --version
     \\       zipir --help
     \\
+    \\FORMAT is gzip, zlib, deflate, zstd, or lz4. compress and tar take bgzf as well, and tar does not
+    \\take deflate.
     \\compress writes gzip to stdout unless --format says otherwise; --even is the default preset,
     \\--fast trades size for speed, and --dense speed for size.
     \\BGZF blocks end at text lines, as bgzip's do, unless the first 64 KiB hold a NUL byte or --binary is given.
     \\decompress writes to stdout; test verifies and discards output.
-    \\--format auto, the default for decompress and test, detects gzip, BGZF, zlib, and zstd;
-    \\raw DEFLATE has no signature and needs --format deflate; --format gzip reads BGZF as plain gzip.
+    \\--format auto, the default for decompress and test, detects every format but raw DEFLATE,
+    \\which has no signature and needs --format deflate; --format gzip reads BGZF as plain gzip.
     \\BGZF input without its EOF marker is a warning for decompress and an error for test.
     \\bgzf index writes FILE.gzi, the index bgzip -r writes, and never replaces an existing one.
     \\tar list prints mode, size, UTC time, and name per entry; tar test checks every header and the end blocks.
     \\tar --format auto also detects a plain archive (none); an archive without end blocks is a warning
     \\for list and an error for test. tar create writes an archive of PATH... (relative, without ..) to
     \\stdout, gzip unless --format says otherwise, with owner 0 and time 0; hardlinked files are stored whole.
-    \\FILE defaults to stdin. Concatenated gzip members and zstd frames are supported; zstd frames with
-    \\windows up to 8 MiB are decoded.
+    \\FILE defaults to stdin. Concatenated gzip members, zstd frames, and LZ4 frames are read as one;
+    \\zstd frames with windows up to 8 MiB are decoded.
     \\Corrupt, truncated, or trailing data returns a nonzero status.
     \\Output may be partial on failure. Input files are preserved.
     \\
@@ -94,7 +95,7 @@ fn run(io: std.Io, process_args: std.process.Args) !u8 {
     var path: ?[]const u8 = null;
     var format: ?zipir.Format = null;
     var max_output_bytes: u64 = std.math.maxInt(u64);
-    var compress_options: zipir.gzip.CompressOptions = .{};
+    var preset: zipir.Preset = .even;
     var literal = false;
     var bgzf_output = false;
     var binary = false;
@@ -129,7 +130,7 @@ fn run(io: std.Io, process_args: std.process.Args) !u8 {
         }
         if (!literal and presetFlag(arg) != null) {
             if (!compress or has_preset) return usage(io);
-            compress_options.preset = presetFlag(arg).?;
+            preset = presetFlag(arg).?;
             has_preset = true;
             continue;
         }
@@ -137,7 +138,7 @@ fn run(io: std.Io, process_args: std.process.Args) !u8 {
             if (!compress or has_preset or i + 1 == args.len) return usage(io);
             i += 1;
             const number = std.fmt.parseInt(u8, args[i], 10) catch return usage(io);
-            compress_options.preset = std.enums.fromInt(zipir.Preset, number) orelse return usage(io);
+            preset = std.enums.fromInt(zipir.Preset, number) orelse return usage(io);
             has_preset = true;
             continue;
         }
@@ -157,7 +158,7 @@ fn run(io: std.Io, process_args: std.process.Args) !u8 {
     var input_buffer: [32768]u8 = undefined;
     var reader = file.readerStreaming(io, &input_buffer);
     if (bgzf_output) {
-        try compressBgzf(io, allocator, file, &stdout.interface, compress_options.preset, binary);
+        try compressBgzf(io, allocator, file, &stdout.interface, preset, binary);
         try stdout.interface.flush();
         return 0;
     }
@@ -166,7 +167,7 @@ fn run(io: std.Io, process_args: std.process.Args) !u8 {
             inline else => |selected| {
                 const encoder = try createWorkspace(zipir.Compressor(selected));
                 defer destroyWorkspace(encoder);
-                try encoder.init(&stdout.interface, compress_options);
+                try encoder.init(&stdout.interface, .{ .preset = preset });
                 if (comptime selected == .zstd) {
                     if (!stdin) {
                         const info = try file.stat(io);
@@ -347,7 +348,8 @@ fn tarCommand(io: std.Io, allocator: std.mem.Allocator, args: []const [:0]const 
         if (!literal and std.mem.eql(u8, arg, "--format")) {
             if (has_format or i + 1 == args.len) return usage(io);
             i += 1;
-            input = if (std.mem.eql(u8, args[i], "none")) .plain else if (std.mem.eql(u8, args[i], "bgzf")) .bgzf else if (std.mem.eql(u8, args[i], "gzip")) .{ .codec = .gzip } else if (std.mem.eql(u8, args[i], "zlib")) .{ .codec = .zlib } else if (std.mem.eql(u8, args[i], "zstd")) .{ .codec = .zstd } else if (!create and std.mem.eql(u8, args[i], "auto")) null else return usage(io);
+            input = if (std.mem.eql(u8, args[i], "none")) .plain else if (std.mem.eql(u8, args[i], "bgzf")) .bgzf else if (!create and std.mem.eql(u8, args[i], "auto")) null else .{ .codec = std.meta.stringToEnum(zipir.Format, args[i]) orelse return usage(io) };
+            if (std.meta.eql(input, Input{ .codec = .deflate })) return usage(io);
             has_format = true;
             continue;
         }

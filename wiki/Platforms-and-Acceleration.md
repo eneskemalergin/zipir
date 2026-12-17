@@ -6,13 +6,13 @@ zipir supports Linux and macOS on x86-64 and ARM64. CI builds and tests all four
 
 The x86-64 command binaries of a release are built for the x86-64-v3 instruction set (AVX2, BMI2, FMA): Intel Core processors since Haswell (2013) and AMD processors since Excavator (2015). Older CPUs lack it, and so do some Intel Pentium, Celeron, and Atom models sold later. On a CPU without it the Linux binary prints one line and exits with status 2; the macOS binary has no such check. Build zipir from source there: a source build targets the CPU you build on, and the library has no minimum beyond x86-64.
 
-zipir needs a little-endian CPU, as those two are. A build for a big-endian one, such as s390x, stops with an error.
+zipir needs a 64-bit, little-endian CPU, as those two are. A build for another one, such as s390x or 32-bit x86, stops with an error.
 
 Windows is not supported. I would like to support it properly, but keeping native Windows builds reliable takes more time than I can justify, and I would rather say so than publish something I cannot support well. WSL with the Linux build may work; I have not tested it.
 
 ## CPU kernels
 
-The DEFLATE and zstd engines are portable Zig on every system. Two checksum kernels and the decode loop have faster paths:
+Every engine is portable Zig on every system. Two checksum kernels and the DEFLATE decode loop have faster paths:
 
 | Kernel              | x86-64            | ARM64                       |
 | ------------------- | ----------------- | --------------------------- |
@@ -43,8 +43,8 @@ Acceleration is x86-64 first: every speed number I publish is from Linux x86-64 
 ## Build options
 
 - The default build targets the CPU you build on.
-- `-Dcpu=baseline` targets the oldest CPU of the architecture. On x86-64 the binary still picks PCLMUL, AVX2, and the BMI2 decode loop at run time; the ARM64 release binaries are built this way.
-- `-Dcpu=x86_64_v3` is what the x86-64 release binaries use. Adler-32 and the decode loop are compiled in, and zstd and the encoders use the newer instructions throughout. CRC-32 is still picked at run time, because the set does not include PCLMUL. On Linux the command checks the CPU when it starts.
+- `-Dcpu=baseline` targets the oldest CPU of the architecture. On x86-64 the binary still picks every fast kernel at run time; the ARM64 release binaries are built this way.
+- `-Dcpu=x86_64_v3` is what the x86-64 release binaries use. Adler-32 and the decode loop are compiled in, and the rest of the library uses the newer instructions throughout. CRC-32 is still picked at run time, because the set does not include PCLMUL. On Linux the command checks the CPU when it starts.
 - `-Dkernel-backend=portable` forces every kernel onto its portable path, for testing or for comparing speed. A dependent passes it as `.@"kernel-backend" = .portable`.
 - `--release=fast` is the release mode; it also strips the command. A program that depends on zipir passes its own `optimize` value, whose name for this mode is `ReleaseFast` in Zig 0.16 and `fast` in 0.17.
 

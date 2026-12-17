@@ -2,13 +2,13 @@
 //! inputs once; with `-Doptimize=ReleaseSafe --fuzz=N` it runs a campaign, and a found input is saved under
 //! `.zig-cache/f/` while the run still exits 0, so `fuzz.sh` checks for it. Properties: a decoder given any bytes,
 //! read sizes, and buffer sizes ends in success within its output limit or a documented error; the slice decoder and
-//! the reader agree (zlib, raw DEFLATE, zstd, and any bytes placed as one zstd block); a BGZF block decodes as its
-//! gzip member does (pair tables against none); zipir and std's flate give the same bytes where both decode; every
-//! compressor round-trips, and so do zstd frames of several blocks. The decoders' buffers end at a page without
-//! access (`Edge`), so a byte read or written past one ends the run in every build mode. `-Dplanted` builds only a
-//! target with a planted crash, which `fuzz.sh --self-check` requires a campaign to find. The structure-aware tar
-//! target is `fuzz_tar.zig`. Every seed is written as `std.testing.Smith` reads it, a slice as its length and bytes
-//! and each choice as eight bytes (`encodeSeed`, `encodeChoices`).
+//! the reader agree (every format, and any bytes placed as one zstd block); a BGZF block decodes as its gzip member
+//! does (pair tables against none); zipir and std's flate give the same bytes where both decode; every compressor
+//! round-trips, and so do zstd frames of several blocks. The decoders' buffers end at a page without access (`Edge`),
+//! so a byte read or written past one ends the run in every build mode. `-Dplanted` builds only a target with a
+//! planted crash, which `fuzz.sh --self-check` requires a campaign to find. The structure-aware tar target is
+//! `fuzz_tar.zig`. Every seed is written as `std.testing.Smith` reads it, a slice as its length and bytes and each
+//! choice as eight bytes (`encodeSeed`, `encodeChoices`).
 
 const std = @import("std");
 const zipir = @import("zipir");
@@ -40,6 +40,11 @@ const ZSTD_FRAMES = &[_][]const u8{
     fixtures.zstd_corpus_c,
     fixtures.zstd_corpus_d,
     fixtures.zstd_corpus_e,
+};
+
+const LZ4_FRAMES = &[_][]const u8{
+    "\x04\x22\x4d\x18\x44\x40\x5e\x01\x00\x00\x80\x41\x00\x00\x00\x00\x4d\x9a\x65\x10",
+    "\x50\x2a\x4d\x18\x01\x00\x00\x00s\x04\x22\x4d\x18\x44\x40\x5e\x00\x00\x00\x00\x05\x5d\xcc\x02",
 };
 
 const Edge = struct {
@@ -113,38 +118,21 @@ fn decodeAny(comptime Decoder: type, decoder: *Decoder, bytes: []const u8, smith
 fn decoders(_: void, smith: *Smith) anyerror!void {
     var buffer: [8192]u8 = undefined;
     const bytes = try input(smith, &buffer);
-    switch (smith.index(5)) {
-        4 => {
-            const decoder = try std.testing.allocator.create(zipir.zstd.Decompressor);
+    const codecs = .{ zipir.gzip, zipir.zlib, zipir.deflate, bgzf, zipir.zstd, zipir.lz4 };
+    switch (smith.index(codecs.len)) {
+        inline 0...codecs.len - 1 => |k| {
+            const decoder = try std.testing.allocator.create(codecs[k].Decompressor);
             defer std.testing.allocator.destroy(decoder);
-            try decodeAny(zipir.zstd.Decompressor, decoder, bytes, smith);
+            try decodeAny(codecs[k].Decompressor, decoder, bytes, smith);
         },
-        0 => {
-            const decoder = try std.testing.allocator.create(zipir.gzip.Decompressor);
-            defer std.testing.allocator.destroy(decoder);
-            try decodeAny(zipir.gzip.Decompressor, decoder, bytes, smith);
-        },
-        1 => {
-            const decoder = try std.testing.allocator.create(zipir.zlib.Decompressor);
-            defer std.testing.allocator.destroy(decoder);
-            try decodeAny(zipir.zlib.Decompressor, decoder, bytes, smith);
-        },
-        2 => {
-            const decoder = try std.testing.allocator.create(zipir.deflate.Decompressor);
-            defer std.testing.allocator.destroy(decoder);
-            try decodeAny(zipir.deflate.Decompressor, decoder, bytes, smith);
-        },
-        else => {
-            const decoder = try std.testing.allocator.create(bgzf.Decompressor);
-            defer std.testing.allocator.destroy(decoder);
-            try decodeAny(bgzf.Decompressor, decoder, bytes, smith);
-        },
+        else => unreachable,
     }
 }
 
 test "[fuzz] - [decompressors]: any bytes end within the limit or in a documented error" {
     const seeds = comptime encodeSeeds(STREAMS, &.{ 0, 3, 64 }) ++ encodeSeeds(STREAMS, &.{ 0, 2, 64 }) ++ encodeSeeds(ZSTD_FRAMES, &.{ 4, 3, 64 }) ++
-        encodeSeeds(&.{fixtures.zlib_a}, &.{ 1, 0, 1 }) ++ encodeSeeds(&.{fixtures.raw_a}, &.{ 2, 0, 1 }) ++ encodeSeeds(&.{&bgzf.EOF_MARKER}, &.{ 3, 1, 5 });
+        encodeSeeds(&.{fixtures.zlib_a}, &.{ 1, 0, 1 }) ++ encodeSeeds(&.{fixtures.raw_a}, &.{ 2, 0, 1 }) ++ encodeSeeds(&.{&bgzf.EOF_MARKER}, &.{ 3, 1, 5 }) ++
+        encodeSeeds(LZ4_FRAMES, &.{ 5, 0, 1 });
     try std.testing.fuzz({}, decoders, .{ .corpus = &seeds });
 }
 
@@ -154,7 +142,7 @@ fn slices(_: void, smith: *Smith) anyerror!void {
     const room = @as(usize, smith.valueRangeAtMost(u32, 0, 20_000));
     const output = try edges[1].tail(room);
     const scratch = try edges[2].tail(room);
-    inline for (.{ zipir.gzip, zipir.zlib, zipir.deflate, zipir.zstd }) |Namespace| {
+    inline for (.{ zipir.gzip, zipir.zlib, zipir.deflate, zipir.zstd, zipir.lz4 }) |Namespace| {
         const slicer = try std.testing.allocator.create(Namespace.SliceDecoder);
         defer std.testing.allocator.destroy(slicer);
         const reader = try std.testing.allocator.create(Namespace.Decompressor);
@@ -166,7 +154,8 @@ fn slices(_: void, smith: *Smith) anyerror!void {
 test "[fuzz] - [slice decoders]: any bytes decode as the reader decodes them" {
     const seeds = comptime encodeSeeds(STREAMS, &.{20_000}) ++ encodeSeeds(STREAMS, &.{100}) ++
         encodeSeeds(&.{ fixtures.zlib_a, fixtures.raw_a }, &.{64}) ++
-        encodeSeeds(ZSTD_FRAMES, &.{20_000}) ++ encodeSeeds(ZSTD_FRAMES, &.{100});
+        encodeSeeds(ZSTD_FRAMES, &.{20_000}) ++ encodeSeeds(ZSTD_FRAMES, &.{100}) ++
+        encodeSeeds(LZ4_FRAMES, &.{64});
     try std.testing.fuzz({}, slices, .{ .corpus = &seeds });
 }
 
@@ -436,8 +425,9 @@ fn roundTrips(_: void, smith: *Smith) anyerror!void {
     defer std.testing.allocator.free(encoded);
     const decoded = try std.testing.allocator.alloc(u8, len + 1);
     defer std.testing.allocator.free(decoded);
-    switch (smith.index(5)) {
-        inline 0, 1, 2, 3 => |k| {
+    const formats = @typeInfo(zipir.Format).@"enum".fields.len;
+    switch (smith.index(formats + 1)) {
+        inline 0...formats - 1 => |k| {
             const format: zipir.Format = @enumFromInt(k);
             const encoder = try std.testing.allocator.create(zipir.Compressor(format));
             defer std.testing.allocator.destroy(encoder);
@@ -477,7 +467,46 @@ test "[fuzz] - [compressors]: any plaintext, preset, and write size round-trips 
         encodeSeed(repeat("\x00\xff", 100), &.{ 0, 1, 64, 1 }),
         encodeSeed("", &.{ 2, 1, 2 }),
         encodeSeed(repeat("ACGT\n", 20), &.{ 1, 0, 2, 70_000, 3 }),
-        encodeSeed(repeat("ACGT\n", 20), &.{ 0, 1, 33, 4, 1 }),
+        encodeSeed(repeat("ACGT\n", 20), &.{ 0, 1, 33, 5, 1 }),
+        encodeSeed(repeat("ACGT\n", 20), &.{ 1, 0, 2, 70_000, 4 }),
+    } });
+}
+
+fn bareBlocks(comptime Namespace: type, smith: *Smith, bytes: []const u8) !void {
+    const decoder: Namespace.BlockDecoder = .{};
+    const room = @as(usize, smith.valueRangeAtMost(u32, 0, 70_000));
+    if (decoder.decodeBlock(try edges[0].copy(bytes), try edges[1].tail(room))) |n| {
+        try std.testing.expect(n <= room);
+    } else |err| try support.expectDataError(Namespace.BlockError, err);
+
+    var plain: [70_000]u8 = undefined;
+    @memcpy(plain[0..bytes.len], bytes);
+    var len = bytes.len;
+    while (len + bytes.len <= plain.len and bytes.len != 0 and smith.boolWeighted(1, 4)) {
+        @memcpy(plain[len..][0..bytes.len], bytes);
+        len += bytes.len;
+    }
+    const encoder = try std.testing.allocator.create(Namespace.BlockEncoder);
+    defer std.testing.allocator.destroy(encoder);
+    const presets = [_]zipir.Preset{ .fast, .even, .dense };
+    const coded = try edges[2].tail(Namespace.blockBound(len));
+    const size = try encoder.compressBlock(try edges[0].copy(plain[0..len]), coded, presets[smith.index(presets.len)]);
+    const output = try edges[1].tail(len);
+    try std.testing.expectEqual(len, try decoder.decodeBlock(try edges[0].copy(coded[0..size]), output));
+    try std.testing.expectEqualSlices(u8, plain[0..len], output);
+}
+
+fn bareLz4(_: void, smith: *Smith) anyerror!void {
+    var buffer: [4096]u8 = undefined;
+    const bytes = buffer[0..smith.slice(&buffer)];
+    try bareBlocks(zipir.lz4, smith, bytes);
+}
+
+test "[fuzz] - [bare blocks]: any bytes as an LZ4 block end in a documented error or within the room, and as data come back" {
+    try std.testing.fuzz({}, bareLz4, .{ .corpus = &.{
+        encodeSeed("\x1f\x61\x01\x00\x20\x50\x61\x61\x61\x61\x61", &.{ 70_000, 1, 0, 1 }),
+        encodeSeed(repeat("ACGT\n", 40), &.{ 100, 1, 1, 0, 2 }),
+        encodeSeed("", &.{ 0, 0 }),
     } });
 }
 

@@ -6,11 +6,14 @@ Changes by version, newest first. Before 1.0, a minor version may change the API
 
 ### Added
 
-- **Slices into slices** (`SliceEncoder` in `gzip`, `zlib`, `deflate`, and `zstd`): compresses a slice straight into a buffer of your own, and says `OutputTooSmall` when the stream does not fit.
+- **LZ4** (`zipir.lz4`, `--format lz4`): reads and writes LZ4 frames, which `.lz4` files hold, with the three presets of every format, in fixed workspaces that do not grow with the size of a frame's blocks. The `lz4` tool reads what zipir writes, and zipir reads every frame the tool writes but those with a dictionary and the legacy format.
+- **Bare LZ4 blocks** (`lz4.BlockDecoder` and `lz4.BlockEncoder`): the blocks that databases, Parquet and other formats store inside their own files, read and written in memory.
+- **Slices into slices** (`SliceEncoder` in `gzip`, `zlib`, `deflate`, `zstd`, and `lz4`): compresses a slice straight into a buffer of your own, and says `OutputTooSmall` when the stream does not fit.
 - **Which format is it?** (`zipir.detect`): names the format that a reader's next bytes announce, without consuming any, as `--format auto` does in the command.
 
 ### Changed
 
+- **`Format`** has a new member, `lz4`, so a `switch` that names every format needs it.
 - **`flush` of a zstd compressor** (`zstd.Compressor`): hands its bytes to your output writer and no longer flushes that writer, as in every other format. A program that relied on it calls `flush` on its own writer too.
 - **zstd decoding speed** (`zstd.SliceDecoder`, `zstd.Decompressor`): small items such as arrays, records, and pages decode much faster, and larger data somewhat faster. Decoded bytes, errors, and workspace sizes are the same.
 - **Compression speed** (gzip, zlib, raw DEFLATE, BGZF): `even` compresses faster, and so do streams of up to 1 KiB at every preset. The output is the same.

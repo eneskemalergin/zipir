@@ -5,7 +5,7 @@ const zipir = @import("zipir");
 const support = @import("support.zig");
 
 const Format = zipir.Format;
-const FORMATS = [_]Format{ .gzip, .zlib, .deflate, .zstd };
+const FORMATS = [_]Format{ .gzip, .zlib, .deflate, .zstd, .lz4 };
 const PRESETS = [_]zipir.Preset{ .fast, .even, .dense };
 
 fn makePlain(allocator: std.mem.Allocator, len: usize) ![]u8 {
@@ -88,6 +88,13 @@ test "[property] - [writer]: zstd output depends only on the bytes, whatever the
     try expectOutputIndependentOfWrites(allocator, .zstd, plain);
 }
 
+test "[property] - [writer]: LZ4 output depends only on the bytes, whatever the write sizes" {
+    const allocator = std.testing.allocator;
+    const plain = try makePlain(allocator, support.pick(usize, 133_000, 230_000, 1_000_000));
+    defer allocator.free(plain);
+    try expectOutputIndependentOfWrites(allocator, .lz4, plain);
+}
+
 test "[property] - [writer]: one-byte writes and window-sized inputs give the same output" {
     const allocator = std.testing.allocator;
     const plain = try makePlain(allocator, 98_305);
@@ -130,7 +137,11 @@ test "[property] - [compress bound]: a stream fits a buffer of its bound, and no
                 try encoder.init(&out, .{ .preset = preset });
                 try encoder.writer.writeAll(plain);
                 try std.testing.expectEqual(@as(u64, len), try encoder.finish());
-                const full = if (format == .zstd) len >= 1 and len <= 65_791 else len == 65_536;
+                const full = switch (format) {
+                    .gzip, .zlib, .deflate => len == 65_536,
+                    .zstd => len >= 1 and len <= 65_791,
+                    .lz4 => true,
+                };
                 if (full and plain.ptr == noise.ptr) try std.testing.expectEqual(room.len, out.end);
             };
         }
@@ -175,6 +186,7 @@ test "[edge] - [writer]: a contiguous request of 32 KiB fits at every fill" {
     const cases = .{
         .{ .deflate, [_]usize{ 0, 1, 32767, 32768, 32769, 50000, 65535 } },
         .{ .zstd, [_]usize{ 0, 98_304, 98_305, 131_071, 131_072 } },
+        .{ .lz4, [_]usize{ 0, 32_769, 65_535, 65_536, 131_072 } },
     };
     inline for (cases) |case| {
         const encoder = try allocator.create(zipir.Compressor(case[0]));
@@ -274,7 +286,7 @@ test "[integration] - [writer]: flush and finish hand every byte on and leave fl
     const allocator = std.testing.allocator;
     const plain = support.repeat("handed on, not flushed\n", 20);
     var stream: [4 * plain.len]u8 = undefined;
-    inline for (.{ zipir.gzip, zipir.zlib, zipir.deflate, zipir.bgzf, zipir.zstd }) |Codec| {
+    inline for (.{ zipir.gzip, zipir.zlib, zipir.deflate, zipir.bgzf, zipir.zstd, zipir.lz4 }) |Codec| {
         const encoder = try allocator.create(Codec.Compressor);
         defer allocator.destroy(encoder);
         const decoder = try allocator.create(Codec.Decompressor);
@@ -340,4 +352,32 @@ test "[property] - [writer]: BGZF output depends only on the bytes, and its erro
     try encoder.init(&discard.writer, .{ .index = &index });
     try std.testing.expectError(error.WriteFailed, encoder.writer.writeAll(plain));
     try std.testing.expectEqual(@as(?zipir.bgzf.CompressError, error.IndexFull), encoder.err);
+}
+
+test "[property] - [writer]: a source that fills the room it is given is called once per 16 KiB at most" {
+    const allocator = std.testing.allocator;
+    const plain = try makePlain(allocator, 200_000);
+    defer allocator.free(plain);
+    const most = plain.len / (16 << 10) + 4;
+    var output: [4096]u8 = undefined;
+    inline for (.{ zipir.gzip, zipir.zlib, zipir.deflate, zipir.bgzf, zipir.zstd, zipir.lz4 }) |codec| {
+        const writes_blocks = codec == zipir.bgzf or codec == zipir.zstd or codec == zipir.lz4;
+        const encoder = try allocator.create(codec.Compressor);
+        defer allocator.destroy(encoder);
+        for ([_]zipir.Preset{ .fast, .even }, [_]usize{ 1, 4096 }) |preset, least| {
+            var sink: support.Sink = .{ .output = &output };
+            try encoder.init(&sink.writer, .{ .preset = preset });
+            var at: usize = 0;
+            var calls: usize = 0;
+            while (at < plain.len) : (calls += 1) {
+                const room = try encoder.writer.writableSliceGreedy(least);
+                const n = @min(room.len, plain.len - at);
+                @memcpy(room[0..n], plain[at..][0..n]);
+                encoder.writer.advance(n);
+                at += n;
+            }
+            _ = try encoder.finish();
+            try std.testing.expect(calls <= most and (sink.calls <= 2 * most or !writes_blocks));
+        }
+    }
 }

@@ -4,11 +4,11 @@ This page maps the code, the tests and the wiki onto each other, so a change to 
 
 ## Layout
 
-- `src/engine/`: the DEFLATE decoder and encoder shared by gzip, zlib, raw DEFLATE, and BGZF; `src/engine/zstd/` holds the zstd decoder and encoder.
-- `src/stream/`: the `std.Io.Reader` and `std.Io.Writer` the gzip, zlib, raw DEFLATE, and BGZF decompressors and compressors are; zstd's are in `src/format/zstd.zig`.
-- `src/format/`: gzip, zlib, raw DEFLATE, BGZF, and zstd.
+- `src/engine/`: the DEFLATE decoder and encoder shared by gzip, zlib, raw DEFLATE, and BGZF; `zstd/` and `lz4/` in it hold the decoders and encoders of those formats, and `search.zig` and `search/` the match searches of LZ4.
+- `src/stream/`: the `std.Io.Reader` and `std.Io.Writer` the gzip, zlib, raw DEFLATE, and BGZF decompressors and compressors are; those of zstd and LZ4 are in `src/format/`.
+- `src/format/`: gzip, zlib, raw DEFLATE, BGZF, zstd, and LZ4.
 - `src/archive/`: tar.
-- `src/kernel/`: CRC-32, Adler-32 and the DEFLATE decode loop with their CPU-specific paths, and the match copies.
+- `src/kernel/`: the checksums and the DEFLATE decode loop with their CPU-specific paths, and the match copies.
 - `src/cli/`: the `zipir` command.
 - `tests/`: the public contract tests and their fixtures, kept quick: under 250 ms a test, 3 s a suite file, and 10 s for all of them in Debug.
 - `validation/`: the long and heavy checks, as their own package; not part of the source package (its `README.md`).
@@ -30,7 +30,7 @@ $ cd integration/package-consumer && zig build test --summary all
 
 The source builds with Zig 0.16 and 0.17 and has no code for one of them alone, except in `build.zig`. Work, CI on every push, releases and benchmarks use 0.16.0. Format with it too: the formatter of 0.17 writes casts that 0.16 does not know. Before a release, every test also runs with 0.17.1, and the command it builds has to write the same bytes at about the same speed.
 
-While you work on one part, `zig build test-deflate`, `test-zstd`, `test-cli`, or `test-unit` builds and runs only its program. Every test program carries the standard library, so one takes 15 to 40 MB in Debug, and Zig keeps each one it ever built in `.zig-cache`. When nothing is building, you can delete that folder.
+While you work on one part, `zig build test-deflate`, `test-zstd`, `test-lz` (LZ4), `test-cli`, or `test-unit` builds and runs only its program. Every test program carries the standard library, so one takes 15 to 40 MB in Debug, and Zig keeps each one it ever built in `.zig-cache`. When nothing is building, you can delete that folder.
 
 The long checks run from `validation/`: `zig build check` builds them and runs their seeds in seconds, and `-Dbudget=full` runs the contract suites with every long property at the size it was written for, which `tests/` bounds to stay quick.
 

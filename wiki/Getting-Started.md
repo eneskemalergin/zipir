@@ -38,7 +38,7 @@ Raw DEFLATE has no header, so nothing can recognize it.
 gzip, zlib, BGZF and zstd all start with bytes that say what they are.
 ```
 
-`compress` wrote gzip at the `even` preset, and `test` checked the whole stream and printed nothing, which is what success looks like. `decompress` found the format by itself: gzip, BGZF, zlib and zstd each start with bytes that say what they are, so `--format` is only needed to choose what `compress` writes, or to read raw DEFLATE.
+`compress` wrote gzip at the `even` preset, and `test` checked the whole stream and printed nothing, which is what success looks like. `decompress` found the format by itself: gzip, BGZF, zlib, zstd and LZ4 each start with bytes that say what they are, so `--format` is only needed to choose what `compress` writes, or to read raw DEFLATE.
 
 ## When the input is wrong
 
@@ -56,7 +56,7 @@ $ echo $?
 2
 ```
 
-A damaged gzip, zlib, BGZF or zstd stream exits with status 1 and names the check that failed; raw DEFLATE has no check, so damage that still decodes goes unnoticed. A file of two bytes or more whose first bytes match no format's signature exits with status 2, because nothing says which format to decode; the [command line](Command-Line#exit-status) page has every status zipir sets.
+A damaged gzip, zlib, BGZF, zstd or LZ4 stream exits with status 1 and names the check that failed; raw DEFLATE has no check, so damage that still decodes goes unnoticed. A file of two bytes or more whose first bytes match no format's signature exits with status 2, because nothing says which format to decode; the [command line](Command-Line#exit-status) page has every status zipir sets.
 
 ## Other formats
 
@@ -72,6 +72,13 @@ $ wc -c notes.zst notes.zlib
 $ zipir decompress notes.zst
 Raw DEFLATE has no header, so nothing can recognize it.
 gzip, zlib, BGZF and zstd all start with bytes that say what they are.
+```
+
+LZ4 trades size for speed, and is the fastest to read back:
+
+```console
+$ zipir compress --format lz4 notes.txt > notes.lz4
+$ zipir test notes.lz4
 ```
 
 The three presets mean the same in every format; [Presets](Presets) says what each one promises.

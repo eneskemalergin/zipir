@@ -1,6 +1,5 @@
-//! Public contracts of the `zipir` module as a dependent package sees them: streaming round trips for every format
-//! namespace, slice decoding for zlib, raw DEFLATE, and zstd, BGZF indexing and seeking through a file, a tar archive
-//! inside gzip, and the public checks.
+//! Public contracts of the `zipir` module as a dependent package sees them: streaming round trips and slice decoding
+//! for every format, BGZF indexing and seeking through a file, a tar archive inside gzip, and the public checks.
 
 const std = @import("std");
 const zipir = @import("zipir");
@@ -27,8 +26,8 @@ fn roundTrip(comptime format: zipir.Format, preset: zipir.Preset) !void {
     try std.testing.expectEqualStrings(TEXT, out.buffered());
 }
 
-test "[integration] - [package]: gzip, zlib, raw DEFLATE, and zstd round-trip at every preset" {
-    inline for (.{ .gzip, .zlib, .deflate, .zstd }) |format| {
+test "[integration] - [package]: every format round-trips at every preset" {
+    inline for (.{ .gzip, .zlib, .deflate, .zstd, .lz4 }) |format| {
         for ([_]zipir.Preset{ .fast, .even, .dense }) |preset| try roundTrip(format, preset);
     }
 }
@@ -48,11 +47,11 @@ test "[integration] - [package]: a zstd frame decodes by slice into the caller's
     try std.testing.expectEqualStrings(TEXT, &plain);
 }
 
-test "[integration] - [package]: gzip members and zlib and raw DEFLATE streams decode by slice into the caller's buffer" {
+test "[integration] - [package]: every other format decodes by slice, with streams that follow one another as one" {
     const allocator = std.testing.allocator;
-    inline for (.{ .gzip, .zlib, .deflate }) |format| {
+    inline for (.{ .gzip, .zlib, .deflate, .lz4 }) |format| {
         const namespace = @field(zipir, @tagName(format));
-        const streams = if (format == .gzip) 2 else 1;
+        const streams = if (format == .zlib or format == .deflate) 1 else 2;
         const compressor = try allocator.create(namespace.Compressor);
         defer allocator.destroy(compressor);
         const slicer = try allocator.create(namespace.SliceDecoder);
