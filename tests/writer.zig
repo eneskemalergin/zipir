@@ -95,6 +95,38 @@ test "[property] - [writer]: LZ4 and Snappy output depends only on the bytes, wh
     inline for (.{ .lz4, .snappy }) |format| try expectOutputIndependentOfWrites(allocator, format, plain);
 }
 
+test "[property] - [writer]: a repeated pattern of any length gives the output of the same bytes written out" {
+    const allocator = std.testing.allocator;
+    const Part = struct { usize, []const u8, usize };
+    const parts = [_]Part{ .{ 0, "x", 140_000 }, .{ 900, "ab", 40_000 }, .{ 70, "", 9 }, .{ 65_000, "\x00", 4097 }, .{ 3, "seven b", 1 }, .{ 0, "z", 1 }, .{ 9, "y", 0 } };
+    const noise = try makePlain(allocator, 65_000);
+    defer allocator.free(noise);
+    var plain: std.ArrayList(u8) = .empty;
+    defer plain.deinit(allocator);
+    for (parts) |part| {
+        const before, const pattern, const times = part;
+        try plain.appendSlice(allocator, noise[0..before]);
+        for (0..times) |_| try plain.appendSlice(allocator, pattern);
+    }
+    inline for (.{ zipir.gzip, zipir.deflate, zipir.bgzf, zipir.zstd, zipir.lz4, zipir.snappy }, 0..) |codec, k| {
+        const encoder = try allocator.create(codec.Compressor);
+        defer allocator.destroy(encoder);
+        var streams: [2]std.Io.Writer.Allocating = @splat(.init(allocator));
+        defer for (&streams) |*stream| stream.deinit();
+        for (&streams, 0..) |*stream, way| {
+            try encoder.init(&stream.writer, .{ .preset = PRESETS[k % 2] });
+            const w = &encoder.writer;
+            if (way == 0) try w.writeAll(plain.items) else for (parts) |part| {
+                const before, const pattern, const times = part;
+                var data = [_][]const u8{ noise[0..before], pattern };
+                try w.writeSplatAll(&data, times);
+            }
+            _ = try encoder.finish();
+        }
+        try support.expectBytes(streams[0].written(), streams[1].written());
+    }
+}
+
 test "[property] - [writer]: one-byte writes and window-sized inputs give the same output" {
     const allocator = std.testing.allocator;
     const plain = try makePlain(allocator, 98_305);

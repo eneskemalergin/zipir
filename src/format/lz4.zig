@@ -339,7 +339,9 @@ pub const Compressor = struct {
         errdefer self.close();
         var taken: usize = 0;
         for (data[0 .. data.len - 1]) |bytes| taken += try self.take(bytes);
-        for (0..splat) |_| taken += try self.take(data[data.len - 1]);
+        var parts: stream_writer.Splat = undefined;
+        parts.init(data[data.len - 1], splat);
+        while (parts.next()) |bytes| taken += try self.take(bytes);
         self.offer();
         return taken;
     }

@@ -1,5 +1,6 @@
 //! The `std.Io.Writer` the gzip, zlib, and raw DEFLATE compressors are. A `Framing` declares `Check`, `header`, and
 //! `trailer`. `take` copies what a `drain` is given into the buffer until that is full, and returns how much it took.
+//! `Splat` hands out the repeated pattern of a `drain`: as often as it is asked for, or one byte as runs of 4 KiB.
 //! `SliceEncoder` makes a format's `Compressor` the counterpart of its `SliceDecoder`: `encode` writes `input` as one
 //! stream into `output`, which must not overlap it (asserted), and returns the length. The bytes are the compressor's
 //! for the same input and options, and a zstd frame records its size. `OutputTooSmall` means that the stream is longer
@@ -22,11 +23,32 @@ pub fn take(w: *std.Io.Writer, data: []const []const u8, splat: usize) usize {
     for (data[0 .. data.len - 1]) |bytes| {
         if (!copyIn(w, bytes)) return w.end - start;
     }
-    for (0..splat) |_| {
-        if (!copyIn(w, data[data.len - 1])) break;
+    var parts: Splat = undefined;
+    parts.init(data[data.len - 1], splat);
+    while (parts.next()) |bytes| {
+        if (!copyIn(w, bytes)) break;
     }
     return w.end - start;
 }
+
+pub const Splat = struct {
+    pattern: []const u8,
+    left: usize,
+    run: [4096]u8 align(64),
+
+    pub fn init(self: *Splat, pattern: []const u8, splat: usize) void {
+        self.pattern = pattern;
+        self.left = splat;
+        if (pattern.len == 1) copy.fill(self.run[0..@min(splat, self.run.len)], pattern[0]);
+    }
+
+    pub fn next(self: *Splat) ?[]const u8 {
+        if (self.left == 0) return null;
+        const n = if (self.pattern.len == 1) @min(self.left, self.run.len) else 1;
+        self.left -= n;
+        return if (self.pattern.len == 1) self.run[0..n] else self.pattern;
+    }
+};
 
 fn copyIn(w: *std.Io.Writer, bytes: []const u8) bool {
     const n = @min(bytes.len, w.buffer.len - w.end);

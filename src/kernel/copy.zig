@@ -1,23 +1,27 @@
-//! Bounded overlap-safe DEFLATE match copies, and two loops over tables that stay vectorized: `zero` (`@memset` of a
-//! large buffer becomes compiler_rt's byte loop), and `moveBack`, which follows a window that moves down by `distance`
-//! and leaves 0 for every position that falls out of it. `apart` tells whether two slices share no byte.
+//! Bounded overlap-safe DEFLATE match copies, and loops that stay vectorized: `fill` and `zero` (`@memset` of a large
+//! buffer becomes compiler_rt's byte loop), and `moveBack`, which follows a window that moves down by `distance` and
+//! leaves 0 for every position that falls out of it. `apart` tells whether two slices share no byte.
 
 const std = @import("std");
 
 pub fn zero(bytes: []u8) void {
-    if (@inComptime()) return @memset(bytes, 0);
+    fill(bytes, 0);
+}
+
+pub inline fn fill(bytes: []u8, value: u8) void {
+    if (@inComptime()) return @memset(bytes, value);
     var i: usize = 0;
     while (i + 64 <= bytes.len) : (i += 64) {
         const block: *align(1) volatile @Vector(64, u8) = @ptrCast(bytes[i..][0..64].ptr);
-        block.* = @splat(0);
+        block.* = @splat(value);
     }
     while (i + 32 <= bytes.len) : (i += 32) {
         const block: *align(1) volatile @Vector(32, u8) = @ptrCast(bytes[i..][0..32].ptr);
-        block.* = @splat(0);
+        block.* = @splat(value);
     }
     while (i < bytes.len) : (i += 1) {
         const byte: *volatile u8 = &bytes[i];
-        byte.* = 0;
+        byte.* = value;
     }
 }
 
@@ -92,15 +96,17 @@ test "[property] - [match]: all overlap distances and match lengths preserve byt
     }
 }
 
-test "[property] - [copy]: zero clears exactly its bytes at every length and offset" {
+test "[property] - [copy]: zero and fill set exactly their bytes at every length and offset" {
     var buf: [160]u8 = undefined;
     for (0..8) |offset| {
         for (0..130) |len| {
-            @memset(&buf, 0xa5);
-            zero(buf[offset..][0..len]);
-            for (buf, 0..) |byte, i| {
-                const inside = i >= offset and i < offset + len;
-                try std.testing.expectEqual(@as(u8, if (inside) 0 else 0xa5), byte);
+            for ([_]u8{ 0, 0x3c }) |value| {
+                @memset(&buf, 0xa5);
+                if (value == 0) zero(buf[offset..][0..len]) else fill(buf[offset..][0..len], value);
+                for (buf, 0..) |byte, i| {
+                    const inside = i >= offset and i < offset + len;
+                    try std.testing.expectEqual(if (inside) value else 0xa5, byte);
+                }
             }
         }
     }
