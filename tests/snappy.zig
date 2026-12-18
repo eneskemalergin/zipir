@@ -1,7 +1,9 @@
 //! Public Snappy contracts. Framed streams: odd, damaged and cut-off ones give their whole chunks and then the
-//! documented error, however they arrive and however they are read. Bare blocks: every length reads back at every
-//! preset, from a used workspace too, and each odd or damaged block has its documented error. The error sets are
-//! exactly the documented ones. The checksum is computed here on its own.
+//! documented error, however they arrive and however they are read; the slice decoder and the reader agree at every
+//! cut, bit flip and output room; what is written reads back, is the same for every way of writing it, and stays within
+//! its bound. Bare blocks: every length reads back at every preset, from a used workspace too, and each odd or damaged
+//! block has its documented error. The error sets are exactly the documented ones. The checksum is computed here on its
+//! own.
 
 const std = @import("std");
 const support = @import("support.zig");
@@ -149,6 +151,10 @@ const Checking = struct {
         try support.expectBytes(plain, self.output[0..try whole]);
     }
 };
+
+test "[property] - [snappy]: the slice decoder and the reader agree on every cut and flip, at every output room" {
+    try support.expectSliceDecoderPropertyScaled(zipir.snappy);
+}
 
 test "[failure] - [snappy]: odd and damaged streams give their whole chunks, then the documented fault, however fed" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
@@ -462,6 +468,186 @@ test "[edge] - [snappy]: a read that ends short leaves the rest of the caller's 
     }
 }
 
+const Written = struct {
+    encoder: *snappy.Compressor,
+    plain: []u8,
+    stream: []u8,
+    again: []u8,
+
+    const LEN = 3 * PLAIN_MAX + 5000;
+
+    fn init(allocator: std.mem.Allocator) !Written {
+        const plain = try allocator.alloc(u8, LEN);
+        var random = std.Random.DefaultPrng.init(94);
+        for (plain, 0..) |*byte, i| {
+            byte.* = if (i / 70_000 == 1) random.random().int(u8) else "chunks of a stream "[i % 19];
+        }
+        return .{
+            .encoder = try allocator.create(snappy.Compressor),
+            .plain = plain,
+            .stream = try allocator.alloc(u8, snappy.compressBound(LEN)),
+            .again = try allocator.alloc(u8, snappy.compressBound(LEN)),
+        };
+    }
+
+    fn chunks(stream: []const u8, kinds: []u8) ![]u8 {
+        try testing.expectEqualStrings(START, stream[0..START.len]);
+        var at: usize = START.len;
+        var count: usize = 0;
+        while (at < stream.len) : (count += 1) {
+            kinds[count] = stream[at];
+            at += HEADER + std.mem.readInt(u24, stream[at + 1 ..][0..3], .little);
+        }
+        try testing.expectEqual(stream.len, at);
+        return kinds[0..count];
+    }
+
+    fn expectPlain(stream: []const u8, plain: []const u8, output: []u8) !void {
+        var decoder: snappy.SliceDecoder = .{};
+        try support.expectBytes(plain, output[0..try decoder.decode(stream, output)]);
+    }
+};
+
+test "[property] - [snappy writer]: a stream reads back and depends on its bytes alone, however they arrive" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const made = try Written.init(arena.allocator());
+    for ([_]snappy.CompressOptions{ .{ .preset = .fast }, .{ .preset = .even }, .{ .preset = .dense } }) |options| {
+        var output = std.Io.Writer.fixed(made.stream);
+        try made.encoder.init(&output, options);
+        try made.encoder.writer.writeAll(made.plain);
+        try testing.expectEqual(made.plain.len, try made.encoder.finish());
+        var kinds: [8]u8 = undefined;
+        try testing.expectEqualSlices(u8, &.{ 0, 1, 0, 0 }, try Written.chunks(output.buffered(), &kinds));
+        try Written.expectPlain(output.buffered(), made.plain, made.again);
+
+        var prng = std.Random.DefaultPrng.init(95);
+        const random = prng.random();
+        for ([_]usize{ 9, 700, 32_768, PLAIN_MAX - 1, PLAIN_MAX, PLAIN_MAX + 1, 2 * PLAIN_MAX + 1 }) |most| {
+            var other = std.Io.Writer.fixed(made.again);
+            try made.encoder.init(&other, options);
+            const w = &made.encoder.writer;
+            var rest: []const u8 = made.plain;
+            while (rest.len > 0) {
+                const n = @min(rest.len, 1 + random.uintLessThan(usize, most));
+                switch (random.uintLessThan(u8, 3)) {
+                    0 => try w.writeAll(rest[0..n]),
+                    1 => {
+                        var parts = [_][]const u8{ rest[0 .. n / 3], "", rest[n / 3 .. n / 2], rest[n / 2 .. n] };
+                        try w.writeVecAll(&parts);
+                    },
+                    else => {
+                        const asked = @min(n, 32_768);
+                        @memcpy(try w.writableSlice(asked), rest[0..asked]);
+                        if (asked < n) try w.writeAll(rest[asked..n]);
+                    },
+                }
+                rest = rest[n..];
+            }
+            try testing.expectEqual(made.plain.len, try made.encoder.finish());
+            try support.expectBytes(output.buffered(), other.buffered());
+        }
+    }
+}
+
+test "[property] - [snappy writer]: a flush ends a chunk, so all bytes before it can be read, and adds nothing twice" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const made = try Written.init(arena.allocator());
+    var output = std.Io.Writer.fixed(made.stream);
+    try made.encoder.init(&output, .{});
+    const w = &made.encoder.writer;
+    try w.flush();
+    try testing.expectEqualStrings(START, output.buffered());
+    var written: usize = 0;
+    for ([_]usize{ 1, 60, 40_000, 25_536, 20_000 }) |n| {
+        try w.writeAll(made.plain[written..][0..n]);
+        written += n;
+        try w.flush();
+        const size = output.end;
+        try w.flush();
+        try testing.expectEqual(size, output.end);
+        try Written.expectPlain(output.buffered(), made.plain[0..written], made.again);
+    }
+    try testing.expectEqual(written, try made.encoder.finish());
+    var kinds: [8]u8 = undefined;
+    try testing.expectEqual(5, (try Written.chunks(output.buffered(), &kinds)).len);
+}
+
+fn refuse(_: *std.Io.Writer) std.Io.Writer.Error!void {
+    return error.WriteFailed;
+}
+
+test "[edge] - [snappy writer]: a flush hands the chunk to the output and does not flush that" {
+    const encoder = try testing.allocator.create(snappy.Compressor);
+    defer testing.allocator.destroy(encoder);
+    var room: [200]u8 = undefined;
+    var output = std.Io.Writer.fixed(&room);
+    var vtable = output.vtable.*;
+    vtable.flush = refuse;
+    output.vtable = &vtable;
+    try encoder.init(&output, .{});
+    try encoder.writer.writeAll("some bytes");
+    try encoder.writer.flush();
+    try testing.expectEqual(START.len + HEADER + CHECKSUM + 10, output.end);
+    try testing.expectEqual(10, try encoder.finish());
+}
+
+test "[edge] - [snappy writer]: a stream of no bytes is the identifier, and noise takes exactly the bound" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const made = try Written.init(arena.allocator());
+    var random = std.Random.DefaultPrng.init(96);
+    random.fill(made.plain);
+    for ([_]usize{ 0, 1, PLAIN_MAX, PLAIN_MAX + 1, 2 * PLAIN_MAX }) |n| {
+        var output = std.Io.Writer.fixed(made.stream[0..snappy.compressBound(n)]);
+        try made.encoder.init(&output, .{ .preset = if (n % 2 == 0) .even else .fast });
+        try made.encoder.writer.writeAll(made.plain[0..n]);
+        try testing.expectEqual(n, try made.encoder.finish());
+        try testing.expectEqual(snappy.compressBound(n), output.end);
+        try Written.expectPlain(output.buffered(), made.plain[0..n], made.again);
+    }
+}
+
+test "[edge] - [snappy writer]: up to 32 KiB can be asked for at once wherever a chunk stands, and no more" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const made = try Written.init(arena.allocator());
+    for ([_]usize{ 0, PLAIN_MAX - 32_768, PLAIN_MAX - 32_767, PLAIN_MAX - 1, PLAIN_MAX }) |before| {
+        var output = std.Io.Writer.fixed(made.stream);
+        try made.encoder.init(&output, .{});
+        const w = &made.encoder.writer;
+        try w.writeAll(made.plain[0..before]);
+        for (0..3) |i| @memcpy(try w.writableSlice(32_768), made.plain[before + i * 32_768 ..][0..32_768]);
+        try testing.expectError(error.WriteFailed, w.writableSlice(PLAIN_MAX + 1));
+        try testing.expectEqual(before + 3 * 32_768, try made.encoder.finish());
+        try Written.expectPlain(output.buffered(), made.plain[0 .. before + 3 * 32_768], made.again);
+    }
+}
+
+test "[failure] - [snappy writer]: a failed output or a finished stream refuses everything after it" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const made = try Written.init(arena.allocator());
+    var output = std.Io.Writer.fixed(made.stream[0 .. START.len - 1]);
+    try testing.expectError(error.WriteFailed, made.encoder.init(&output, .{}));
+    try testing.expectError(error.WriteFailed, made.encoder.finish());
+    for ([_]usize{ START.len, 100, 4000 }) |room| {
+        output = std.Io.Writer.fixed(made.stream[0..room]);
+        try made.encoder.init(&output, .{});
+        try testing.expectError(error.WriteFailed, made.encoder.writer.writeAll(made.plain));
+        try testing.expectError(error.WriteFailed, made.encoder.writer.writeAll("more"));
+        try testing.expectError(error.WriteFailed, made.encoder.writer.writableSlice(1));
+        try testing.expectError(error.WriteFailed, made.encoder.finish());
+    }
+    output = std.Io.Writer.fixed(made.stream);
+    try made.encoder.init(&output, .{});
+    try made.encoder.writer.writeAll("bytes");
+    try testing.expectEqual(5, try made.encoder.finish());
+    try testing.expectError(error.WriteFailed, made.encoder.writer.writeAll("more"));
+    try testing.expectError(error.WriteFailed, made.encoder.finish());
+}
+
 fn mixture(plain: []u8) void {
     var prng = std.Random.DefaultPrng.init(98);
     const random = prng.random();
@@ -592,6 +778,9 @@ test "[unit] - [snappy]: the error sets are the documented ones, and names reach
         "Truncated",           "BadHeader",    "BadBlock",   "BadOffset", "ChecksumMismatch",
         "OutputLimitExceeded", "PeekTooLarge", "ReadFailed",
     });
+    try support.expectErrorNames(snappy.CompressError, &.{"WriteFailed"});
     try testing.expect(snappy.Decompressor.DecompressOptions == snappy.DecompressOptions);
     try testing.expect(snappy.Decompressor.DecompressError == snappy.DecompressError);
+    try testing.expect(snappy.Compressor.CompressOptions == snappy.CompressOptions);
+    try testing.expect(snappy.Compressor.CompressError == snappy.CompressError);
 }

@@ -2,11 +2,14 @@
 //! returned length, and after an error, is unspecified. `Decompressor` is a `std.Io.Reader` that gives out whole,
 //! checked chunks only: all before a fault, nothing of the faulty one or of one past `max_output_bytes`, and `err`
 //! holds the reason. A chunk's header is judged first, then its end, its content and its checksum. A coded chunk over
-//! `CODED_MAX` bytes is `BadBlock`, as is any fault but `BadOffset` in a whole block. A `peek` or `fill` of up to 64
-//! KiB always fits. No bytes at all are an empty stream, and `trailing_data` has no effect: only another chunk can
-//! follow. `init` sets the reader up in place and assumes it stays there. A bare block has no check, and `decodedSize`
-//! only reads the length it declares. `compressBlock` gives the same bytes for the same input and preset, and
-//! `OutputTooSmall` exactly when `output` is shorter than `blockBound`, which is the largest `usize` from 4 GiB on.
+//! `CODED_MAX` bytes is `BadBlock`, as is any fault but `BadOffset` in a whole block. A `peek` or `fill` of up to
+//! 64 KiB always fits. No bytes at all are an empty stream, and `trailing_data` has no effect: only another chunk can
+//! follow. `Compressor` is a `std.Io.Writer`. A chunk ends after 64 KiB and at `writer.flush()`, which does not flush
+//! `output`, never by the size of a write, and is stored unless it shrinks by an eighth; without a flush a stream takes
+//! at most `compressBound`. A contiguous request of up to 32 KiB always fits. `init` sets a type up in place and
+//! assumes it stays there. A bare block has no check, and `decodedSize` only reads the length it declares.
+//! `compressBlock` gives the same bytes for the same input and preset, and `OutputTooSmall` exactly when `output` is
+//! shorter than `blockBound`, which is the largest `usize` from 4 GiB on.
 
 const std = @import("std");
 const engine = @import("../engine/snappy/decode.zig");
@@ -15,6 +18,7 @@ const Crc32c = @import("../kernel/crc32c.zig").Crc32c;
 const copy = @import("../kernel/copy.zig");
 const Preset = @import("../engine/encode.zig").Preset;
 const stream_reader = @import("../stream/reader.zig");
+const stream_writer = @import("../stream/writer.zig");
 
 pub const SliceError = error{ Truncated, BadHeader, BadBlock, BadOffset, ChecksumMismatch, OutputLimitExceeded };
 
@@ -22,8 +26,18 @@ pub const DecompressOptions = stream_reader.Options;
 
 pub const DecompressError = SliceError || error{ PeekTooLarge, ReadFailed };
 
+pub const CompressOptions = stream_writer.Options;
+
+pub const CompressError = std.Io.Writer.Error;
+
+pub fn compressBound(len: usize) usize {
+    const chunks = len / PLAIN_MAX + @intFromBool(len % PLAIN_MAX != 0);
+    return len +| (START.len + (HEADER + CHECKSUM) * chunks);
+}
+
 const format = @This();
 const IDENTIFIER = "sNaPpY";
+const START = "\xff\x06\x00\x00" ++ IDENTIFIER;
 const PLAIN_MAX = 65536;
 const CODED_MAX = 32 + PLAIN_MAX + PLAIN_MAX / 6;
 const HEADER = 4;
@@ -338,8 +352,132 @@ const Tables = struct {
     }
 };
 
+pub const SliceEncoder = stream_writer.SliceEncoder(Compressor);
+
+pub const Compressor = struct {
+    pub const CompressOptions = format.CompressOptions;
+    pub const CompressError = format.CompressError;
+    const ASKED_MAX = 32768;
+
+    writer: std.Io.Writer,
+    output: *std.Io.Writer,
+    options: format.CompressOptions,
+    open: bool,
+    total: u64,
+    coded: [HEADER + CHECKSUM + encode.blockBound(PLAIN_MAX)]u8,
+    plain: [PLAIN_MAX + ASKED_MAX]u8 align(64),
+    tables: Tables,
+
+    const vtable: std.Io.Writer.VTable = .{ .drain = drain, .flush = flush, .rebase = rebase };
+
+    pub fn init(self: *Compressor, output: *std.Io.Writer, options: format.CompressOptions) format.CompressError!void {
+        self.writer = .{ .vtable = &vtable, .buffer = self.plain[0..PLAIN_MAX], .end = 0 };
+        self.output = output;
+        self.options = options;
+        self.open = true;
+        self.total = 0;
+        errdefer self.close();
+        try output.writeAll(START);
+    }
+
+    pub fn finish(self: *Compressor) format.CompressError!u64 {
+        if (!self.open) return error.WriteFailed;
+        defer self.close();
+        try self.writeAll();
+        return self.total;
+    }
+
+    fn close(self: *Compressor) void {
+        self.open = false;
+        self.writer = .failing;
+    }
+
+    fn parent(w: *std.Io.Writer) *Compressor {
+        return @alignCast(@fieldParentPtr("writer", w));
+    }
+
+    fn writeAll(self: *Compressor) format.CompressError!void {
+        const w = &self.writer;
+        try self.writeFull();
+        if (w.end > 0) try self.writeChunk(self.plain[0..w.end]);
+        w.end = 0;
+    }
+
+    fn writeFull(self: *Compressor) format.CompressError!void {
+        const w = &self.writer;
+        if (w.end >= PLAIN_MAX) {
+            try self.writeChunk(self.plain[0..PLAIN_MAX]);
+            w.end -= PLAIN_MAX;
+            @memcpy(self.plain[0..w.end], self.plain[PLAIN_MAX..][0..w.end]);
+        }
+        w.buffer = self.plain[0..PLAIN_MAX];
+    }
+
+    fn writeChunk(self: *Compressor, plain: []const u8) format.CompressError!void {
+        const head = self.coded[0 .. HEADER + CHECKSUM];
+        const most = plain.len - plain.len / 8;
+        const coded = switch (self.options.preset) {
+            inline else => |preset| self.tables.coder(preset).shrink(plain, self.coded[head.len..], most),
+        };
+        head[0] = @intFromBool(coded == null);
+        std.mem.writeInt(u24, head[1..HEADER], @intCast(CHECKSUM + (coded orelse plain.len)), .little);
+        std.mem.writeInt(u32, head[HEADER..], masked(plain), .little);
+        self.total += plain.len;
+        if (coded) |size| return self.output.writeAll(self.coded[0 .. head.len + size]);
+        var parts = [_][]const u8{ head, plain };
+        return self.output.writeVecAll(&parts);
+    }
+
+    fn drain(w: *std.Io.Writer, data: []const []const u8, splat: usize) format.CompressError!usize {
+        const self = parent(w);
+        if (!self.open) return error.WriteFailed;
+        errdefer self.close();
+        try self.writeFull();
+        var consumed: usize = 0;
+        for (data[0 .. data.len - 1]) |bytes| consumed += try self.take(bytes);
+        const pattern = data[data.len - 1];
+        for (0..splat) |_| consumed += try self.take(pattern);
+        return consumed;
+    }
+
+    fn take(self: *Compressor, bytes: []const u8) format.CompressError!usize {
+        const w = &self.writer;
+        var rest = bytes;
+        while (rest.len > 0) {
+            const n = @min(rest.len, PLAIN_MAX - w.end);
+            if (n == PLAIN_MAX) {
+                try self.writeChunk(rest[0..n]);
+            } else {
+                @memcpy(self.plain[w.end..][0..n], rest[0..n]);
+                w.end += n;
+                try self.writeFull();
+            }
+            rest = rest[n..];
+        }
+        return bytes.len;
+    }
+
+    fn rebase(w: *std.Io.Writer, preserve: usize, capacity: usize) format.CompressError!void {
+        const self = parent(w);
+        if (!self.open) return error.WriteFailed;
+        if (w.buffer.len - w.end >= capacity) return;
+        if (preserve > 0 or capacity > ASKED_MAX) return error.WriteFailed;
+        errdefer self.close();
+        try self.writeFull();
+        w.buffer = &self.plain;
+    }
+
+    fn flush(w: *std.Io.Writer) format.CompressError!void {
+        const self = parent(w);
+        if (!self.open) return error.WriteFailed;
+        errdefer self.close();
+        try self.writeAll();
+    }
+};
+
 comptime {
     std.debug.assert(PEEK_MAX - 1 + PLAIN_MAX <= Decompressor.BUFFER);
     if (@sizeOf(usize) == 8) std.debug.assert(@sizeOf(Decompressor) == 146240);
+    if (@sizeOf(usize) == 8) std.debug.assert(@sizeOf(Compressor) == 427776);
     if (@sizeOf(usize) == 8) std.debug.assert(@sizeOf(BlockEncoder) == 262784);
 }
