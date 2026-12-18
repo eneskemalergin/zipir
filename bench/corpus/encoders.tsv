@@ -12,6 +12,8 @@
 # format, htslib's usual build); igzip 1 and libdeflate's sweet spot write the other two kinds of
 # DEFLATE stream a decoder meets: few long matches, and a near-optimal parse with many short ones.
 # zstd 3 is the zstd command's default level, so most .zst files in use are written at it.
+# The lz4 command's default is its first level, in blocks of 4 MiB. snzip has one level. Neither format has a second
+# encoder here whose files a decoder meets often.
 format	encoder	levels	ladder	tiers	anchor	items
 gzip	zlib-ng	even	no	smoke	-	no
 gzip	zlib-ng	lanes	yes	dev,bench,full	zlib-ng	no
@@ -26,3 +28,9 @@ bgzf	bgzip-libdeflate	lanes	yes	dev,bench,full	bgzip-libdeflate	no
 zstd	zstd-cli	even	no	smoke	-	no
 zstd	zstd-cli	lanes,3	yes	dev,bench,full	libzstd	no
 zstd	libzstd	lanes	no	dev,bench,full	-	only
+lz4	lz4-cli	even	no	smoke	-	no
+lz4	lz4-cli	lanes	yes	dev,bench,full	liblz4	no
+lz4	liblz4	lanes	no	dev,bench,full	-	only
+snappy	snzip	even	no	smoke	-	no
+snappy	snzip	lanes	yes	dev,bench,full	google-snappy	no
+snappy	google-snappy	lanes	no	dev,bench,full	-	only

@@ -74,6 +74,15 @@ def standing(pos, noise):
     return "level" if abs(pos["median"] - 1) <= noise["median"] else "ahead" if pos["median"] > 1 else "behind"
 
 
+def own_standing(time, size, noise):
+    """Where a preset stands against its comparator's own level, when most shapes have no size at equal speed: ahead or
+    behind when time and size agree, or one of them is level, and apart when the comparator is faster and writes more, or
+    slower and writes less."""
+    t, s = standing(time, noise), "level" if abs(size["median"] - 1) < 0.0005 else "ahead" if size["median"] > 1 else "behind"
+    said = {t, s} - {"level", None}
+    return "level" if not said else said.pop() if len(said) == 1 else "apart"
+
+
 def preset_block(shapes, preset, comp, lanes):
     c = comp["fast"] if preset == "fast" else comp["curve"]
     level = lanes[c["tool"]][preset]
@@ -104,8 +113,17 @@ def preset_block(shapes, preset, comp, lanes):
     }
     block["time"]["standing"] = standing(block["time"], block["noise"])
     if preset != "fast":
-        block["equal_speed"] = stat([s.get("equal_speed") for s in main])
-        block["equal_speed"]["standing"] = standing(block["equal_speed"], block["noise"]) if block["equal_speed"] else None
+        found = [s["equal_speed"] for s in main if s.get("equal_speed")]
+        # a median needs most of the shapes; without them the preset is read against the comparator's own level
+        block["equal_speed"] = stat(found) if 2 * len(found) > len(main) else None
+        if block["equal_speed"]:
+            block["equal_speed"]["standing"] = standing(block["equal_speed"], block["noise"])
+        else:
+            sides = [s["where"].split(" ")[0] for s in main if s.get("where")]
+            block["own_level"] = {**block["size"], "standing": own_standing(block["time"], block["size"], block["noise"]),
+                                  "zipir_is": max(sorted(set(sides)), key=sides.count) if sides else None, "shapes": len(sides)}
+            for s in block["shapes"]:
+                s["own_standing"] = own_standing(*({"median": s[k]} for k in ("time", "size", "noise")))
         block["equal_speed_lanes_only"] = stat([s.get("equal_speed_lanes_only") for s in main])
         block["equal_speed_shapes"] = gaps
         block["equal_speed_beyond"] = beyond  # shapes where no comparator level brackets zipir's speed: in no median
@@ -183,7 +201,7 @@ def memory_block(rows, fmt):
         if r["fmt"] == fmt and r["part"] == "lanes" and r["shape"] not in ag.INCOMPRESSIBLE and r["rss"]:
             key = r["level"] if r["op"] == "compress" else "decode"
             by[r["tool"]][key].append(r)
-    return {"budget": ag.DEFLATE_BUDGET if fmt != "zstd" else None,
+    return {"budget": ag.DEFLATE_BUDGET if fmt in ag.DEFLATE_FORMATS else None,
             "rows": [{"tool": t, "levels": {lv: {"rss": stat([r["rss"] for r in rs], 0), "rss_net": stat([ag.rss_net(r) for r in rs], 0)}
                                             for lv, rs in sorted(v.items())}} for t, v in sorted(by.items())]}
 
@@ -264,6 +282,21 @@ def scaling_block(rows, fmt):
             out.append({"shape": shape, "op": op, "lane": lane, "zipir_level": zl, "anchor": tool, "anchor_level": lv,
                         "anchor_label": label(tool, lv), "points": pts})
     return out or None
+
+
+def decode_note(codec):
+    """The format's note on decompression (aggregate.DECODE_NOTE), with the fastest streaming decoder's time over zipir's
+    at the smallest and the largest size of the ladders, each the median over the shapes that have it."""
+    text, tool = ag.DECODE_NOTE[codec["id"]], codec["decode"]["standing"]["tool"]
+    at = defaultdict(list)
+    for s in codec["scaling"] or []:
+        if s["op"] == "decompress" and s["anchor"] == tool:
+            for p in s["points"]:
+                at[p["bytes"]].append(p["anchor_time"])
+    if len(at) < 2:
+        return text + "."
+    lo, hi = min(at), max(at)
+    return f"{text}: {ag.short(tool)} takes {ag.median(at[lo]):.2f}x zipir's time at {lo >> 20} MiB and {ag.median(at[hi]):.2f}x at {hi >> 20} MiB."
 
 
 def items_block(rows, fmt, items_of):
@@ -432,6 +465,10 @@ def build_report(rows):
             "decode": decode_block(rows, fmt, lanes), "memory": memory_block(rows, fmt),
             "frontier": frontier_block(rows, fmt), "scaling": scaling_block(rows, fmt), "items": items_block(rows, fmt, items_of)})
         codecs[-1]["items_summary"] = items_summary(codecs[-1]["items"], comp["curve"]["tool"], codecs[-1]["decode"])
+        if fmt in ag.PEER_NOTE:
+            codecs[-1]["note"] = ag.PEER_NOTE[fmt]
+        if fmt in ag.DECODE_NOTE and (codecs[-1]["decode"] or {}).get("standing"):
+            codecs[-1]["decode_note"] = decode_note(codecs[-1])
     meta = {"run": run, "zipir_build": zipir_keys, "cpu": rows[0]["cpu"], "machine": platform.machine(),
             "date": run[:15], "basis": "net wall time, every ratio inside one batch",
             "shapes": shapes, "compressible": [s for s in shapes if s not in ag.INCOMPRESSIBLE],

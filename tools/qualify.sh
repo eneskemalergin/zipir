@@ -105,7 +105,7 @@ expect_trailer() {
 }
 
 qualify_empty() {
-    local empty="$WORK/empty" encoded="$WORK/empty.enc" out="$WORK/empty.out" level format="${P_FORMAT[$TOOL]}"
+    local empty="$WORK/empty" encoded="$WORK/empty.sz" out="$WORK/empty.out" level format="${P_FORMAT[$TOOL]}"
     CAT=- CLS=- FILE="empty.$format"
     : >"$empty"
     if [[ -z "$LEVELS" ]]; then
@@ -116,6 +116,8 @@ qualify_empty() {
             bgzf) python3 -c 'import sys; sys.stdout.buffer.write(bytes.fromhex("1f8b08040000000000ff0600424302001b0003000000000000000000"))' >"$encoded" ;;
             # One empty frame: magic, single-segment header with content size 0, and an empty last raw block.
             zstd) printf '\x28\xb5\x2f\xfd\x20\x00\x01\x00\x00' >"$encoded" ;;
+            lz4) printf '\x04\x22\x4d\x18\x44\x40\x5e\x00\x00\x00\x00\x05\x5d\xcc\x02' >"$encoded" ;;
+            snappy) printf '\xff\x06\x00\x00sNaPpY' >"$encoded" ;;
         esac
         expect_decode decompress empty "$encoded" "$empty"
         return
@@ -142,9 +144,10 @@ qualify_empty() {
     done
 }
 
-# Compressor checks for zlib, deflate, and bgzf: the output passes the reference and round-trips.
+# Compressor checks for every format but gzip: the output passes the reference and round-trips. snzip leaves a file
+# alone, without an error, unless its name ends in .sz.
 qualify_compressor() {
-    local format="$1" plain="$2" new="$WORK/tool.enc" level
+    local format="$1" plain="$2" new="$WORK/tool.sz" level
     for level in $LEVELS; do
         attempt tool_run "$TOOL" compress "$level" "$plain" "$new"
         if [[ "$ST" != 0 ]]; then
@@ -259,9 +262,10 @@ qualify_bgzf_file() {
     qualify_compressor bgzf "$plain"
 }
 
-qualify_zstd_file() {
-    local input="$1" plain="$WORK/plain" bad="$WORK/bad.zst" out="$WORK/out"
-    attempt zstd_decode "$input" "$plain"
+# zstd and LZ4: frames with a content checksum at the end.
+qualify_frame_file() {
+    local format="$1" input="$2" plain="$WORK/plain" bad="$WORK/bad.enc" out="$WORK/out"
+    attempt plain_of "$format" "$input" "$plain"
     if [[ "$ST" != 0 ]]; then
         rec decompress corpus_test blocking fail "status $ST $ERR"
         return
@@ -270,7 +274,7 @@ qualify_zstd_file() {
     expect_decode decompress plaintext "$input" "$plain"
     if [[ "$CLS" == sanity ]]; then
         expect_decode decompress stdin - "$plain" <"$input"
-        # Two frames back to back are one zstd stream, and the decoder must return both.
+        # Two frames back to back are one stream, and the decoder must return both.
         cat -- "$input" "$input" >"$bad"
         cat -- "$plain" "$plain" >"$WORK/plain2"
         expect_decode decompress concat "$bad" "$WORK/plain2"
@@ -289,9 +293,40 @@ qualify_zstd_file() {
         fi
         rec decompress bounds skip skip 'adapter CLI has no output cap flag'
     fi
-    # Every level file has the same plaintext; the compressors are checked once, through the level 3 row.
-    [[ "$FILE" == *.l3.zst ]] || return 0
-    qualify_compressor zstd "$plain"
+    # Every level file has the same plaintext; the compressors are checked once.
+    if is_compress_row "$format" "$FILE"; then qualify_compressor "$format" "$plain"; fi
+}
+
+qualify_zstd_file() { qualify_frame_file zstd "$1"; }
+qualify_lz4_file() { qualify_frame_file lz4 "$1"; }
+
+qualify_snappy_file() {
+    local input="$1" plain="$WORK/plain" bad="$WORK/bad.sz" size
+    attempt snappy_decode "$input" "$plain"
+    if [[ "$ST" != 0 ]]; then
+        rec decompress corpus_test blocking fail "status $ST $ERR"
+        return
+    fi
+    rec decompress corpus_test blocking pass ''
+    expect_decode decompress plaintext "$input" "$plain"
+    if [[ "$CLS" == sanity ]]; then
+        size="$(stat -c '%s' "$input")"
+        expect_decode decompress stdin - "$plain" <"$input"
+        # The identifier that opens the second stream may stand between two chunks.
+        cat -- "$input" "$input" >"$bad"
+        cat -- "$plain" "$plain" >"$WORK/plain2"
+        expect_decode decompress concat "$bad" "$WORK/plain2"
+        head -c "$((size - 1))" -- "$input" >"$bad"
+        expect_reject truncated "$bad"
+        # The format has no end mark, so bytes after the stream are another chunk, and this one is cut short.
+        { cat -- "$input" && printf 'tail'; } >"$bad"
+        expect_reject trailing "$bad"
+        flip_byte "$input" 0 "$bad" && expect_reject bad_identifier "$bad"
+        # The first chunk's CRC-32C starts 14 bytes in, behind the identifier and the chunk's own header.
+        flip_byte "$input" 14 "$bad" && expect_reject corrupt_checksum "$bad"
+        rec decompress bounds skip skip 'adapter CLI has no output cap flag'
+    fi
+    qualify_compressor snappy "$plain"
 }
 
 qualify_gzip_file() {
@@ -373,11 +408,7 @@ qualify_gzip_file() {
 qualify_records() {
     local format="$1" corpus_file="$2" level helper="$TOOLS_DIR/records.py"
     RECORDS_RESULT=pass
-    case "$format" in
-        zstd) "$BIN_DIR/zstd-cli" -d -q -c -- "$corpus_file" >"$WORK/rec.plain" ;;
-        deflate) python3 -I -c 'import sys, zlib; sys.stdout.buffer.write(zlib.decompress(open(sys.argv[1], "rb").read(), -15))' "$corpus_file" >"$WORK/rec.plain" ;;
-        *) python3 -I -c 'import sys, zlib; sys.stdout.buffer.write(zlib.decompress(open(sys.argv[1], "rb").read()))' "$corpus_file" >"$WORK/rec.plain" ;;
-    esac
+    plain_of "$format" "$corpus_file" "$WORK/rec.plain"
     python3 -I "$helper" make "$WORK/rec.plain" "$WORK/rec.in"
     if [[ "${P_RECORDS[$TOOL]}" == yes ]]; then
         for level in $LEVELS; do
@@ -438,7 +469,7 @@ qualify_tool() {
         if [[ "${P_RECORDS[$TOOL]}" != no && "$class" == sanity && "$RECORDS_RESULT" == - ]]; then
             qualify_records "${P_FORMAT[$TOOL]}" "$(data_path "$category" "${P_FORMAT[$TOOL]}" "$class" "$filename")"
         fi
-        rm -f -- "$WORK"/plain* "$WORK"/bad.* "$WORK"/out "$WORK"/tool.gz "$WORK"/tool.enc "$WORK"/ref
+        rm -f -- "$WORK"/plain* "$WORK"/bad.* "$WORK"/out "$WORK"/tool.* "$WORK"/ref
     done
 
     {
@@ -451,6 +482,8 @@ qualify_tool() {
             gzip) printf 'oracle\t%s\n' "$(gzip --version | head -1)" ;;
             bgzf) printf 'oracle\t%s; common.sh BGZF walker\n' "$(gzip --version | head -1)" ;;
             zstd) printf 'oracle\tlibzstd %s zstd-cli -d\n' "$ZSTD_VERSION" ;;
+            lz4) printf 'oracle\tliblz4 %s lz4-cli -d\n' "$LZ4_VERSION" ;;
+            snappy) printf 'oracle\tsnzip %s -d over snappy %s\n' "$SNZIP_VERSION" "$SNAPPY_VERSION" ;;
             *) printf 'oracle\tpython-zlib %s\n' "$(python3 -c 'import zlib; print(zlib.ZLIB_RUNTIME_VERSION)')" ;;
         esac
         host_state

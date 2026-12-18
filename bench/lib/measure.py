@@ -116,12 +116,13 @@ PLANS = {
     "publish": {
         "about": "the publication set: public core shapes at their cut, prime peers (each engine once) at their lanes and "
                  "one level between each pair of lanes, at least 5 rounds a batch, and every core ladder rung up to 64 MiB "
-                 "timed for zipir beside its comparator in each lane (the fast comparator, else the anchor), for gzip, BGZF "
-                 "and zstd (zlib and raw DEFLATE run gzip's engine with other framing, so their scaling is gzip's)",
+                 "timed for zipir beside its comparator in each lane (the fast comparator, else the curve comparator), for gzip, BGZF, "
+                 "zstd, LZ4 and Snappy (zlib and raw DEFLATE run gzip's engine with other framing, so their scaling is gzip's)",
         "tier": "prime", "size": "cut", "warmup": 1, "target": 3.0, "rounds_min": 5, "rounds_max": 10,
         "shapes": "core", "curves": "core", "curve_levels": "between", "ladder": "core", "ladder_peers": "comparators",
-        "ladder_formats": ["gzip", "bgzf", "zstd"], "ladder_rounds_max": 6, "ladder_from": 1 << 20, "ladder_to": 64 << 20,
-        "items": "public", "items_formats": ["zlib", "deflate", "zstd"], "items_cap": "1M",
+        "ladder_formats": ["gzip", "bgzf", "zstd", "lz4", "snappy"], "ladder_rounds_max": 6, "ladder_from": 1 << 20,
+        "ladder_to": 64 << 20,
+        "items": "public", "items_formats": ["zlib", "deflate", "zstd", "lz4", "snappy"], "items_cap": "1M",
         "fresh": True, "published": True,
     },
     "publish-check": {
@@ -129,8 +130,9 @@ PLANS = {
         "tier": "prime", "size": "cut", "warmup": 1, "target": 3.0, "rounds_min": 5, "rounds_max": 10,
         "shapes": ["fastq-public", "bam", "text-english"], "curves": ["fastq-public", "bam", "text-english"],
         "curve_levels": "between", "ladder": ["bam"], "ladder_peers": "comparators",
-        "ladder_formats": ["gzip", "bgzf", "zstd"], "ladder_rounds_max": 6, "ladder_from": 1 << 20, "ladder_to": 16 << 20,
-        "items": ["fastq-public-pieces", "bam-pieces"], "items_formats": ["zlib", "deflate", "zstd"], "items_cap": "1M",
+        "ladder_formats": ["gzip", "bgzf", "zstd", "lz4", "snappy"], "ladder_rounds_max": 6, "ladder_from": 1 << 20,
+        "ladder_to": 16 << 20, "items": ["fastq-public-pieces", "bam-pieces"],
+        "items_formats": ["zlib", "deflate", "zstd", "lz4", "snappy"], "items_cap": "1M",
     },
     "pairs-check": {
         "about": "a zipir-only run on three core shapes at their cut: zipir beside its comparators in one batch per input, "
@@ -311,22 +313,27 @@ def compressor_levels(peer, lane_names, which):
 
 
 def plan_comparators(peers):
-    """format -> (fast comparator tool, its fast level): by aggregate.run_comparators's rule on the newest publish run
-    in the store, so a plan times beside zipir the tools its positions are read against. The curve comparator is the
-    anchor (encoders.tsv) in every codec. With no publish run stored, the anchor stands in for the fast one too."""
+    """format -> its two comparators, {"fast": (tool, its fast level), "curve": tool}, by aggregate.run_comparators's
+    rule, so a plan times beside zipir the tools its positions are read against. The rule reads the publish run in the
+    store that timed the format most fully (tools and shapes), the newest among equals, so a check on a few shapes never
+    stands in for a full run. In a format no publish run holds, the anchor (encoders.tsv) stands in for both."""
     import aggregate
     import store
-    anchors = anchor_map(set(peers))
-    out = {f: (a, peers[a]["lanes"]["fast"]) for f, a in anchors.items() if a in peers}
-    db = store.connect(readonly=True)
-    run = db.execute("select run from sample where run like '%-publish-%' order by run desc limit 1").fetchone()
-    if run:
-        rows = aggregate.run_rows(db, run[0])
-        lanes = aggregate.lane_table()
-        for f in list(out):
-            comp = aggregate.run_comparators(rows, f, lanes)
-            if comp and comp["fast"]["tool"] in peers:
-                out[f] = (comp["fast"]["tool"], comp["fast"]["level"])
+    db, lanes = store.connect(readonly=True), aggregate.lane_table()
+    out = {}
+    for f, anchor in anchor_map(set(peers)).items():
+        out[f] = {"fast": (anchor, peers[anchor]["lanes"]["fast"]), "curve": anchor}
+        run = db.execute("select run from sample where run like '%-publish-%' and fmt = ? and part = 'lanes' and op = 'compress' "
+                         "group by run order by count(distinct tool || ' ' || shape) desc, run desc limit 1", (f,)).fetchone()
+        comp = aggregate.run_comparators(aggregate.run_rows(db, run[0]), f, lanes) if run else None
+        if not comp:
+            print(f"warning: the store has no publish run of {f}, so {anchor} stands in for its comparators; "
+                  "a publish-check run finds them", file=sys.stderr)
+            continue
+        if comp["fast"]["tool"] in peers:
+            out[f]["fast"] = (comp["fast"]["tool"], comp["fast"]["level"])
+        if comp["curve"]["tool"] in peers:
+            out[f]["curve"] = comp["curve"]["tool"]
     return out
 
 
@@ -360,13 +367,16 @@ def plan_decoders(peers):
     return {f: t for f, (t, _) in out.items()}
 
 
-def comparator_subjects(part, fmt, peers, lane_names, plain, anchor, fast):
-    """The comparators of zipir's positions on one input, for one batch: the anchor (every codec's curve comparator)
-    at its lanes and the level between each pair of lanes, and the fast comparator at its fast level."""
-    p = peers[anchor]
-    levels = compressor_levels(p, lane_names, "lanes") + between_levels(p, lane_names)
-    subs = [Subject(part, anchor, "compress", lv, lane, p, plain, plain, fmt) for lv, lane in levels]
-    if fast and fast[0] in peers and not any(s.tool == fast[0] and s.level == fast[1] for s in subs):
+def comparator_subjects(part, fmt, peers, lane_names, plain, comp):
+    """The comparators of zipir's positions on one input, for one batch: the curve comparator at its lanes and the
+    level between each pair of lanes, and the fast comparator at its fast level."""
+    curve, fast = comp["curve"], comp["fast"]
+    p = peers[curve]
+    levels = {}
+    for lv, lane in compressor_levels(p, lane_names, "lanes") + between_levels(p, lane_names):
+        levels.setdefault(lv, lane)  # a level that stands in two lanes is timed once
+    subs = [Subject(part, curve, "compress", lv, lane, p, plain, plain, fmt) for lv, lane in levels.items()]
+    if not any(s.tool == fast[0] and s.level == fast[1] for s in subs):
         subs.append(Subject(part, fast[0], "compress", fast[1], "fast", peers[fast[0]], plain, plain, fmt))
     return subs
 
@@ -382,7 +392,6 @@ def plan_subjects(spec):
         return [(t, p) for t, p in sorted(peers.items()) if p["format"] == fmt and p["levels"]]
 
     ladder_encoder = {e["format"]: e["encoder"] for e in build.read_tsv(MANIFESTS / "encoders.tsv") if e["ladder"] == "yes"}
-    anchors = anchor_map(set(peers))
 
     seen_bytes = {}
 
@@ -418,7 +427,7 @@ def plan_subjects(spec):
                 if not z or fmt not in comps:
                     continue
                 subs = [Subject("pairs", t, "compress", lv, lane, p, plain, plain, fmt) for t, p in z for lv, lane in compressor_levels(p, lane_names, "lanes")]
-                subs += comparator_subjects("pairs", fmt, peers, lane_names, plain, anchors.get(fmt), comps[fmt])
+                subs += comparator_subjects("pairs", fmt, peers, lane_names, plain, comps[fmt])
                 groups.append(("pairs", f"compress.{fmt}.{shape}.{plain['size']}", subs))
     for shape in pick_shapes(spec, index, "shapes"):
         plain = plaintext_of(index, shape, spec["size"])
@@ -436,9 +445,9 @@ def plan_subjects(spec):
                 for lv, lane in compressor_levels(p, lane_names, "lanes" if t.startswith("zipir-") else spec.get("curve_levels", "all")):
                     subs.append(Subject("curve", t, "compress", lv, lane, p, plain, plain, fmt))
             # the comparators at every level they are read at, so equal speed is read inside this one batch
-            if fmt in comps and anchors.get(fmt) in peers:
+            if fmt in comps:
                 have = {(s.tool, s.level) for s in subs}
-                subs += [s for s in comparator_subjects("curve", fmt, peers, lane_names, plain, anchors[fmt], comps[fmt])
+                subs += [s for s in comparator_subjects("curve", fmt, peers, lane_names, plain, comps[fmt])
                          if (s.tool, s.level) not in have]
             groups.append(("curve", f"compress.{fmt}.{shape}.{plain['size']}", subs))
     ladder_formats = spec.get("ladder_formats", formats)
@@ -464,10 +473,11 @@ def plan_subjects(spec):
             for fmt in [f for f in formats if f in ladder_formats]:
                 for lane in lane_names:
                     # zipir's preset in every lane; with ladder_peers "comparators", beside it the comparator its position
-                    # in that lane is read against (the fast comparator, else the anchor at the lane's level), so every
-                    # rung compares inside its batch; otherwise peers in the middle lane only (scaling, not ranking)
+                    # in that lane is read against (the fast comparator, else the curve comparator at the lane's level), so
+                    # every rung compares inside its batch; otherwise peers in the middle lane only (scaling, not ranking)
                     if spec.get("ladder_peers") == "comparators":
-                        cmp_tool = comps.get(fmt, (None, None))[0] if lane == lane_names[0] else anchors.get(fmt)
+                        comp = comps.get(fmt)
+                        cmp_tool = None if not comp else comp["fast"][0] if lane == lane_names[0] else comp["curve"]
                         keep = lambda t, cmp_tool=cmp_tool: t.startswith("zipir-") or t == cmp_tool
                     else:
                         keep = lambda t, lane=lane: t.startswith("zipir-") or lane == lane_names[1]
@@ -634,7 +644,7 @@ def drop_stored(groups, zipir, n_sentinels, write=True):
     # one anchor per batch is enough (every member of a batch reads the same input): keep its middle lane
     for i, (part, key, subs) in enumerate(out):
         if part == "pairs":
-            continue  # the anchor is a comparator there, at every level it is read at
+            continue  # its comparators stay at every level they are read at
         anchors = [x for x in subs if x.tool == anchor_of.get(x.fmt) and x.op == "compress" and (x.key in held and x.key not in keep_keys)]
         if len(anchors) > 1:
             keep = next((x for x in anchors if x.lane == build.load_peers()[1][1]), anchors[0])

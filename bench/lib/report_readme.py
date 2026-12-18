@@ -38,8 +38,10 @@ def mib(b):
 
 # zipir's fixed workspace per operation, as the API reference (wiki/API.md, Workspaces) states it, in bytes; the CLI
 # compresses BGZF with bgzf.Compressor and decodes each format with its Decompressor
-WORKSPACE = {"compress": {"gzip": 428_632, "zlib": 428_632, "deflate": 428_632, "bgzf": 657_552, "zstd": 5_013_952},
-             "decompress": {"gzip": 175_296, "zlib": 175_160, "deflate": 175_152, "bgzf": 175_520, "zstd": 8_808_832}}
+WORKSPACE = {"compress": {"gzip": 428_632, "zlib": 428_632, "deflate": 428_632, "bgzf": 657_552, "zstd": 5_013_952,
+                          "lz4": 427_072, "snappy": 427_776},
+             "decompress": {"gzip": 175_296, "zlib": 175_288, "deflate": 175_280, "bgzf": 175_648, "zstd": 8_808_832,
+                            "lz4": 174_432, "snappy": 146_240}}
 
 
 def ends(rows, key):
@@ -65,6 +67,22 @@ def names(cs):
     return n[0] if len(n) == 1 else ", ".join(n[:-1]) + " and " + n[-1]
 
 
+def listed(words):
+    """A list in words with a comma before its last "and" where it has three or more."""
+    return words[0] if len(words) == 1 else " and ".join(words) if len(words) == 2 else ", ".join(words[:-1]) + ", and " + words[-1]
+
+
+def met(group):
+    """The comparators of (codec, preset) pairs and the codecs they stand in: "zlib-ng 1 in zlib and raw DEFLATE". One
+    comparator for all, or one for each, are two lists in the same order; any other share-out names each with its own."""
+    by = {}
+    for c, b in group:
+        by.setdefault(b["comparator"]["label"], []).append(c)
+    if len(by) in (1, len(group)):
+        return f"{names([{'name': l} for l in by])} in {names([c for c, _ in group])}"
+    return names([{"name": f"{l} in {names(cs)}"} for l, cs in by.items()])
+
+
 def short_label(label):
     return label.rsplit(" ", 1)[0] if label[-1].isdigit() and "(" not in label else label
 
@@ -72,8 +90,26 @@ def short_label(label):
 def findings(r):
     """The report's findings in reading order, the sentences this README lists and report.json stores."""
     S = sentences(r)
-    return [s for s in (S["presets_deflate"], S["presets_bgzf"], S["presets_zstd"], S["fast"], S["decode"],
-                        S["memory"], S["scaling_fast"], S["scaling_even"], S["scaling_dense"], S["items"], S["incompressible"]) if s]
+    return [s for s in (*S["presets"], S["fast"], S["decode"], S["memory"], S["scaling_fast"], S["scaling_even"],
+                        S["scaling_dense"], S["items"], S["incompressible"]) if s]
+
+
+def preset_groups(codecs):
+    """The codecs in report order, neighbours together where even and dense meet the same comparator levels: one
+    sentence each."""
+    groups = []
+    for c in codecs:
+        against = [c["presets"][p]["comparator"]["label"] for p in ("even", "dense")]
+        if groups and groups[-1][0] == against:
+            groups[-1][1].append(c)
+        else:
+            groups.append((against, [c]))
+    return [cs for _, cs in groups]
+
+
+def budgeted(codecs):
+    """The codecs that share the DEFLATE formats' memory budget, and the others."""
+    return [c for c in codecs if c["memory"]["budget"]], [c for c in codecs if not c["memory"]["budget"]]
 
 
 def eq_words(pairs):
@@ -86,36 +122,39 @@ def eq_words(pairs):
     return f"{span([b['equal_speed']['median'] for _, b in pairs], more)} ({words})"
 
 
+def own_words(b, p):
+    """A preset most of whose shapes have no size at equal speed, as a clause: why, and what the comparator writes at its
+    own level."""
+    own, label = b["own_level"], b["comparator"]["label"]
+    return (f"at {p} no level of {short_label(label)} is as {'slow' if own['zipir_is'] == 'slower' else 'fast'} as zipir on most shapes, "
+            f"and {label} itself writes {more(own['median'])} ({own['standing']})")
+
+
 def preset_sentence(cs, lead):
     """Even and dense of a group of codecs that share a comparator, in one sentence: the comparator's time at its own
     levels, then the size it would write at zipir's speed, with its standing."""
-    ev = [(c, c["presets"]["even"]) for c in cs if c["presets"]["even"].get("equal_speed")]
-    de = [(c, c["presets"]["dense"]) for c in cs if c["presets"]["dense"].get("equal_speed")]
-    if not ev or not de:
-        return ""
-    times = span([b["time"]["median"] for _, b in ev + de], x)
-    e0, d0 = ev[0][1], de[0][1]
-    return (f"{lead}{e0['comparator']['label']} and {d0['comparator']['label']} take {times} zipir's time against even and dense; "
-            f"at zipir's speed {short_label(e0['comparator']['label'])} would write {eq_words(ev)} at even and {eq_words(de)} at dense.")
+    by = {p: [(c, c["presets"][p]) for c in cs] for p in ("even", "dense")}
+    label = {p: g[0][1]["comparator"]["label"] for p, g in by.items()}
+    times = span([b["time"]["median"] for g in by.values() for _, b in g], x)
+    equal = {p: [(c, b) for c, b in g if b["equal_speed"]] for p, g in by.items()}
+    said = [f"{eq_words(g)} at {p}" for p, g in equal.items() if g]
+    said = [f"at zipir's speed {short_label(label['even'])} would write {' and '.join(said)}"] if said else []
+    said += [own_words(b, p) for p, g in by.items() for _, b in g[:1] if not equal[p]]
+    return f"{lead}{label['even']} and {label['dense']} take {times} zipir's time against even and dense; " + "; ".join(said) + "."
 
 
 def sentences(r):
     """The report's findings, one sentence per subject, every number and standing from report.json."""
     codecs = r["codecs"]
-    by = {c["id"]: c for c in codecs}
-    deflate = [by[i] for i in ("gzip", "zlib", "deflate") if i in by]
-    S = {}
-    S["presets_deflate"] = preset_sentence(deflate, f"In {names(deflate)}, ") if deflate else ""
-    S["presets_bgzf"] = preset_sentence([by["bgzf"]], "In BGZF, ") if "bgzf" in by else ""
-    S["presets_zstd"] = preset_sentence([by["zstd"]], "In zstd, ") if "zstd" in by else ""
+    S = {"presets": [preset_sentence(cs, f"In {names(cs)}, ") for cs in preset_groups(codecs)]}
     fa = [(c, c["presets"]["fast"]) for c in codecs]
     groups = {s: [(c, b) for c, b in fa if b["time"]["standing"] == s] for s in ("ahead", "level", "behind")}
     parts = []
     for s, g in groups.items():
         if g:
-            labels = list(dict.fromkeys(b["comparator"]["label"] for _, b in g))
-            parts.append(f"{TIME_WORD[s]} {names([{'name': l} for l in labels])} in {names([c for c, _ in g])}, "
-                         f"which take {span([b['time']['median'] for _, b in g], x)} its time and write {span([b['size']['median'] for _, b in g], more)}")
+            verb = ("takes", "writes") if len(g) == 1 else ("take", "write")
+            parts.append(f"{TIME_WORD[s]} {met(g)}, which {verb[0]} {span([b['time']['median'] for _, b in g], x)} its time "
+                         f"and {verb[1]} {span([b['size']['median'] for _, b in g], more)}")
     S["fast"] = "Fast is " + ", and ".join(parts) + "." if parts else ""
     dec = [(c, c["decode"]["standing"]) for c in codecs if c.get("decode") and c["decode"].get("standing")]
     parts = []
@@ -125,15 +164,17 @@ def sentences(r):
             who = ", ".join(f"{r['tools'][d['tool']]} {x(d['time'])}" for _, d in g)
             parts.append(f"{TIME_WORD[s]} it in {names([c for c, _ in g])} ({who})")
     S["decode"] = ("Against each codec's fastest streaming decoder, zipir decodes " + ", and ".join(parts) + ", each its time over zipir's.") if parts else ""
-    dfl = [c for c in codecs if c["id"] != "zstd"]
-    zr = [c["presets"][p]["zipir"]["rss"]["median"] for c in dfl for p in ("fast", "even", "dense")]
-    mult = [c["presets"][p]["memory"]["median"] for c in dfl for p in ("fast", "even", "dense")]
-    S["memory"] = (f"In the DEFLATE formats zipir's whole process peaks at {span(zr, mib)} and the comparators' at {span(mult, lambda v: x(v, 1))} that, "
-                   "most of it their program and libraries")
-    if "zstd" in by:
-        zd = by["zstd"]["presets"]["dense"]
-        S["memory"] += f"; in zstd, zipir dense peaks at {mib(zd['zipir']['rss']['median'])} and {zd['comparator']['label']} at {mib(zd['comparator_point']['rss']['median'])}"
-    S["memory"] += "."
+    dfl, others = budgeted(codecs)
+    parts = []
+    if dfl:
+        zr = [c["presets"][p]["zipir"]["rss"]["median"] for c in dfl for p in PRESETS]
+        mult = [c["presets"][p]["memory"]["median"] for c in dfl for p in PRESETS]
+        parts.append(f"in the DEFLATE formats zipir's whole process peaks at {span(zr, mib)} and the comparators' at {span(mult, lambda v: x(v, 1))} that, "
+                     "most of it their program and libraries")
+    for c in others:
+        zd = c["presets"]["dense"]
+        parts.append(f"in {c['name']}, zipir dense peaks at {mib(zd['zipir']['rss']['median'])} and {zd['comparator']['label']} at {mib(zd['comparator_point']['rss']['median'])}")
+    S["memory"] = "; ".join(parts)[:1].upper() + "; ".join(parts)[1:] + "." if parts else ""
     for p in PRESETS:  # one sentence per preset, each codec's ladder against that preset's own comparator
         sc = []
         for c in codecs:
@@ -213,15 +254,17 @@ def readme(r, here):
     spread = m["batch_spread"]
     n_c = len(m["compressible"])
     ladder = {s["shape"] for c in codecs for s in (c["scaling"] or [])}
+    small = [c for c in codecs if c.get("items_summary")]
+    sets = {row["set"] for c in small for row in c["items_summary"]["sets"]}
     out = ["<!-- markdownlint-disable MD013 MD033 MD041 -->\n", "# zipir on linux-x86-avx2\n",
-           "zipir's five codecs against pinned peers on one core, every tool timed in the same run: each preset against one fixed comparator per codec, then decompression, memory, input size, and small items.\n",
+           f"zipir's {numword(len(codecs))} codecs against pinned peers on one core, every tool timed in the same run: each preset against one fixed comparator per codec, then decompression, memory, input size, and small items.\n",
            "- `zipir`: *built with `zig build -Doptimize=ReleaseFast` from the `src/` and `build.zig` of the commit that publishes this report, and every peer from that commit's adapters in `tools/`*",
            f"- `machine`: *{m['cpu']}, Linux x86-64; one pinned core; other work ran beside it (load average {m['load_average']['min']} to {m['load_average']['max']} on 32 threads)*",
            "- `runner`: *Zebrac 0.6.2; [`../lib/report_data.py`](../lib/report_data.py) in this commit writes `measurements.tsv` and `run.tsv` from the run and builds `report.json` from them (`report_data.py --tsv`), and [`../lib/report_readme.py`](../lib/report_readme.py) writes this page from `report.json`*",
            "- `data`:",
-           f"  - **Shapes**: *{len(m['shapes'])} public inputs ([`../corpus/shapes.tsv`](../corpus/shapes.tsv)); {n_c} compressible ones carry every median, and {' and '.join(f'`{s}`' for s in m['incompressible'])}, which no encoder can shrink, are shown apart*",
+           f"  - **Shapes**: *{len(m['shapes'])} public inputs ([`../corpus/shapes.tsv`](../corpus/shapes.tsv)); {n_c} compressible ones carry every median, and {' and '.join(f'`{s}`' for s in m['incompressible'])}, which no encoder can shrink, {'are' if len(m['incompressible']) > 1 else 'is'} shown apart*",
            f"  - **Sizes**: *prefixes of {numword(len(ladder))} inputs from 1 MiB up, for scaling*",
-           "  - **Small items**: *five sets of independent items ([`../corpus/sets.tsv`](../corpus/sets.tsv))*",
+           f"  - **Small items**: *{numword(len(sets))} sets of independent items ([`../corpus/sets.tsv`](../corpus/sets.tsv))*",
            "- `results`: *[`measurements.tsv`](measurements.tsv) holds every measured row and [`run.tsv`](run.tsv) the run's checks and provenance, the data this report is built from; `report.json`, which `report_data.py --tsv` builds from them, is not kept in the repository; [`dashboard.html`](dashboard.html) shows the same report shape by shape, as a page to open in a browser*\n"]
 
     out.append("## Findings\n")
@@ -240,10 +283,20 @@ def readme(r, here):
     n += 1
     out.append(table(["Codec", "Preset", "zipir MB/s", "Comparator", "Median", "p10", "p90", "Standing", "Time", "Memory"],
                      rows, right=("zipir MB/s", "Median", "p10", "p90", "Time", "Memory")))
-    out.append("fast and decode: the comparator's time over zipir's; even and dense: its size at zipir's speed.\n")
+    own = [(c, p) for c in codecs for p in ("even", "dense") if not c["presets"][p]["equal_speed"]]
+    out.append("fast and decode: the comparator's time over zipir's; even and dense: its size at zipir's speed"
+               + (f", but its size at its own level for {names([{'name': c['name'] + ' ' + p} for c, p in own])}, where most shapes have no level at zipir's speed" if own else "") + ".\n")
     out.append("- Every multiple is the comparator's figure over zipir's: above 1x, zipir is ahead. Median, p10 and p90 are the claim's over the compressible shapes; Time is the comparator's time at its own level.")
-    out.append("- Standing is the claim's: level when its median lies within that pair's own measured noise (the median spread of the two tools' rounds inside one batch), so two near-equal figures can read differently when their pairs' noise differs" + near_pair(codecs) + ". The dashboard and `report.json` give the noise for every position.")
-    out.append("- Memory is the whole process's peak, its program and libraries included: about 0.6 MiB for statically linked zipir on an empty input, 1.6 to 2.7 MiB for the dynamically linked peers.\n")
+    out.append("- Standing is the claim's: level when its median lies within that pair's own measured noise (the median spread of the two tools' rounds inside one batch), so two near-equal figures can read differently when their pairs' noise differs" + near_pair(codecs) + ". The dashboard and `report.json` give the noise for every position."
+               + (" Apart is a comparator that is faster and writes more, or slower and writes less, with no level at zipir's speed to decide by." if any(c["presets"][p]["own_level"]["standing"] == "apart" for c, p in own) else ""))
+    empty = {}  # what each comparator's process holds before any input
+    for b in (c["presets"][p] for c in codecs for p in PRESETS):
+        v = b["comparator_point"]
+        if v["rss"] and v["rss_net"]:
+            empty[r["tools"][b["comparator"]["tool"]]] = v["rss"]["median"] - v["rss_net"]["median"]
+    more_than_most = {t: v for t, v in empty.items() if v > 3 * MIB}
+    out.append("- Memory is the whole process's peak, its program and libraries included: about 0.6 MiB for statically linked zipir on an empty input, "
+               + names([{"name": v} for v in (f"{span([v for t, v in empty.items() if t not in more_than_most], mib)} for the comparators", *(f"{mib(v)} for {t}" for t, v in more_than_most.items()))]) + ".\n")
 
     out.append("## How the numbers are taken\n")
     out.append(f"Every ratio sets two tools against each other inside one batch, whose rounds interleave, so both run under the same load. "
@@ -256,24 +309,32 @@ def readme(r, here):
     for c in codecs:
         e, d = c["presets"]["even"], c["presets"]["dense"]
         cmp = short_label(e["comparator"]["label"])
-        leg = (f"At zipir's speed, {cmp} would write {more(e['equal_speed']['median'])} at even ({e['equal_speed']['standing']}) "
-               f"and {more(d['equal_speed']['median'])} at dense ({d['equal_speed']['standing']}).")
+        said = [f"{more(b['equal_speed']['median'])} at {p} ({b['equal_speed']['standing']})" for p, b in (("even", e), ("dense", d)) if b["equal_speed"]]
+        leg = f"At zipir's speed, {cmp} would write {' and '.join(said)}." if said else ""
+        for p, b in (("even", e), ("dense", d)):
+            if not b["equal_speed"]:
+                own = own_words(b, p)
+                leg += f" {own[0].upper()}{own[1:]}."
         lo_e = e["equal_speed_lanes_only"]["median"] if e["equal_speed_lanes_only"] else None
-        if lo_e and abs(lo_e / e["equal_speed"]["median"] - 1) > spread["median"]:
+        if e["equal_speed"] and lo_e and abs(lo_e / e["equal_speed"]["median"] - 1) > spread["median"]:
             leg += f" Read from its three lane levels alone, even gives {pct(lo_e)}, because a line between widely spaced levels cuts across a bending curve."
+        if c.get("note"):
+            leg += f" {c['note']}"
+        leg = leg.strip()
         out.append(picture(f"presets-{c['id']}", n, f"{c['name']}: the presets against {names([{'name': l} for l in dict.fromkeys(r['tools'][c['presets'][p]['comparator']['tool']] for p in PRESETS)])}",
-                           f"{c['name']} compression ratio against speed for zipir's presets and every peer's levels; at zipir's speed {cmp} would write {more(e['equal_speed']['median'])} at even.", leg))
+                           f"{c['name']} compression ratio against speed for zipir's presets and every peer's levels"
+                           + (f"; at zipir's speed {cmp} would write {more(e['equal_speed']['median'])} at even" if e["equal_speed"] else "") + ".", leg))
         n += 1
     out.append("Where each preset's claim is lowest and highest over the compressible shapes:\n")
     ext = []
     for c in codecs:
         for p in PRESETS:
             b = c["presets"][p]
-            key = "time" if p == "fast" else "equal_speed"
+            key = "time" if p == "fast" else "equal_speed" if b["equal_speed"] else "size"
             sh = [s for s in b["shapes"] if not s["incompressible"]]
             lo, hi = ends(sh, key)
             if lo:
-                ext.append([c["name"], p, "time" if p == "fast" else "size", x(lo[key]), f"`{lo['shape']}`", x(hi[key]), f"`{hi['shape']}`"])
+                ext.append([c["name"], p, {"time": "time", "equal_speed": "size", "size": "size at its level"}[key], x(lo[key]), f"`{lo['shape']}`", x(hi[key]), f"`{hi['shape']}`"])
     out.append(table(["Codec", "Preset", "Claim", "Lowest", "Shape", "Highest", "Shape"], ext, right=("Lowest", "Highest")))
     far = [(c, p, s) for c in codecs for p in ("even", "dense") for s in (c["presets"][p].get("equal_speed_beyond") or [])]
     if far:
@@ -292,13 +353,14 @@ def readme(r, here):
                        "Each dot is a decoder's time over zipir's, the median over the compressible shapes and input files, and its line the 10th to 90th percentile; "
                        "right of the dashed 1x line zipir is faster. A hollow dot holds the whole input instead of streaming it."))
     n += 1
+    out += [f"{c['decode_note']}\n" for c in codecs if c.get("decode_note")]
 
     # Memory
     out.append("## Peak memory\n")
     out.append("Peak resident memory of the whole process, its program and libraries included; zipir allocates its fixed workspace before it reads any input, so an empty-input run already holds it and nothing is subtracted.\n")
     out.append(picture("memory", n, "every tool's peak memory",
                        "Dot rows of each tool's peak memory in MiB, one dot per level, grouped by codec; zipir peaks at "
-                       f"{span([c['presets'][p]['zipir']['rss']['median'] for c in codecs if c['id'] != 'zstd' for p in PRESETS], mib)} in the DEFLATE formats.",
+                       f"{span([c['presets'][p]['zipir']['rss']['median'] for c in budgeted(codecs)[0] for p in PRESETS], mib)} in the DEFLATE formats.",
                        "Each filled dot is the peak at one compression level and the square the peak decoding, the median over the compressible shapes. "
                        "The numbers on the right are the largest compressing peak and the decoding peak, in MiB."))
     n += 1
@@ -331,13 +393,18 @@ def readme(r, here):
 
     # Items
     out.append("## Small items\n")
-    out.append("Each item is compressed or decompressed on its own, with a 4-byte length before it that no ratio counts; zipir initializes its compressor or decompressor again for every item, while the C adapters reset one context between items.\n")
-    faster = sorted({r["tools"][q["tool"]] for c in codecs for row in (c.get("items_summary") or {}).get("sets", []) for q in row["faster_peers"]})
+    whose = "C" if all(c["items_summary"]["compress_comparator"].startswith(("zlib-ng", "libzstd")) for c in small) else "peers'"
+    out.append("Each item is compressed or decompressed on its own, with a 4-byte length before it that no ratio counts; zipir initializes its compressor or decompressor again for every item, "
+               f"while the {whose} adapters reset one context between items.\n")
+    faster = sorted({r["tools"][q["tool"]] for c in small for row in c["items_summary"]["sets"] for q in row["faster_peers"]
+                     if q["tool"] != c["items_summary"]["compress_comparator"]})
+    marks = (f", and a triangle marks {faster[0]} where it compresses faster than zipir." if len(faster) == 1 else
+             f", and the grey shapes mark {names([{'name': f} for f in faster])} where they compress faster than zipir." if faster else ".")
     allc = [row["compress"]["median"] for c in codecs for row in (c.get("items_summary") or {}).get("sets", []) if row["compress"]]
     out.append(picture("items", n, "small items against each codec's comparator",
                        f"Dot rows per item set, compressing and decompressing, the comparator's time per item over zipir's; compressing it takes {span(allc, x)} zipir's time.",
                        "Each dot is the comparator's time per item over zipir's, the median over the set's item sizes and input levels, with the 10th to 90th percentile; "
-                       "right of the dashed 1x line zipir is faster" + (f", and a triangle marks {names([{'name': f} for f in faster])} where it compresses faster than zipir." if faster else ".")))
+                       "right of the dashed 1x line zipir is faster" + marks))
     n += 1
     rows_i = []
     for c in codecs:
@@ -352,7 +419,9 @@ def readme(r, here):
 
     # Incompressible
     out.append("## Incompressible input\n")
-    out.append(f"{' and '.join(f'`{s}`' for s in m['incompressible'])} cannot be shrunk: an encoder can only store them, or encode them and write more than it read. They enter no median; here is each preset's comparator on them, its time and size over zipir's.\n")
+    them, they = ("it", "It enters") if len(m["incompressible"]) == 1 else ("them", "They enter")
+    out.append(f"{' and '.join(f'`{s}`' for s in m['incompressible'])} cannot be shrunk: an encoder can only store {them}, or encode {them} and write more than it read. "
+               f"{they} no median; here is each preset's comparator on {them}, its time and size over zipir's.\n")
     rows_n = [[c["name"], p, f"`{s['shape']}`", x(s["time"]), x(s["size"])] for c in codecs for p in PRESETS for s in c["presets"][p]["incompressible"]]
     out.append(table(["Codec", "Preset", "Shape", "Time", "Size"], rows_n, right=("Time", "Size")))
 
@@ -367,7 +436,11 @@ def readme(r, here):
     out.append("- One host and one core: other CPUs, and several threads, are not measured here.")
     out.append(f"- Other work ran beside the run. Ratios inside a batch hold; absolute speeds differ by {100 * spread['median']:.1f}% at the median between two batches of the same command and up to {100 * spread['p90']:.0f}% at the 90th percentile, so no claim here rests on an absolute speed.")
     out.append("- Levels above each peer's sweet spot are not run, and zstd levels 12 and up are not compared.")
-    out.append("- Small items are timed for zlib, raw DEFLATE, and zstd only; gzip and BGZF have no small-item mode.\n")
+    if small:
+        without = [c for c in codecs if c not in small]
+        out.append(f"- Small items are timed for {listed([c['name'] for c in small])} only"
+                   + (f"; {names(without)} {'have' if len(without) > 1 else 'has'} no small-item mode" if without else "") + ".")
+    out[-1] += "\n"
     out.append("How the numbers are made, and how to run it again: [`../README.md`](../README.md).")
     return "\n".join(out) + "\n"
 
@@ -380,7 +453,7 @@ def summary_rows(r):
         for p in PRESETS:
             b = c["presets"][p]
             z = b["zipir"]
-            claim = b["time"] if p == "fast" else b["equal_speed"]
+            claim = b["time"] if p == "fast" else b["equal_speed"] or b["own_level"]
             rows.append([c["name"], p, f"{z['mbs']['median']:.0f}", b["comparator"]["label"],
                          x(claim["median"]), x(claim["p10"]), x(claim["p90"]), claim["standing"], x(b["time"]["median"]), x(b["memory"]["median"], 1)])
         dv = c.get("decode")

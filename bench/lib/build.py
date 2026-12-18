@@ -76,7 +76,7 @@ TIERS = {
 }
 MAX_SET_CAP = max(t["set_cap"] for t in TIERS.values())
 
-EXT = {"gzip": "gz", "zlib": "zlib", "deflate": "deflate", "bgzf": "gz", "zstd": "zst"}
+EXT = {"gzip": "gz", "zlib": "zlib", "deflate": "deflate", "bgzf": "gz", "zstd": "zst", "lz4": "lz4", "snappy": "sz"}
 
 
 # Sizes --------------------------------------------------------------------------------------------
@@ -833,6 +833,17 @@ ENCODE = {
     "bgzip-libdeflate": (lambda lv, i: [BIN / "bgzip-libdeflate", "-@1", "-l", lv, "-c", i], True),
     "bgzip-zlib-ng": (lambda lv, i: [BIN / "bgzip-zlib-ng", "-@1", "-l", lv, "-c", i], True),
     "zstd-cli": (lambda lv, i: [BIN / "zstd-cli", "-T1", f"-{lv}", "--check", "-q", "-c", "--", i], True),
+    "lz4-cli": (lambda lv, i: [BIN / "lz4-cli", f"-{lv}", "-c", "-q", "--", i], True),
+    "snzip": (lambda lv, i: [BIN / "snzip", "-c", "-t", "framing2", i], True),
+}
+
+# The reference decoder of each format that Python's standard library cannot decode, from standard input to standard output.
+DECODE = {
+    "gzip": [GNU_GZIP, "-d", "-c"],
+    "bgzf": [GNU_GZIP, "-d", "-c"],
+    "zstd": [BIN / "zstd-cli", "-d", "-c", "-q"],
+    "lz4": [BIN / "lz4-cli", "-d", "-c", "-q"],
+    "snappy": [BIN / "snzip", "-d", "-c", "-t", "framing2"],
 }
 
 
@@ -916,9 +927,9 @@ def verify_records(fmt, path, plain):
             if not d.eof or d.unused_data:
                 raise ValueError(f"item {i}: the stream does not end exactly at the item's end")
         else:
-            r = subprocess.run([str(BIN / "zstd-cli"), "-d", "-c", "-q"], input=c, capture_output=True)
+            r = subprocess.run([str(a) for a in DECODE[fmt]], input=c, capture_output=True)
             if r.returncode != 0:
-                raise ValueError(f"item {i}: zstd -d failed: {r.stderr.decode(errors='replace').strip()[:120]}")
+                raise ValueError(f"item {i}: {DECODE[fmt][0].name} failed: {r.stderr.decode(errors='replace').strip()[:120]}")
             got = r.stdout
         if got != p:
             raise ValueError(f"item {i}: the reference decoder's output differs from the plaintext")
@@ -938,10 +949,10 @@ def decoded_chunks(fmt, path):
         if not d.eof or d.unused_data:
             raise ValueError("stream does not end exactly at the end of the file")
         return
-    if fmt in ("gzip", "bgzf"):
-        yield from piped([GNU_GZIP, "-d", "-c", "--", path])
+    if fmt == "snappy":  # snzip skips a file whose name does not end in .sz, without an error
+        yield from piped(DECODE[fmt], Path(path).read_bytes())
     else:
-        yield from piped([BIN / "zstd-cli", "-d", "-c", "-q", "--", path])
+        yield from piped([*DECODE[fmt], "--", path])
 
 
 def verify(fmt, path, plain):

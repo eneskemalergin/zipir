@@ -42,7 +42,6 @@ ROOT = HERE.parent.parent
 PRESETS = ("fast", "even", "dense")
 SPEED_SCALE = math.log2(2.8)  # the colour scale saturates at 2.8x faster or slower
 SIZE_SCALE = 0.05              # and at 5% smaller or larger
-DEFLATE_BUDGET = 2_000_000  # peak RSS below 2 MB, as the API reference states
 FAMILIES = ("sequencing", "ms", "general", "edge")
 
 
@@ -122,13 +121,14 @@ def cell(report, c, p):
     if not v:
         return None
     kind = "speed" if p == "fast" else "size"
-    stat = stat_v(v["time"] if kind == "speed" else v.get("equal_speed"))
+    own = v.get("own_level") if kind == "size" else None  # set where most shapes have no size at equal speed
+    stat = stat_v(v["time"] if kind == "speed" else own or v.get("equal_speed"))
     if not stat:
         return None
     cmp_label, cmp_tool = v["comparator"]["label"], v["comparator"]["tool"]
     cname = report["tools"].get(cmp_tool, cmp_tool)
     shapes = []
-    beyond = {b["shape"]: b for b in v.get("equal_speed_beyond") or []}
+    beyond = {b["shape"]: b for b in v.get("equal_speed_beyond") or []} if not own else {}
     for r in v["shapes"]:
         if r.get("incompressible"):
             continue
@@ -136,6 +136,10 @@ def cell(report, c, p):
             x, sec = r["time"] - 1, r["size"] - 1
             text = f"{ahead_words(x, 'speed')} than {cmp_label}; it writes {ahead_words(sec, 'size').replace('smaller', 'more').replace('larger', 'less')} than zipir"
             tag = f"size {signed(sec)}"
+        elif own:
+            x, sec = r["size"] - 1, r["size"] - 1
+            text = f"{ahead_words(x, 'size')} than {cmp_label} at its own level, which takes {r['time']:.2f}x zipir's time"
+            tag = f"{r['time']:.2f}x"
         else:
             if r.get("equal_speed") is None:
                 continue
@@ -143,7 +147,7 @@ def cell(report, c, p):
             text = (f"{ahead_words(x, 'size')} than {cname} at zipir's speed; against {cmp_label} itself "
                     f"{ahead_words(sec, 'size')}, which takes {r['time']:.2f}x zipir's time")
             tag = f"{signed(sec)}, {r['time']:.1f}x"
-        sst = r.get("time_standing") if kind == "speed" else r.get("equal_speed_standing")
+        sst = r.get("time_standing" if kind == "speed" else "own_standing" if own else "equal_speed_standing")
         shapes.append({"shape": r["shape"], "v": x, "sec": sec, "speed": r["time"], "norm": tone(sst), "standing": sst, "noise": r.get("noise"), "mtext": signed(x),
                        "text": text, "tag": tag, "peer": cmp_tool, "level": v["comparator"]["level"], "where": r.get("where") or ""})
     shapes.sort(key=lambda r: r["v"])
@@ -154,7 +158,7 @@ def cell(report, c, p):
                       "text": f"{ahead_words(x, kind)} than {cmp_label}" if kind == "speed" else
                       f"{ahead_words(x, 'size')} than {cmp_label} at its own level"})
     med, lo, hi = stat["median"], stat["p10"], stat["p90"]
-    standing = (v["time"] if kind == "speed" else v["equal_speed"]).get("standing")  # the report's, never recomputed
+    standing = (v["time"] if kind == "speed" else own or v["equal_speed"]).get("standing")  # the report's, never recomputed
     st = state(standing)
     out = {"fmt": c["id"], "preset": p, "kind": kind, "n": len(shapes), "value": med, "number": signed(med),
            "word": "level" if st == "level with" else ahead_words(med, kind).split(" ", 1)[1], "norm": tone(standing), "standing": standing,
@@ -172,6 +176,16 @@ def cell(report, c, p):
                            if st != "level with" else f"{T} fast is level with {cmp_label}, the fastest first level, inside the measurement's noise")
         out["detail"] = (f"The median shape's figure; {spread}." + (f" {cmp_label} writes {ahead_words(size['median'], 'size').replace('smaller', 'more').replace('larger', 'less')} than zipir fast." if size else ""))
         out["axis"] = {"label": f"{cmp_label}'s time against zipir's", "left": "slower", "right": "faster", "tag": "size vs it"}
+    elif own:
+        time, side = v["time"], "slow" if own["zipir_is"] == "slower" else "fast"
+        out.update(own=True, word=ahead_words(med, kind).split(" ", 1)[1], noise=None)
+        out["comparator"]["name"] = cmp_label
+        out["context"] = f"than {cmp_label}, which takes {time['median']:.2f}x its time"
+        out["sub"] = f"no level as {side} as zipir"
+        out["headline"] = f"{T} {p} writes {ahead_words(med, 'size')} than {cmp_label}, which takes {time['median']:.2f}x its time"
+        out["detail"] = (f"The median shape's figure; {spread}. On {own['shapes']} of {len(shapes)} shapes no level of {cname} is as {side} "
+                         "as zipir, so there is no size at equal speed to compare.")
+        out["axis"] = {"label": f"zipir's size against {cmp_label} at its own level", "left": "larger", "right": "smaller", "tag": "its time"}
     else:
         size, time = stat_v(v["size"]), v["time"]
         out["context"] = f"with {cname} at equal speed, inside the noise" if st == "level with" else f"than {cname} at equal speed"
@@ -232,7 +246,8 @@ def decode_view(report, c):
                 if b.get("standing") == "level" else
                 f"zipir decompresses {c['name']} {ahead_words(b['median'] - 1, 'speed')} than {bn}, the fastest streaming peer")
         detail = (f"{bn} takes {b['median']:.2f}x zipir's time on the median shape and input ({b['p10']:.2f}x to {b['p90']:.2f}x). "
-                  f"zipir decodes at a median {zm:.0f} MB/s of output. Inputs: {', '.join(dv['inputs'])}.")
+                  f"zipir decodes at a median {zm:.0f} MB/s of output. Inputs: {', '.join(dv['inputs'])}."
+                  + (f" {c['decode_note']}" if c.get("decode_note") else ""))
     out = {"peers": peers, "inputs": dv["inputs"], "zipir_mbs": zm, "best": best["tool"] if best else None,
            "headline": head, "detail": detail, "by_shape": by_shape}
     if best:
@@ -273,7 +288,7 @@ def memory_view(report, c):
     peak = lambda r: max(list(r["levels"].values()) + [r["decompress"] or 0])
     rows.sort(key=lambda r: (not r["tool"].startswith("zipir-"), peak(r)))
     z = next((r for r in rows if r["tool"].startswith("zipir-")), None)
-    budget = mv.get("budget") or (DEFLATE_BUDGET if c["id"] != "zstd" else None)
+    budget = mv.get("budget")
     pb = [r["base"] for r in rows if not r["tool"].startswith("zipir-") and r["base"]]
     head = detail = ""
     if z:
@@ -379,7 +394,7 @@ def receipt(report, run_tsv, run_dir, published):
 
 
 def h1(standing, report):
-    parts = []
+    parts, apart = [], []
     for p in PRESETS:
         cells = {c["name"]: standing[c["id"]][p] for c in report["codecs"] if standing[c["id"]].get(p)}
         if not cells:
@@ -388,9 +403,11 @@ def h1(standing, report):
         for n, cl in cells.items():
             by[cl.get("standing") or "level"].append(n)
         bits = [f"{w} in {listing(v) if len(v) < len(cells) else 'every codec'}" for w, v in
-                (("ahead", by["ahead"]), ("level", by["level"]), ("behind", by["behind"])) if v]
+                (("ahead", by["ahead"]), ("level", by["level"]), ("behind", by["behind"]), ("apart", by["apart"])) if v]
+        apart += by["apart"]
         parts.append(f"{p} is {listing(bits)}")
-    s = "; ".join(parts) + ", level meaning inside the measurement's noise."
+    s = "; ".join(parts) + ", level meaning inside the measurement's noise" + (
+        " and apart that the comparator trades size for time and has no level at zipir's speed." if apart else ".")
     return s[0].upper() + s[1:]
 
 
@@ -429,6 +446,7 @@ def build_data(report, run_tsv, run_dir, published):
             "summary": (f"Run {m['run']}: {len(m.get('compressible') or [])} compressible shapes and {listing(m.get('incompressible') or [])} apart, "
                         f"{len(formats)} codecs, every tool timed in the same batches as zipir. Plus means zipir is ahead."),
             "scale": {"speed": round(2 ** SPEED_SCALE, 2), "size": SIZE_SCALE}, "history": {"builds": [], "rows": []},
+            **({"notes": notes} if (notes := {c["id"]: c["note"] for c in report["codecs"] if c.get("note")}) else {}),
             "findings": report.get("findings") or []}
 
 

@@ -1,6 +1,5 @@
-//! Streaming peer adapter for zipir's gzip, zlib, raw DEFLATE, BGZF, and zstd codecs. `--level N` names a preset by
-//! the lane it is compared in (1, 5, or 9); BGZF splits as the CLI does (whole blocks for binary input, lines for
-//! text).
+//! Streaming peer adapter for every codec of zipir. `--level N` names a preset by the lane it is compared in (1, 5, or
+//! 9); BGZF splits as the CLI does (whole blocks for binary input, lines for text).
 //! In records mode one compressor or decompressor serves every item, initialized again for each, as a program
 //! handling many small arrays does; BGZF has no records mode.
 
@@ -12,13 +11,7 @@ const zipir = @import("zipir");
 const Io = std.Io;
 
 const BGZF = std.mem.eql(u8, build_options.format, "bgzf");
-const FORMAT: zipir.Format = blk: {
-    if (std.mem.eql(u8, build_options.format, "gzip") or BGZF) break :blk .gzip;
-    if (std.mem.eql(u8, build_options.format, "zlib")) break :blk .zlib;
-    if (std.mem.eql(u8, build_options.format, "deflate")) break :blk .deflate;
-    if (std.mem.eql(u8, build_options.format, "zstd")) break :blk .zstd;
-    @compileError("unsupported zipir adapter format");
-};
+const FORMAT: zipir.Format = if (BGZF) .gzip else std.meta.stringToEnum(zipir.Format, build_options.format).?;
 const NAME = "zipir-" ++ build_options.format;
 
 pub fn main(init: std.process.Init.Minimal) !void {
@@ -159,8 +152,10 @@ fn compressRecords(comptime codec_format: zipir.Format, io: Io, paths: adapter.P
     const preset = std.enums.fromInt(zipir.Preset, paths.level) orelse
         return error.InvalidArguments;
     const gpa = std.heap.page_allocator;
-    const data = try adapter.readAll(io, paths.in_path);
-    defer gpa.free(data);
+    const in_file = try adapter.openIn(io, paths.in_path);
+    defer adapter.closeIfOwned(io, in_file, paths.in_path);
+    var items: adapter.Items = try .init(gpa, io, in_file);
+    defer items.deinit();
     const compressor = try gpa.create(zipir.Compressor(codec_format));
     defer gpa.destroy(compressor);
 
@@ -171,9 +166,8 @@ fn compressRecords(comptime codec_format: zipir.Format, io: Io, paths: adapter.P
 
     var item_out: std.Io.Writer.Allocating = .init(gpa);
     defer item_out.deinit();
-    var at: usize = 0;
     var index: usize = 0;
-    while (adapter.nextItem(data, &at) catch |err| return report(index, err)) |item| : (index += 1) {
+    while (items.next() catch |err| return report(index, err)) |item| : (index += 1) {
         item_out.clearRetainingCapacity();
         compressor.init(&item_out.writer, .{ .preset = preset }) catch |err| return report(index, err);
         compressor.writer.writeAll(item) catch |err| return report(index, err);
@@ -185,8 +179,10 @@ fn compressRecords(comptime codec_format: zipir.Format, io: Io, paths: adapter.P
 
 fn decompressRecords(comptime codec_format: zipir.Format, io: Io, paths: adapter.Paths) !void {
     const gpa = std.heap.page_allocator;
-    const data = try adapter.readAll(io, paths.in_path);
-    defer gpa.free(data);
+    const in_file = try adapter.openIn(io, paths.in_path);
+    defer adapter.closeIfOwned(io, in_file, paths.in_path);
+    var items: adapter.Items = try .init(gpa, io, in_file);
+    defer items.deinit();
     const decoder = try gpa.create(zipir.Decompressor(codec_format));
     defer gpa.destroy(decoder);
 
@@ -197,9 +193,8 @@ fn decompressRecords(comptime codec_format: zipir.Format, io: Io, paths: adapter
 
     var item_out: std.Io.Writer.Allocating = .init(gpa);
     defer item_out.deinit();
-    var at: usize = 0;
     var index: usize = 0;
-    while (adapter.nextItem(data, &at) catch |err| return report(index, err)) |item| : (index += 1) {
+    while (items.next() catch |err| return report(index, err)) |item| : (index += 1) {
         item_out.clearRetainingCapacity();
         var source = std.Io.Reader.fixed(item);
         decoder.init(&source, .{});

@@ -57,11 +57,38 @@ RUST_ZSTD_VERSION=0.4.1
 STRUCTURED_ZSTD_VERSION=0.4.3
 ZRIP_VERSION=0.8.24
 KLAUSPOST_ZSTD_VERSION=1.20.5
+LZ4_VERSION=1.11.1
+LZ4_URL=https://github.com/lz4/lz4/releases/download/v1.11.1/lz4-1.11.1.tar.gz
+LZ4_SHA256=683fed08a844ad012196381e40badf80c0bbe4962959761416d41c9e67d77ec7
+AOCL_VERSION=6.0.1
+AOCL_URL=https://github.com/amd/aocl-compression/archive/refs/tags/6.0.1.tar.gz
+AOCL_SHA256=5cbaa723fd08be34271ae90c826be90961e6d27ecd2c5e45843831e53d7893de
+LZ4RIP_VERSION=0.12.23
+LZ4_FLEX_VERSION=0.14.2
+FASTCOMPRESS_VERSION=0.4.0
+PIERREC_LZ4_VERSION=4.2.0
+SNAPPY_VERSION=1.3.1
+SNAPPY_URL=https://github.com/google/snappy/archive/refs/tags/1.3.1.tar.gz
+SNAPPY_SHA256=893f708a0bf4b5529d555ffcee390e940e932fcf90261f682604475a76cd0247
+SNZIP_VERSION=1.0.5
+SNZIP_URL=https://github.com/kubo/snzip/releases/download/v1.0.5/snzip-1.0.5.tar.gz
+SNZIP_SHA256=fbb6b816619628f385b62f44a00a1603be157fba6ed2d30de490b0c5e645bff8
+KLAUSPOST_SNAPPY_VERSION=1.21.0
+GOLANG_SNAPPY_VERSION=1.0.0
+SNAP_VERSION=1.1.2
+# The crate's version and the commit: its fast decoder is newer than the last published crate, which is 0.0.2 too.
+# rust/snappy/Cargo.toml has the version in a path.
+SNIPSNAP_VERSION=0.0.2+08c10d2
+SNIPSNAP_URL=https://github.com/Dandandan/snipsnap/archive/08c10d208d684effdbdfde9044285c169f0aa64f.tar.gz
+SNIPSNAP_SHA256=9657c18d79ff220c87f5f19802e3251cd959d7ba584e3883d2ec47294756b2c0
 GO_VERSION=1.27.4
 GO_URL=https://go.dev/dl/go1.27.4.linux-amd64.tar.gz
 GO_SHA256=7226736c2339719cda28fbf3a54d71aa63bcefe376e98cef00034268dab24840
 # The zstd CLI of the pinned libzstd: the timed zstd-cli peer, the reference decoder, and the encoder of the derived zstd rows.
 ZSTD_CLI="$BIN_DIR/zstd-cli"
+# The same for LZ4: the CLI of the pinned liblz4. For Snappy's framing format it is snzip, which frames Google's library.
+LZ4_CLI="$BIN_DIR/lz4-cli"
+SNZIP="$BIN_DIR/snzip"
 
 die() {
     printf 'error: %s\n' "$*" >&2
@@ -135,15 +162,29 @@ version_for() {
         structured-zstd) printf '%s\n' "$STRUCTURED_ZSTD_VERSION" ;;
         zrip) printf '%s\n' "$ZRIP_VERSION" ;;
         klauspost-zstd) printf '%s\n' "$KLAUSPOST_ZSTD_VERSION" ;;
+        lz4-cli | liblz4) printf '%s\n' "$LZ4_VERSION" ;;
+        aocl-lz4) printf '%s\n' "$AOCL_VERSION" ;;
+        lz4rip) printf '%s\n' "$LZ4RIP_VERSION" ;;
+        lz4_flex) printf '%s\n' "$LZ4_FLEX_VERSION" ;;
+        fastcompress-lz4) printf '%s\n' "$FASTCOMPRESS_VERSION" ;;
+        pierrec-lz4) printf '%s\n' "$PIERREC_LZ4_VERSION" ;;
+        snzip) printf '%s\n' "$SNZIP_VERSION" ;;
+        google-snappy) printf '%s\n' "$SNAPPY_VERSION" ;;
+        klauspost-snappy) printf '%s\n' "$KLAUSPOST_SNAPPY_VERSION" ;;
+        golang-snappy) printf '%s\n' "$GOLANG_SNAPPY_VERSION" ;;
+        snap) printf '%s\n' "$SNAP_VERSION" ;;
+        snipsnap) printf '%s\n' "$SNIPSNAP_VERSION" ;;
         *) usage_error "unknown tool: $1" ;;
     esac
 }
 
-# The compression library inside a timed bgzip peer, whose own version is htslib's; empty for every other tool.
+# The compression library inside a timed bgzip peer, whose own version is htslib's, and inside snzip; empty for every
+# other tool.
 backend_for() {
     case "$1" in
         bgzip-libdeflate) printf 'libdeflate %s\n' "$LIBDEFLATE_VERSION" ;;
         bgzip-zlib-ng) printf 'zlib-ng %s\n' "$ZLIB_NG_VERSION" ;;
+        snzip) printf 'snappy %s\n' "$SNAPPY_VERSION" ;;
     esac
 }
 
@@ -162,6 +203,9 @@ host_state() {
 }
 
 # ---- peer table ----
+
+# Formats timed and qualified, in report order.
+FORMATS=(gzip zlib deflate bgzf zstd lz4 snappy)
 
 PEER_TOOLS=()
 declare -A P_FORMAT=() P_TIER=() P_LEVELS=() P_FAST=() P_EVEN=() P_DENSE=() P_DECODE=() P_CRC=() P_ISIZE=() P_CONCAT=() P_RECORDS=()
@@ -187,7 +231,7 @@ load_peers() {
         [[ -n "${records:-}" && -z "${extra:-}" ]] || die "peers.tsv: $tool needs 12 columns"
         [[ "$records" =~ ^(yes|decode|no)$ ]] || die "peers.tsv: $tool records must be yes, decode, or no"
         [[ -z "${P_FORMAT[$tool]:-}" ]] || die "peers.tsv: duplicate row for $tool"
-        [[ "$format" =~ ^(gzip|zlib|deflate|bgzf|zstd)$ ]] || die "peers.tsv: $tool format must be gzip, zlib, deflate, bgzf, or zstd"
+        [[ " ${FORMATS[*]} " == *" $format "* ]] || die "peers.tsv: $tool format must be one of ${FORMATS[*]}"
         [[ "$tier" =~ ^(prime|extended|all)$ ]] || die "peers.tsv: $tool tier must be prime, extended, or all"
         [[ "$decode" =~ ^(streaming|full-buffer)$ ]] || die "peers.tsv: $tool decode must be streaming or full-buffer"
         if [[ "$levels" == - ]]; then
@@ -375,6 +419,19 @@ zstd_decode() {
     "$ZSTD_CLI" -d -c -q -- "$1" >"$2"
 }
 
+# Reference LZ4 decoder: the pinned lz4 CLI, which compares every check that is present and rejects truncated
+# frames and bytes after the last frame.
+lz4_decode() {
+    [[ -x "$LZ4_CLI" ]] || die "LZ4 reference missing: run tools/install.sh lz4-cli"
+    "$LZ4_CLI" -d -c -q -- "$1" >"$2"
+}
+
+# Reference decoder of Snappy's framing format: snzip over Google's library, which compares every chunk's CRC-32C.
+snappy_decode() {
+    [[ -x "$SNZIP" ]] || die "Snappy reference missing: run tools/install.sh snzip"
+    "$SNZIP" -d -c -t framing2 <"$1" >"$2"
+}
+
 # Independent BGZF structure check (no zipir code). With a gzip source path, also
 # compares every decoded byte with that source's plaintext.
 verify_bgzf_file() {
@@ -441,9 +498,6 @@ if expected is not None and expected.read(1):
 PY
 }
 
-# Formats timed and qualified, in report order.
-FORMATS=(gzip zlib deflate bgzf zstd)
-
 # Reference plaintext of a file in FORMAT. BGZF is gzip members, so GNU gzip reads it.
 plain_of() {
     case "$1" in
@@ -451,14 +505,20 @@ plain_of() {
         zlib) zlib_decode "$2" "$3" ;;
         deflate) deflate_decode "$2" "$3" ;;
         zstd) zstd_decode "$2" "$3" ;;
+        lz4) lz4_decode "$2" "$3" ;;
+        snappy) snappy_decode "$2" "$3" ;;
         *) die "no reference decoder for $1" ;;
     esac
 }
 
-# zstd has one corpus row per level (.l1.zst, .l3.zst, .l19.zst), all of one plaintext. Decoders are
-# timed and checked on every row; compressors read the plaintext once, through the level 3 row.
+# zstd has one corpus row per level (.l1.zst, .l3.zst, .l19.zst), all of one plaintext, and so has LZ4 (.l1.lz4,
+# .l9.lz4). Decoders are timed and checked on every row; compressors read the plaintext once, through the row of the
+# tool's default level.
 is_compress_row() {
-    [[ "$1" != zstd || "$2" == *.l3.zst ]]
+    case "$1" in
+        zstd) [[ "$2" == *.l3.zst ]] ;;
+        lz4) [[ "$2" == *.l1.lz4 ]] ;;
+    esac
 }
 
 # Reference check of a compressor's output in FORMAT: BGZF structure first, then the reference
@@ -513,6 +573,8 @@ tool_version_text() {
         igzip | zlib-ng) version_for "$1" ;;
         bgzip-*) "$path" --version | awk 'NR==1{print $3}' ;;
         zstd-cli) "$path" --version | sed -n 's/.* v\([0-9.]*\),.*/\1/p' ;;
+        lz4-cli) "$path" --version | sed -n 's/.* lz4 v\([0-9.]*\) .*/\1/p' ;;
+        snzip) "$path" -h 2>&1 | sed -n 's/^snzip \([0-9.]*\).*/\1/p' ;;
         *) "$path" --version | awk '{print $2}' ;;
     esac
 }
@@ -546,6 +608,15 @@ tool_cmd() {
         # One thread, checksum written as the default does; stdin is read when no file is named.
         zstd-cli:compress) CMD=("$bin" -T1 "-$level" --check -q -c -- "${file[@]}") ;;
         zstd-cli:decompress) CMD=("$bin" -d -c -q -- "${file[@]}") ;;
+        # Built without threads; it writes a content checksum and blocks of 4 MiB unless told otherwise. -B4 is 64 KiB.
+        lz4-cli:compress)
+            CMD=("$bin" -q "-$level" -c -- "${file[@]}")
+            [[ "$level" != 1 ]] || CMD=("$bin" -q -1 -B4 -c -- "${file[@]}")
+            ;;
+        lz4-cli:decompress) CMD=("$bin" -d -c -q -- "${file[@]}") ;;
+        # One level. -c without a file reads standard input.
+        snzip:compress) CMD=("$bin" -c -t framing2 "${file[@]}") ;;
+        snzip:decompress) CMD=("$bin" -d -c -t framing2 "${file[@]}") ;;
         libdeflate-zlib:decompress | libdeflate-deflate:decompress | zflate-zlib:decompress)
             CMD_STDOUT=0
             CMD=("$bin" decompress)

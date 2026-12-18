@@ -198,6 +198,7 @@ check_target() {
         igzip) "$path" --version | grep -Fq 'unknown version' ;;
         zlib-ng) "$path" --help | grep -Fq 'Usage: minigzip' ;;
         bgzip | bgzip-*) [[ "$("$path" --version | awk 'NR==1{print $3}')" == "$version" ]] ;;
+        snzip) [[ "$(tool_version_text snzip)" == "$version" ]] ;;
         *) "$path" --version | grep -Fq "$version" ;;
     esac || { printf 'error: %s does not report version %s\n' "$path" "$version" >&2 && return 1; }
     case "$name" in
@@ -211,6 +212,9 @@ check_target() {
         bgzip-zlib-ng) forbidden='libz\.so|libdeflate|libisal|libhts\.so' ;;
         zstd-cli) forbidden='libz\.so|liblzma|liblz4|libzstd\.so' ;;
         libzstd) forbidden='libzstd\.so|libz\.so' ;;
+        lz4-cli | liblz4) forbidden='liblz4\.so' ;;
+        aocl-lz4) forbidden='liblz4\.so|libaocl_compression\.so' ;;
+        snzip | google-snappy) forbidden='libsnappy\.so' ;;
         system-zlib | system-deflate)
             ldd "$path" 2>/dev/null | grep -Eq 'libz\.so' ||
                 { printf 'error: %s is not using the host libz\n' "$path" >&2 && return 1; }
@@ -262,16 +266,17 @@ build_zflate() {
         "$(rustc --version)" "cargo-release;full-buffer;target-cpu=native;ST"
 }
 
-# The four Rust zstd peers share one cargo package; each of its binaries is published under its own name.
-build_zstd_rust() {
-    local name="$1" build="$LOCAL_DIR/build/zstd-rust"
+# build_rust_package PACKAGE NAME [SOURCE]: the peers of a format share a cargo package, rust/zstd, rust/lz4 or
+# rust/snappy; each binary of a package is published under its own name. SOURCE is where the crate comes from.
+build_rust_package() {
+    local package="$1" name="$2" crate="${3:-crates.io $2}" build="$LOCAL_DIR/build/$1-rust"
     require_command cargo rustc
     # cargo is incremental: an up-to-date build costs one check, and each name publishes from the same tree.
     mkdir -p "$build/cargo-home" "$build/target"
-    printf 'build: zstd Rust peers (zefiro, rust-zstd, structured-zstd, zrip)\n'
+    printf 'build: %s Rust peers\n' "$package"
     CARGO_HOME="$build/cargo-home" CARGO_TARGET_DIR="$build/target" RUSTFLAGS='-C target-cpu=native' \
-        cargo build --locked --release --bins --manifest-path "$TOOLS_DIR/rust/zstd/Cargo.toml" -j "$TOOL_JOBS"
-    publish "$name" "$build/target/release/$name" "crates.io $name $(version_for "$name") via tracked Cargo.lock" \
+        cargo build --locked --release --bins --manifest-path "$TOOLS_DIR/rust/$package/Cargo.toml" -j "$TOOL_JOBS"
+    publish "$name" "$build/target/release/$name" "$crate $(version_for "$name") via tracked Cargo.lock" \
         "$(rustc --version)" "cargo-release;streaming;target-cpu=native;ST"
 }
 
@@ -293,20 +298,20 @@ ensure_go_toolchain() {
     rm -f -- "$archive"
 }
 
-# klauspost/compress zstd, built by the pinned Go toolchain with GOAMD64=v3. Module and build caches stay
-# under tools/.local/go.
-build_klauspost_zstd() {
-    local name=klauspost-zstd work="$WORK/klauspost-zstd"
+# build_go NAME MODULE: the Go peer in go/NAME over MODULE, built by the pinned Go toolchain with GOAMD64=v3. Module and
+# build caches stay under tools/.local/go.
+build_go() {
+    local name="$1" module="$2" work="$WORK/$1"
     ensure_go_toolchain
     mkdir -p "$work" "$LOCAL_DIR/go/mod" "$LOCAL_DIR/go/cache" "$LOCAL_DIR/go/path"
-    printf 'build: klauspost/compress %s (Go %s)\n' "$KLAUSPOST_ZSTD_VERSION" "$GO_VERSION"
+    printf 'build: %s %s (Go %s)\n' "$module" "$(version_for "$name")" "$GO_VERSION"
     (
         cd "$TOOLS_DIR/go/$name" || exit 1
         GOTOOLCHAIN=local GOROOT="$GO_ROOT" PATH="$GO_ROOT/bin:$PATH" GOMAXPROCS=2 GOAMD64=v3 \
             GOMODCACHE="$LOCAL_DIR/go/mod" GOCACHE="$LOCAL_DIR/go/cache" GOPATH="$LOCAL_DIR/go/path" \
             go build -p 2 -trimpath -o "$work/$name" .
     )
-    publish "$name" "$work/$name" "github.com/klauspost/compress $KLAUSPOST_ZSTD_VERSION via tracked go.sum" \
+    publish "$name" "$work/$name" "$module $(version_for "$name") via tracked go.sum" \
         "go $GO_VERSION" "go-build;trimpath;GOAMD64=v3;streaming;ST"
 }
 
@@ -335,6 +340,87 @@ build_libzstd_api() {
         "$source/lib/libzstd.a" -o "$build/libzstd"
     publish libzstd "$build/libzstd" "$ZSTD_URL" "$(cc_version)" \
         'Release;static;libzstd-api;streaming;march=native;ST;content-checksum'
+}
+
+# liblz4's command-line tool: the lz4-cli peer, and the LZ4 reference of the corpus and of qualify.
+build_lz4_cli() {
+    local source="$LOCAL_DIR/build/lz4-$LZ4_VERSION/source"
+    require_command make cc
+    fetch_source "$LZ4_URL" "$LZ4_SHA256" "$source"
+    printf 'build: liblz4 %s CLI (one thread)\n' "$LZ4_VERSION"
+    make -C "$source/programs" -j"$TOOL_JOBS" lz4 HAVE_MULTITHREAD=0 CFLAGS="-O3 -march=native" >/dev/null
+    publish lz4-cli "$source/programs/lz4" "$LZ4_URL" "$(cc_version)" \
+        'Release;static-liblz4;march=native;streaming;ST'
+}
+
+# liblz4 through its frame API: the adapter links the static library built from the same source tree.
+build_liblz4_api() {
+    local source="$LOCAL_DIR/build/lz4-$LZ4_VERSION/source" build="$LOCAL_DIR/build/lz4-$LZ4_VERSION/api"
+    require_command make cc
+    fetch_source "$LZ4_URL" "$LZ4_SHA256" "$source"
+    mkdir -p "$build"
+    printf 'build: liblz4 %s static library and API adapter\n' "$LZ4_VERSION"
+    make -C "$source/lib" -j"$TOOL_JOBS" liblz4.a CFLAGS="-O3 -march=native" >/dev/null
+    cc -O3 -march=native -std=c11 -I"$source/lib" "$TOOLS_DIR/c/liblz4_adapter.c" \
+        "$source/lib/liblz4.a" -o "$build/liblz4"
+    publish liblz4 "$build/liblz4" "$LZ4_URL" "$(cc_version)" \
+        'Release;static;liblz4-frame-api;streaming;march=native;ST;content-checksum'
+}
+
+# AMD's copy of liblz4 in AOCL-Compression, through the same frame API and adapter as liblz4. Built without the library's
+# other codecs. Its frame functions exclude AMD's changes to the slow levels, which then run liblz4's code.
+build_aocl_lz4() {
+    local work="$WORK/aocl" option options=(-DLZ4_FRAME_FORMAT_SUPPORT=ON -DBUILD_STATIC_LIBS=ON -DENABLE_STRICT_WARNINGS=OFF)
+    require_command cc c++
+    for option in BZIP2 LZMA SNAPPY ZLIB ZSTD; do options+=("-DAOCL_EXCLUDE_$option=ON"); done
+    fetch_source "$AOCL_URL" "$AOCL_SHA256" "$work/source"
+    printf 'build: AOCL-Compression %s, LZ4 only, and API adapter\n' "$AOCL_VERSION"
+    cmake_install "$work/source" "$work/build" "$work/prefix" -DCMAKE_C_FLAGS=-march=native \
+        -DCMAKE_CXX_FLAGS=-march=native "${options[@]}"
+    cc -O3 -march=native -std=c11 -DZIPIR_AOCL -I"$work/prefix/include" "$TOOLS_DIR/c/liblz4_adapter.c" \
+        "$work/prefix/lib/libaocl_compression.a" -o "$work/aocl-lz4"
+    publish aocl-lz4 "$work/aocl-lz4" "$AOCL_URL" "$(cc_version)" \
+        'Release;static;liblz4-frame-api;streaming;march=native;ST;content-checksum;no-threads'
+}
+
+# Google's snappy as a static library, built once per run.
+build_snappy() {
+    local work="$WORK/snappy"
+    [[ -f "$work/prefix/lib/libsnappy.a" ]] && return 0
+    require_command c++
+    fetch_source "$SNAPPY_URL" "$SNAPPY_SHA256" "$work/source"
+    printf 'build: snappy %s static library\n' "$SNAPPY_VERSION"
+    cmake_install "$work/source" "$work/build" "$work/prefix" -DCMAKE_CXX_FLAGS=-march=native \
+        -DCMAKE_INSTALL_LIBDIR=lib -DBUILD_SHARED_LIBS=OFF -DSNAPPY_BUILD_TESTS=OFF -DSNAPPY_BUILD_BENCHMARKS=OFF
+}
+
+# Google's snappy through its own API. It has no framing, so the adapter writes and reads that.
+build_google_snappy() {
+    local work="$WORK/snappy"
+    build_snappy
+    printf 'build: snappy %s API adapter\n' "$SNAPPY_VERSION"
+    c++ -O3 -march=native -std=c++17 -I"$work/prefix/include" "$TOOLS_DIR/c/google_snappy_adapter.cc" \
+        "$work/prefix/lib/libsnappy.a" -o "$work/google-snappy"
+    publish google-snappy "$work/google-snappy" "$SNAPPY_URL" "$(cc_version)" \
+        'Release;static;snappy-api;framed-by-adapter;streaming;march=native;ST'
+}
+
+# snzip over Google's snappy, which has no framing of its own: the snzip peer, and the Snappy reference of the corpus
+# and of qualify. The library is linked statically, and built without run-time type information, as its own CMake does.
+build_snzip() {
+    local work="$WORK/snzip"
+    require_command make cc c++
+    build_snappy
+    fetch_source "$SNZIP_URL" "$SNZIP_SHA256" "$work/source"
+    printf 'build: snzip %s over snappy %s\n' "$SNZIP_VERSION" "$SNAPPY_VERSION"
+    (
+        cd "$work/source"
+        ./configure --with-snappy="$WORK/snappy/prefix" --with-static-snappy CFLAGS="-O3 -march=native" \
+            CXXFLAGS="-O3 -march=native -fno-rtti" >/dev/null
+        make -j"$TOOL_JOBS" >/dev/null
+    )
+    publish snzip "$work/source/snzip" "$SNZIP_URL" "$(cc_version)" \
+        'configure;static-snappy;march=native;streaming;ST;framing2'
 }
 
 # libdeflate static library plus its gzip CLI, built once per run.
@@ -380,10 +466,25 @@ build_target() {
         std-gzip | std-zlib | std-zstd | zipir-*) build_zig_adapter "$name" ;;
         flate2-miniz | flate2-zlib-rs) build_flate2 "$name" ;;
         zflate-zlib | zflate-bgzf) build_zflate "$name" ;;
-        rust-zstd | zefiro | structured-zstd | zrip) build_zstd_rust "$name" ;;
-        klauspost-zstd) build_klauspost_zstd ;;
+        rust-zstd | zefiro | structured-zstd | zrip) build_rust_package zstd "$name" ;;
+        lz4rip | lz4_flex) build_rust_package lz4 "$name" ;;
+        klauspost-zstd) build_go "$name" github.com/klauspost/compress ;;
+        fastcompress-lz4) build_go "$name" github.com/vahid-sohrabloo/fastcompress ;;
+        pierrec-lz4) build_go "$name" github.com/pierrec/lz4/v4 ;;
         zstd-cli) build_zstd_cli ;;
         libzstd) build_libzstd_api ;;
+        lz4-cli) build_lz4_cli ;;
+        liblz4) build_liblz4_api ;;
+        aocl-lz4) build_aocl_lz4 ;;
+        snzip) build_snzip ;;
+        google-snappy) build_google_snappy ;;
+        klauspost-snappy) build_go "$name" github.com/klauspost/compress ;;
+        golang-snappy) build_go "$name" github.com/golang/snappy ;;
+        snap | snipsnap)
+            # Both are built together, and cargo looks for the source of snipsnap in this place.
+            fetch_source "$SNIPSNAP_URL" "$SNIPSNAP_SHA256" "$LOCAL_DIR/build/snipsnap-$SNIPSNAP_VERSION/source"
+            if [[ "$name" == snap ]]; then build_rust_package snappy snap; else build_rust_package snappy snipsnap "$SNIPSNAP_URL"; fi
+            ;;
         gnu-gzip | pigz)
             [[ "$(tool_version_text "$name")" == "$(version_for "$name")" ]] ||
                 die "host $name is $(tool_version_text "$name"), pin is $(version_for "$name")"

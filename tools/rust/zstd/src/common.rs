@@ -1,4 +1,4 @@
-//! Command line shared by the Rust zstd peers: `--version`, `compress --level N IN OUT` (streaming encode),
+//! Command line shared by Rust peers: `--version`, `compress --level N IN OUT` (streaming encode),
 //! `decompress IN OUT` (streaming decode), and the record commands `compress-records --level N IN OUT` and
 //! `decompress-records IN OUT`. A path of `-` is standard input or output. Each peer passes its codec to `run`;
 //! a peer without an encoder passes `None` and fails `compress` and `compress-records`.
@@ -20,6 +20,24 @@ pub fn other<E: std::fmt::Display>(error: E) -> io::Error {
 #[allow(dead_code)]
 pub fn debug<E: std::fmt::Debug>(error: E) -> io::Error {
     io::Error::other(format!("{error:?}"))
+}
+
+/// Writes `input` to `output` straight out of the buffer of `input`; `io::copy` would take it through one of 8 KiB.
+#[allow(dead_code)]
+pub fn copy_buffered(input: &mut dyn BufRead, output: &mut dyn Write) -> io::Result<()> {
+    loop {
+        let piece = match input.fill_buf() {
+            Ok(piece) => piece,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error),
+        };
+        if piece.is_empty() {
+            return Ok(());
+        }
+        output.write_all(piece)?;
+        let written = piece.len();
+        input.consume(written);
+    }
 }
 
 fn at_item(index: usize, error: impl std::fmt::Display) -> io::Error {

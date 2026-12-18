@@ -64,8 +64,10 @@ fn decompressPath(io: Io, paths: adapter.Paths) !void {
 
 fn decompressRecords(io: Io, paths: adapter.Paths) !void {
     const gpa = std.heap.page_allocator;
-    const data = try adapter.readAll(io, paths.in_path);
-    defer gpa.free(data);
+    const in_file = try adapter.openIn(io, paths.in_path);
+    defer adapter.closeIfOwned(io, in_file, paths.in_path);
+    var items: adapter.Items = try .init(gpa, io, in_file);
+    defer items.deinit();
     const window = try gpa.alloc(u8, zstd.default_window_len + zstd.block_size_max);
     defer gpa.free(window);
     const out_file = try adapter.openOut(io, paths.out_path);
@@ -74,9 +76,8 @@ fn decompressRecords(io: Io, paths: adapter.Paths) !void {
     var out_writer = out_file.writerStreaming(io, &out_buf);
     var item_out: std.Io.Writer.Allocating = .init(gpa);
     defer item_out.deinit();
-    var at: usize = 0;
     var index: usize = 0;
-    while (adapter.nextItem(data, &at) catch |err| {
+    while (items.next() catch |err| {
         std.debug.print("std-zstd: item {d}: {s}\n", .{ index, @errorName(err) });
         return err;
     }) |item| : (index += 1) {

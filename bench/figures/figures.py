@@ -21,7 +21,8 @@ incompressible shapes are listed apart and enter no median.
   tools   {tool id: display name}
   codecs  [{id, name, comparators {fast, curve: {tool, level, label}},
             presets {fast|even|dense: {comparator {tool, level, label}, zipir, time, size, memory,
-                                       equal_speed (even, dense), equal_speed_beyond, incompressible}},
+                                       equal_speed (even, dense; null where most shapes have none, own_level
+                                       then), equal_speed_beyond, incompressible}},
             decode {inputs, zipir {mbs, rss}, peers [{tool, mode, time, rss}]},
             memory {budget, rows [{tool, levels {LEVEL or "decode": {rss, rss_net}}}]},
             frontier {shapes, median [{tool, level, speed_vs_zipir_even, ratio}]},
@@ -269,9 +270,10 @@ def pct(x):
     return f"{v:+.1f}%" if abs(v) < 9.95 else f"{v:+.0f}%"
 
 
-def whisker(svg, ax, y, stat, role, hollow=False):
-    """A median marker on its 10th to 90th percentile line, its value beside it on the side with room. A value past
-    the axis's cap ends at the axis in an arrow, with the median written left of it."""
+def whisker(svg, ax, y, stat, role, hollow=False, marks=()):
+    """A median marker on its 10th to 90th percentile line, its value beside it on the side with room, away from the
+    row's other `marks` (their x). A value past the axis's cap ends at the axis in an arrow, with the median written
+    left of it."""
     m = q(stat)
     if not m:
         return
@@ -288,11 +290,14 @@ def whisker(svg, ax, y, stat, role, hollow=False):
         return
     svg.dot(sx(med), y, role, hollow=hollow)
     text = times(med)
-    right = sx(clip(max(hi, med))) + (18 if cap and hi > cap else 9)
-    if right + width(text, svg.t.size) <= x1 + ax["room"] and not (med < 1 and sx(min(lo, med)) - 9 - width(text, svg.t.size) > x0):
+    tw = width(text, svg.t.size)
+    left, right = sx(min(lo, med)) - 9, sx(clip(max(hi, med))) + (18 if cap and hi > cap else 9)
+    fits = right + tw <= x1 + ax["room"]
+    meets = lambda a: any(a - 6 < m < a + tw + 6 for m in marks)
+    if fits and (meets(left - tw) or not (med < 1 and left - tw > x0)) and not (meets(right) and not meets(left - tw)):
         svg.text(right, y + 5, text, svg.t.label)
     else:
-        svg.text(sx(min(lo, med)) - 9, y + 5, text, svg.t.label, anchor="end")
+        svg.text(left, y + 5, text, svg.t.label, anchor="end")
 
 
 def blocks(groups, top, head=32, rh=26, gap=8):
@@ -421,7 +426,10 @@ def figure_summary(report, theme):
         svg.text(pre, yc + 5, short(r), t.label)
         for key, ax in axes:
             if key == "size" and q(r.get("size_own")):
-                svg.dot(ax["sx"](r["size_own"]["median"]), yc, r["role"], hollow=True, r=4)
+                if q(r["size"]):
+                    svg.dot(ax["sx"](r["size_own"]["median"]), yc, r["role"], hollow=True, r=4)
+                else:  # no size at zipir's speed on most shapes: its size at its own level is the row's figure
+                    whisker(svg, ax, yc, r["size_own"], r["role"], hollow=True)
             if q(r.get(key)):
                 whisker(svg, ax, yc, r[key], r["role"])
     y = legend(svg, yend + 76, [
@@ -635,7 +643,8 @@ def figure_presets(report, c, theme):
             svg.line(sx(v), y0, sx(v), y1, t.grid)
             svg.text(sx(v), y1 + 20, f"{v:g}x", t.tick, anchor="middle")
         yt = lin_ticks(d[2], d[3], 6 if y1 - y0 > 250 else 4)
-        dec = max(0, -math.floor(math.log10(yt[1] - yt[0]))) if len(yt) > 1 else 1
+        step = round(yt[1] - yt[0], 6) if len(yt) > 1 else 0.1
+        dec = next(k for k in range(7) if round(step, k) == step)
         for v in yt:
             svg.line(x0, sy(v), x1, sy(v), t.grid)
             svg.text(x0 - 8, sy(v) + 5, f"{v:.{dec}f}", t.tick, anchor="end")
@@ -794,8 +803,9 @@ def figure_items(report, theme):
         if not s or not s.get("sets"):
             continue
         cc, dc = name(report, s["compress_comparator"]), name(report, s["decompress_comparator"])
-        groups.append((f"{c['name']}, against {cc}" if cc == dc else f"{c['name']}, against {cc} and {dc}", s["sets"]))
-        faster += [name(report, f_["tool"]) for st in s["sets"] for f_ in st.get("faster_peers", [])]
+        rows = [{**st, "others": [f_ for f_ in st.get("faster_peers", []) if f_["tool"] != s["compress_comparator"]]} for st in s["sets"]]
+        groups.append((f"{c['name']}, against {cc}" if cc == dc else f"{c['name']}, against {cc} and {dc}", rows))
+        faster += [name(report, f_["tool"]) for st in rows for f_ in st["others"]]
     if not groups:
         return None
     svg = Svg(t, 0, "")
@@ -809,7 +819,7 @@ def figure_items(report, theme):
         x0 = lw + i * (pw + gap)
         vals = [v for _, rs in groups for st in rs if q(st.get(key)) for v in q(st[key])]
         if key == "compress":
-            vals += [v for _, rs in groups for st in rs for f_ in st.get("faster_peers", []) for v in q(f_["time"])]
+            vals += [v for _, rs in groups for st in rs for f_ in st["others"] for v in q(f_["time"])]
         axes.append((key, ratio_axis(svg, x0, x0 + pw - 58, 22, yend, vals, "its time per item / zipir's", room=58, spans=spans)))
         svg.text(x0, 14, title, t.emph, weight=t.emph_weight)
     for hd, y in heads:
@@ -817,15 +827,19 @@ def figure_items(report, theme):
     for st, yc in placed:
         svg.text(lw - 14, yc + 5, st["set"], t.label, anchor="end")
         for key, ax in axes:
+            others = [(ax["sx"](f_["time"]["median"]), shapes[name(report, f_["tool"])]) for f_ in st["others"]] if key == "compress" else []
             if q(st.get(key)):
-                whisker(svg, ax, yc, st[key], "comparator")
+                whisker(svg, ax, yc, st[key], "comparator", marks=[at for at, _ in others])
             else:
                 svg.text(ax["sx"](1) + 10, yc + 5, "flagged", t.tick)
-            if key == "compress":
-                for f_ in st.get("faster_peers", []):
-                    svg.mark(ax["sx"](f_["time"]["median"]), yc, "peers", shapes[name(report, f_["tool"])])
+            for at, shape in others:
+                svg.mark(at, yc, "peers", shape)
+    where = ", where it is faster than zipir" if len(shapes) == 1 else ""
     y = legend(svg, yend + 76, [("dash", "zipir", "zipir (1x)"), ("dot", "comparator", "the codec's comparator")]
-               + [(f"shape:{sh}", "peers", f"{who}, where it is faster than zipir") for who, sh in shapes.items()])
+               + [(f"shape:{sh}", "peers", who + where) for who, sh in shapes.items()])
+    if len(shapes) > 1:
+        svg.text(0, y + 12, "A grey shape is another peer, where it is faster than zipir", t.tick)
+        y += 24
     svg.h = y + 4
     svg.desc = "Small items: the comparator's time per item over zipir's, per codec and set: " + "; ".join(
         f"{hd}: " + ", ".join(f"{st['set']} {times(st['compress']['median']) if q(st.get('compress')) else 'flagged'} compressing, "
@@ -923,7 +937,7 @@ def figure_scaling(report, c, theme):
     presets = list(lanes)
     shapes = sorted({s["shape"] for ss in lanes.values() for s in ss})
     sizes = sorted({p["bytes"] for ss in lanes.values() for s in ss for p in s["points"]})
-    vals = [p["anchor_time"] for ss in lanes.values() for s in ss for p in s["points"] if p.get("anchor_time")]
+    vals = [1.0] + [p["anchor_time"] for ss in lanes.values() for s in ss for p in s["points"] if p.get("anchor_time")]  # zipir's line is always there
     lo, hi = pad_log(min(vals), max(vals), 0.12)
     yticks = log_ticks(lo, hi)
     if len(yticks) < 3:  # a narrow range: evenly spaced ticks instead of 1, 2 and 5

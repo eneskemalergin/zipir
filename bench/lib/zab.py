@@ -8,7 +8,7 @@
 
 Builds (--a, default HEAD; --b, default wt): any revision bench/lib/builds.py takes. Selection:
 --shape GLOB,... (shape ids), --family sequencing,ms,general,edge, --size 64K|4M|cut (default 4M),
---codec gzip,zlib,deflate,bgzf,zstd, --preset fast,even,dense (compression), --op compress,decompress.
+--codec gzip,zlib,deflate,bgzf,zstd,lz4,snappy, --preset fast,even,dense (compression), --op compress,decompress.
 Decompression reads the corpus's own encodings of the chosen size, every encoder the built tiers wrote
 (at 64K and 4M, one per codec at its three lane levels; at the cut, every encoder of encoders.tsv), so both
 builds decode the same bytes.
@@ -51,7 +51,7 @@ import store  # noqa: E402
 
 ZEBRAC = "zebrac"
 LOCK = "/var/tmp/zipir-measure.lock"
-FORMATS = ("gzip", "zlib", "deflate", "bgzf", "zstd")
+FORMATS = ("gzip", "zlib", "deflate", "bgzf", "zstd", "lz4", "snappy")
 PRESETS = ("fast", "even", "dense")
 
 

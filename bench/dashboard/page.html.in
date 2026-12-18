@@ -114,6 +114,13 @@ section, footer { scroll-margin-top: 76px; }
 .sgrid tr[aria-selected="true"] .rowname b { color: var(--signal-text); }
 .gc { width: 100%; height: 24px; border: 0; border-radius: 3px; cursor: pointer; font-family: "JetBrains Mono", monospace; font-size: 12px; position: relative; display: block; box-shadow: inset 0 0 0 1px var(--line); overflow: hidden; }
 .gc.long { font-size: 12px; letter-spacing: -0.04em; }
+/* more than five codecs: a column is as wide as its figure */
+.sgrid.many { min-width: 1170px; }
+.sgrid.many col.name { width: 132px; }
+.sgrid.many col.first { width: 38px; }
+.sgrid.many th { padding: 2px 0; letter-spacing: -0.02em; }
+.sgrid.many .g0 { padding-left: 4px; }
+.sgrid.many .gc { padding: 0; }
 .gc:hover { outline: 1.5px solid var(--ink); outline-offset: -1.5px; }
 .gc.on { outline: 2px solid var(--signal); outline-offset: 1px; z-index: 1; }
 .na { display: flex; height: 24px; align-items: center; justify-content: center; border: 1px dashed var(--line-strong); border-radius: 3px; color: var(--muted); font-family: "JetBrains Mono", monospace; font-size: 12px; }
@@ -340,7 +347,7 @@ const $ = id => document.getElementById(id);
 const tip = $("tip");
 const V = f => D.views[S.basis][f || S.fmt];
 const isZ = t => t.startsWith("zipir-");
-const short = t => !t ? "" : t.startsWith("zipir-") ? "zipir" : (D.names[t] || t.replace(/-(gzip|zlib|deflate|bgzf)$/, ""));
+const short = t => !t ? "" : t.startsWith("zipir-") ? "zipir" : (D.names[t] || t.replace(/-(gzip|zlib|deflate|bgzf|lz4|snappy)$/, ""));
 const nf = (x, d = 0) => x == null || !isFinite(x) ? "-" : x.toLocaleString("en-US", { minimumFractionDigits: d, maximumFractionDigits: d });
 const gmean = xs => { xs = xs.filter(x => x > 0); return xs.length ? Math.exp(xs.reduce((a, x) => a + Math.log(x), 0) / xs.length) : null; };
 const mib = b => b / 1048576;
@@ -349,7 +356,6 @@ const nv = c => c.norm == null ? -1 : c.norm;
 const LANEWORD = { fast: "first", even: "middle", dense: "sweet-spot" };
 const reduced = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
 const list = xs => xs.length < 2 ? xs.join("") : xs.slice(0, -1).join(", ") + " and " + xs[xs.length - 1];
-const count = n => ({ 2: "two", 3: "three", 4: "four", 5: "five" })[n] || String(n);
 const FAMILY = { sequencing: "sequencing", ms: "mass spectrometry", general: "general", edge: "incompressible (apart)" };
 const UNIT = { fast: "%", even: "%", dense: "%", decode: "%" };
 const COLHEAD = { fast: "speed against the fastest first level", even: "size against the best peer at equal speed", dense: "size against the best peer at equal speed", decode: "speed against the fastest streaming decoder" };
@@ -483,7 +489,7 @@ function profileShape() { return S.shape && hasBars(S.shape) ? S.shape : null; }
 function strip(c) {
   const st = h("div", "strip"); st.style.gap = c.shapes.length > 24 ? "1px" : "2px";
   for (const r of c.shapes) {
-    const sq = h("span"); sq.style.background = divColor(r.norm); st.appendChild(sq);
+    const sq = h("span"); sq.style.background = r.norm == null ? "var(--rule)" : divColor(r.norm); st.appendChild(sq);
     hoverOnly(sq, () => [`${r.shape}: ${r.mtext}`, r.text]);
   }
   st.setAttribute("aria-hidden", "true");
@@ -600,13 +606,18 @@ function drawGrid() {
   const inc = Object.keys(D.shapes).filter(id => D.shapes[id].incompressible);
   setText("g-sub", `Every shape by family, each cell against that codec's comparator.` + (inc.length ? ` ${list(inc)} come last and apart: no codec compresses them, so they enter no figure above.` : ""));
   setText("g-rank", "");
-  const t = h("table", "sgrid"); t.setAttribute("aria-label", "zipir's margin on every shape");
+  // more than five codecs leave no room for the unit, which stands over every column, nor for the longest words; from
+  // 1000% up a cell gives the multiple itself
+  const many = cols.length > 20;
+  const fit = s => !many ? s : /^\+\d{4,}%$/.test(s) ? `${Math.round(parseInt(s) / 100 + 1)}x` : s.replace("%", "").replace("beyond", "past").replace("decode", "dec.");
+  const t = h("table", many ? "sgrid many" : "sgrid"); t.setAttribute("aria-label", "zipir's margin on every shape");
   const cg = document.createElement("colgroup"); const c0 = document.createElement("col"); c0.className = "name"; cg.appendChild(c0);
-  cols.forEach(() => cg.appendChild(document.createElement("col"))); t.appendChild(cg);
+  for (const c of cols) { const col = document.createElement("col"); if (c.k === "fast") col.className = "first"; cg.appendChild(col); }
+  t.appendChild(cg);
   const h1r = h("tr"); h1r.appendChild(h("th"));
   for (const f of D.formats) { const th = h("th", "cgroup g0", D.title[f]); th.colSpan = 4; h1r.appendChild(th); }
   const h2r = h("tr"); h2r.appendChild(h("th"));
-  for (const c of cols) { const th = h("th", c.k === "fast" ? "g0" : null, c.k); th.appendChild(h("span", "u", UNIT[c.k])); h2r.appendChild(th); }
+  for (const c of cols) { const th = h("th", c.k === "fast" ? "g0" : null, fit(c.k)); if (many) th.title = c.k; th.appendChild(h("span", "u", UNIT[c.k])); h2r.appendChild(th); }
   const thead = document.createElement("thead"); thead.appendChild(h1r); thead.appendChild(h2r); t.appendChild(thead);
   const tb = document.createElement("tbody");
   const groups = D.families.map(fam => [fam, ids.filter(id => D.shapes[id].family === fam).sort()]);
@@ -626,7 +637,7 @@ function drawGrid() {
         if (S.shape === id && (c.k === "decode" ? false : c.f === S.fmt && c.k === S.preset)) b.classList.add("on");
         if (cell.norm == null) { b.style.background = "var(--raised)"; b.style.color = "var(--ink)"; }
         else { const bg = divColor(cell.norm); b.style.background = bg; b.style.color = inkOn(bg); }
-        b.textContent = cell.mtext; if (cell.mtext.length > 5) b.classList.add("long");
+        b.textContent = fit(cell.mtext); if (cell.mtext.length > 5) b.classList.add("long");
         const bar = c.k !== "decode";
         b.setAttribute("aria-label", `${id}, ${D.title[c.f]} ${c.k}: ${cell.mtext}, ${cell.text}`);
         hover(b, () => [cell.mtext, `${id}, ${D.title[c.f]} ${c.k}`, cell.text]);
@@ -701,7 +712,26 @@ function frontier(host, fmt, shape, opts) {
   const dashed = t => t === cf && cf !== cc;  // the fast comparator, when it is not also the curve comparator
   const pshape = peerShapes(fmt);
   const tools = [...new Set(pts.map(p => p.tool))].sort((a, b) => rank(a) - rank(b) || a.localeCompare(b));
-  const ends = [], zlabels = [], levelMarks = [], dots = [];
+  const ends = [], levelMarks = [], dots = [];
+  // zipir's preset names centred above their points; one that would overlap another moves up a line
+  const zlabels = pts.filter(p => isZ(p.tool) && p.preset).sort((a, b) => a.speed - b.speed).map(p => ({ x: x(p.speed), y: y(p.ratio) - (p.preset === o.preset ? 16 : 11), s: p.preset }));
+  const placed = [];
+  for (const l of zlabels.sort((a, b) => b.y - a.y)) {
+    const wd = l.s.length * ADV;
+    for (let k = 0; k < 4 && placed.some(q => Math.abs(q.y - l.y) < 12 && Math.abs(q.x - l.x) < (q.w + wd) / 2 + 2); k++) l.y -= 13;
+    placed.push({ x: l.x, y: l.y, w: wd });
+  }
+  // a level's number: the curve comparator's under its dots, the fast one's above, or where one of zipir's names
+  // stands there, on the first side clear of the names and of the other dots
+  const meets = (b, cx, half, top, bottom) => b.x0 < cx + half && cx - half < b.x1 && b.y0 < bottom && top < b.y1;
+  const numberAt = (p, above) => {
+    const px = x(p.speed), py = y(p.ratio), half = p.level.length * ADV / 2, up = [px, py - 9], down = [px, py + 17];
+    const ways = [...(above ? [up, down] : [down, up]), [px + 10 + half, py + 6], [px - 10 - half, py + 6]];
+    const box = ([cx, cy]) => ({ x0: cx - half, x1: cx + half, y0: cy - 9, y1: cy });
+    const named = w => placed.some(q => meets(box(w), q.x, q.w / 2, q.y - 9, q.y + 1));
+    const dotted = w => pts.some(q => q !== p && meets(box(w), x(q.speed), 5, y(q.ratio) - 5, y(q.ratio) + 5));
+    return named(ways[0]) && ways.find(w => !named(w) && !dotted(w)) || ways[0];
+  };
   for (const t of tools) {
     const v = pts.filter(p => p.tool === t).sort((a, b) => a.speed - b.speed), r = rank(t);
     const col = r === 2 ? "var(--signal)" : r === 1 ? "var(--cmp)" : "var(--field)";
@@ -717,25 +747,17 @@ function frontier(host, fmt, shape, opts) {
       dots.push({ x: x(p.speed), y: y(p.ratio) });
       if (sel) el("circle", { cx: x(p.speed), cy: y(p.ratio), r: 11 }, g, `fill: none; stroke: ${col}; stroke-width: 1.5`);
       el("circle", { cx: x(p.speed), cy: y(p.ratio), r: 12 }, g, "fill: transparent");
-      if (r === 1 && o.labels) {  // which dot is which level: the curve comparator's under its dots, the fast one's above
-        const lx = x(p.speed), wd = p.level.length * ADV, ly = dashed(t) ? y(p.ratio) - 9 : y(p.ratio) + 17;
+      if (r === 1 && o.labels) {  // which dot is which level
+        const [lx, ly] = numberAt(p, dashed(t)), wd = p.level.length * ADV;
         levelMarks.push({ x: lx, y: ly, w: wd });
         txt(svg, lx, ly, p.level, { "text-anchor": "middle" }, "lab halo");
       }
       hover(g, () => [`ratio ${nf(p.ratio, 3)} at ${nf(p.speed, 2)}x zipir even's speed`, `${short(t)} level ${p.level}${p.preset ? " (" + p.preset + ")" : ""}`,
         exp ? "writes more than it reads" : null, shape || `median over ${frontierPts(fmt).n} shapes`]);
-      if (isZ(t) && p.preset) zlabels.push({ x: x(p.speed), y: y(p.ratio) - (sel ? 16 : 11), s: p.preset });
     }
     if (r === 1) { const end = v[v.length - 1]; ends.push({ t, x: x(end.speed), y: y(end.ratio), strong: true }); }
   }
-  // zipir's preset names centred above their points; one that would overlap another moves up a line
-  const placed = [];
-  for (const l of zlabels.sort((a, b) => b.y - a.y)) {
-    const wd = l.s.length * ADV;
-    for (let k = 0; k < 4 && placed.some(q => Math.abs(q.y - l.y) < 12 && Math.abs(q.x - l.x) < (q.w + wd) / 2 + 2); k++) l.y -= 13;
-    placed.push({ x: l.x, y: l.y, w: wd });
-    txt(svg, l.x, l.y, l.s, { "text-anchor": "middle" }, "strong halo");
-  }
+  for (const l of zlabels) txt(svg, l.x, l.y, l.s, { "text-anchor": "middle" }, "strong halo");
   // each peer named at its line's fastest end, in the first free place near it: beside it, then a step up or down,
   // then on its left; never over another name, a level number or a data point; a moved name gets a short leader
   const boxes = [...levelMarks.map(q => ({ x0: q.x - q.w / 2, x1: q.x + q.w / 2, y0: q.y - 10, y1: q.y + 2 })),
@@ -811,7 +833,7 @@ function drawGap(c) {
     const y = mt + i * rh + rh / 2;
     if (!r) { txt(svg, ml - 12, y + 4, `${all.length - 2 * ENDS} shapes between`, { "text-anchor": "end" }, "lab");
       el("line", { x1: ml, x2: w - mr, y1: y, y2: y, "stroke-dasharray": "2 4" }, svg, "stroke: var(--grid)"); return; }
-    const sel = S.shape === r.shape, xv = x(100 * r.v), col = divColor(r.norm);
+    const sel = S.shape === r.shape, xv = x(100 * r.v), col = r.norm == null ? "var(--rule)" : divColor(r.norm);
     const lw0 = r.mtext.length * ADV, right = (xv >= x(0) || xv - 10 - lw0 < ml) && xv + 10 + lw0 <= w - 2;
     const g = el("g", { class: "row", role: "button", "aria-pressed": String(sel), "data-k": `gap:${r.shape}`, "aria-label": `${r.shape}: ${r.mtext}; ${r.text}` }, svg);
     el("rect", { class: "hit", x: 0, y: y - rh / 2 + 1, width: w, height: rh - 2, rx: 4 }, g, `fill: ${sel ? "var(--accent-soft)" : "transparent"}`);
@@ -833,7 +855,8 @@ function drawGap(c) {
     host.appendChild(more);
   }
   const lg = h("div", "legend"); host.appendChild(lg);
-  legend(lg, [["dotk", DIV[S.theme][8], "zipir ahead"], ["dotk", DIV[S.theme][4], "level"], ["dotk", DIV[S.theme][0], `${c.comparator.name} ahead`]]);
+  legend(lg, [["dotk", divColor(0.75), "zipir ahead"], ["dotk", divColor(0), "level"], ["dotk", divColor(-0.75), `${c.comparator.name} ahead`],
+    ...(all.some(r => r.norm == null) ? [["dotk", "var(--rule)", "apart: smaller for more time, or larger for less"]] : [])]);
   // the shapes that enter no median, named with their own figures
   if (c.apart && c.apart.length) host.appendChild(h("p", "fine", `Apart, as no codec compresses them: ${c.apart.map(a => `${a.shape} ${a.mtext}`).join(", ")}.`));
   if (c.beyond && c.beyond.length) host.appendChild(h("p", "fine", `Outside the range of ${c.comparator.name}'s levels, so in no median: ${c.beyond.map(b => b.shape).join(", ")}.`));
@@ -855,13 +878,13 @@ function drawFocus() {
   setText("fr-title", shape ? `${D.title[S.fmt]} on ${shape}: ${D.shapes[shape].shape}` : `${D.title[S.fmt]}, median over the ${n} compressible shapes`);
   // the equal-speed figure is stated, not drawn: it is a median over shapes, which the median curve cannot show exactly
   let eq = "";
-  if (c && c.kind === "size") {
+  if (c && c.kind === "size" && !c.own) {
     const one = shape && c.shapes.find(x => x.shape === shape), out = shape && (c.beyond || []).find(x => x.shape === shape);
     eq = one ? ` At zipir's speed on ${shape}, ${c.comparator.name} would write ${one.mtext.replace(/^\+/, "")} ${one.v >= 0 ? "more" : "less"} than zipir ${S.preset}.`
       : out ? ` On ${shape} zipir ${S.preset} is outside the range of ${c.comparator.name}'s levels, so it has no equal-speed figure.`
       : ` At zipir's speed, ${c.comparator.name} would write ${c.number.replace(/^\+/, "")} ${c.value >= 0 ? "more" : "less"} than zipir ${S.preset} on the median shape (${c.range.tlo} to ${c.range.thi}).`;
   }
-  setText("fr-note", "Each tool's levels; speed is a multiple of zipir even's in the same batch. Up and right is better." + eq + (shape ? " Select the shape again for every shape." : ""));
+  setText("fr-note", "Each tool's levels; speed is a multiple of zipir even's in the same batch. Up and right is better." + eq + (D.notes && D.notes[S.fmt] ? ` ${D.notes[S.fmt]}` : "") + (shape ? " Select the shape again for every shape." : ""));
   legend($("fr-legend"), [["dotk", "var(--signal)", `zipir; the ringed point is ${S.preset}`], ...compLegend(S.fmt), ...peerLegend(S.fmt, r.peers),
     ["open", null, "a hollow point writes more than it reads"],
     ...(S.preset === "fast" ? [["dash", null, "the comparator's first-level speed"]] : [])]);
@@ -1005,7 +1028,7 @@ function drawScaling() {
   setText("s-detail", `Prefixes of each ladder shape, zipir ${P} against ${s.anchor}, its comparator, in the same batch at every size. A flat line keeps its standing whatever the input's size; above 1x, zipir is faster. Under each size, zipir's MB/s there. Select another preset in the matrix for its ladder.`);
   const sizes = [...new Set(s.series.flatMap(sr => sr.points.map(p => p.bytes)))].sort((a, b) => a - b);
   const vals = s.series.flatMap(sr => sr.points.map(p => p.time));
-  const [lo, hi] = ext(vals, true, 0.25), withOne = lo <= 1;
+  const [lo, hi] = ext(vals, true, 0.25), withOne = lo <= 1 && hi >= 1;
   // panels two abreast where the box holds two of at least 170 px, else one under the other
   const w = boxW(host, 300), ph = 120, gx = 40, gy = 80, ml = 44, mt = 22, cols = w >= 2 * (170 + ml) + gx + 26 ? 2 : 1;
   const pw = (w - 26 - cols * ml - (cols - 1) * gx) / cols, rowsN = Math.ceil(s.series.length / cols), hgt = rowsN * (ph + gy) + 10;
@@ -1036,7 +1059,7 @@ function drawScaling() {
     if (missing.length) txt(svg, cx + pw, cy - 8, `ends at ${sizeLabel(last, true)}`, { "text-anchor": "end" });  // beside the shape's name, clear of the points
   });
   legend($("s-legend"), [["", "var(--cmp)", `${s.anchor}'s time / zipir ${P}'s`], ...(withOne ? [["dash", null, "zipir (1x)"]] : [])]);
-  if (!withOne) $("s-legend").appendChild(h("span", null, `zipir (1x) sits below every panel: ${s.anchor} is slower at every size.`));
+  if (!withOne) $("s-legend").appendChild(h("span", null, `zipir (1x) sits ${lo > 1 ? "below" : "above"} every panel: ${s.anchor} is ${lo > 1 ? "slower" : "faster"} at every size.`));
   tableOf(host, ["shape", "size", `${s.anchor} / zipir`, "zipir MB/s"], s.series.flatMap(sr => sr.points.map(p => [sr.shape, sizeLabel(p.bytes), `${nf(p.time, 2)}x`, nf(p.zipir_mbs)])));
 }
 function drawSelection() {
@@ -1078,12 +1101,12 @@ function render() {
   seg("t-theme", [["dark", "dark"], ["light", "light"]], "theme");
   seg("g-family", [["all", "all"], ...D.families.map(f => [f, FAMILY[f] || f])], "family");
   setText("c-head", `${D.title[S.fmt]}: decompression, memory, scaling and small items`);
-  const cx = V().context || {};
+  const cx = V().context || {}, small = D.formats.filter(f => V(f).items).map(f => D.title[f]);
   setText("c-context", `zipir's own ${D.title[S.fmt]} figures, the median over the compressible shapes, as context: `
     + D.presets.filter(p => cx[p]).map(p => `${p} ${nf(cx[p].mbs)} MB/s at ratio ${nf(cx[p].ratio, 2)}`).join("; ")
     + (cx.decode ? `; decoding ${nf(cx.decode.mbs)} MB/s of output` : "")
     + ". Absolute speeds move with the machine's load; the figures above compare tools inside one batch."
-    + (V().items ? "" : ` ${D.title[S.fmt]} has no small-item mode in this run; zlib, raw DEFLATE and zstd do.`) + " Select another codec in the matrix.");
+    + (V().items || !small.length ? "" : ` ${D.title[S.fmt]} has no small-item mode in this run; ${list(small)} ${small.length > 1 ? "do" : "does"}.`) + " Select another codec in the matrix.");
   setText("summary", D.summary);
   headline(); drawSelection(); drawMatrix(); drawFindings(); drawFocus(); drawDecode(); pairPanels(); drawItems(); drawGrid(); syncHash(); spy();
 }

@@ -26,7 +26,7 @@ pub fn build(b: *std.Build) void {
         }, null);
     } else if (std.mem.startsWith(u8, adapter, "zipir-")) {
         const format = adapter["zipir-".len..];
-        const known = [_][]const u8{ "gzip", "zlib", "deflate", "bgzf", "zstd" };
+        const known = [_][]const u8{ "gzip", "zlib", "deflate", "bgzf", "zstd", "lz4", "snappy" };
         for (known) |name| {
             if (std.mem.eql(u8, format, name)) break;
         } else std.debug.panic("unknown adapter: {s}", .{adapter});

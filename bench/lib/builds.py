@@ -105,7 +105,7 @@ def build(rev="wt", quiet=False):
     return f"zipir@{commit}", out / "bin" / "zipir", commit
 
 
-RECORD_FORMATS = ("zlib", "deflate", "zstd")
+RECORD_FORMATS = ("zlib", "deflate", "zstd", "lz4", "snappy")
 # The records adapters are built from these as well as from the library's sources (the build key's SOURCES).
 ADAPTER_SOURCES = ("tools/build.zig", "tools/build.zig.zon", "tools/zig")
 
@@ -175,14 +175,16 @@ def adapters_found(key):
 
 def adapters(key, quiet=False):
     """format -> the path adapter of build `key` for the small-item records mode (tools/zig/zipir.zig built
-    against the same source), built once per library build and adapter sources (adapter_hash); empty when that
-    source's adapter has no records mode."""
+    against the same source), built once per library build and adapter sources (adapter_hash); without the formats
+    that source does not have, and empty when its adapter has no records mode."""
     say = (lambda m: None) if quiet else (lambda m: print(m, file=sys.stderr, flush=True))
     out = BUILDS / key.split("@", 1)[1] / f"adapters-{adapter_hash(key)}"
     found = {f: out / f"zipir-{f}" / "bin" / f"zipir-{f}" for f in RECORD_FORMATS}
     if all(p.exists() for p in found.values()):
         return found
     src = source_tree(key)
+    known = (src / "tools" / "build.zig").read_text()
+    found = {f: path for f, path in found.items() if f'"{f}"' in known}
     if "compress_records" not in (src / "tools" / "zig" / "zipir.zig").read_text():
         say(f"build: {key} has no records mode in its adapter; its small items are not timed")
         return {}

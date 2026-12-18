@@ -21,12 +21,16 @@ sys.path.insert(0, str(HERE))
 from paths import PEERS  # noqa: E402
 
 DEFLATE_BUDGET = 2_000_000  # peak RSS below 2 MB, as the API reference states
-FORMATS = ("gzip", "zlib", "deflate", "bgzf", "zstd")
-TITLE = {"gzip": "gzip", "zlib": "zlib", "deflate": "raw DEFLATE", "bgzf": "BGZF", "zstd": "zstd"}
+DEFLATE_FORMATS = ("gzip", "zlib", "deflate", "bgzf")  # one engine with four framings: the budget is theirs
+FORMATS = ("gzip", "zlib", "deflate", "bgzf", "zstd", "lz4", "snappy")
+TITLE = {"gzip": "gzip", "zlib": "zlib", "deflate": "raw DEFLATE", "bgzf": "BGZF", "zstd": "zstd", "lz4": "LZ4",
+         "snappy": "Snappy"}
 PRESETS = ("fast", "even", "dense")
 
 NAMES = {"gnu-gzip": "GNU gzip", "std-gzip": "Zig std", "std-zlib": "Zig std", "std-zstd": "Zig std",
          "system-zlib": "host zlib", "system-deflate": "host zlib", "zstd-cli": "zstd CLI", "klauspost-zstd": "klauspost",
+         "lz4-cli": "lz4 CLI", "aocl-lz4": "AOCL", "google-snappy": "Google snappy", "klauspost-snappy": "klauspost",
+         "golang-snappy": "golang/snappy",
          "bgzip-libdeflate": "bgzip+libdeflate", "bgzip-zlib-ng": "bgzip+zlib-ng", "structured-zstd": "structured-zstd",
          "flate2-miniz": "flate2, miniz", "flate2-zlib-rs": "flate2, zlib-rs"}
 
@@ -34,7 +38,15 @@ NAMES = {"gnu-gzip": "GNU gzip", "std-gzip": "Zig std", "std-zlib": "Zig std", "
 def short(tool):
     if tool.startswith("zipir-"):
         return "zipir"
-    return NAMES.get(tool, re.sub(r"-(gzip|zlib|deflate|bgzf)$", "", tool))
+    return NAMES.get(tool, re.sub(r"-(gzip|zlib|deflate|bgzf|lz4|snappy)$", "", tool))
+
+
+# What a reader has to know about a format's peers to read its positions, in the report where there is something: beside
+# the presets, and beside decompression (without its full stop, as the report adds the figures it has).
+PEER_NOTE = {"lz4": "Every LZ4 peer writes blocks that stand alone, of 64 KiB at its first level and of 4 MiB above it; "
+                    "zipir's hold 64 KiB, alone at fast and each referring to the one before at even and dense."}
+DECODE_NOTE = {"lz4": "An LZ4 peer decodes into memory for whole blocks of up to 4 MiB. Taking that memory costs the same for every "
+                      "larger file, so the peer's time comes closer to zipir's as the input grows"}
 
 
 def gmean(xs):

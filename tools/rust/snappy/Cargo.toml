@@ -1,0 +1,15 @@
+[package]
+name = "snappy-peers"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+snap = "=1.1.2"
+# A commit of its repository, which install.sh unpacks there: its fast decoder is in no published crate.
+snipsnap = { path = "../../.local/build/snipsnap-0.0.2+08c10d2/source" }
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1

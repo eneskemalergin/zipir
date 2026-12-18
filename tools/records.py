@@ -7,8 +7,9 @@ A record file holds items, each a u32 little-endian length followed by that many
     python3 -I tools/records.py encode FORMAT IN OUT    every item compressed by the format's reference
     python3 -I tools/records.py verify FORMAT PACKED IN every item of PACKED decoded by the reference equals IN's
 
-FORMAT is zlib, deflate or zstd. The references are Python's zlib (raw DEFLATE with wbits -15) and the pinned
-`zstd-cli` in tools/bin. Exit status 1 names the first item that differs or does not decode.
+FORMAT is zlib, deflate, zstd, lz4 or snappy. The references are Python's zlib (raw DEFLATE with wbits -15) and the
+pinned `zstd-cli`, `lz4-cli` and `snzip` in tools/bin. Exit status 1 names the first item that differs or does not
+decode.
 """
 
 import struct
@@ -17,7 +18,15 @@ import sys
 import zlib
 from pathlib import Path
 
-ZSTD = Path(__file__).resolve().parent / "bin" / "zstd-cli"
+BIN = Path(__file__).resolve().parent / "bin"
+COMPRESS = {"zstd": ["zstd-cli", "-q", "-3", "--check", "-c"], "lz4": ["lz4-cli", "-q", "-1", "-c"],
+            "snappy": ["snzip", "-c", "-t", "framing2"]}
+DECOMPRESS = {"zstd": ["zstd-cli", "-d", "-q", "-c"], "lz4": ["lz4-cli", "-d", "-q", "-c"],
+              "snappy": ["snzip", "-d", "-c", "-t", "framing2"]}
+
+
+def run(command, item, check=False):
+    return subprocess.run([str(BIN / command[0]), *command[1:]], input=item, capture_output=True, check=check)
 
 
 def read(path):
@@ -43,7 +52,7 @@ def compress(fmt, item):
     if fmt == "deflate":
         c = zlib.compressobj(6, zlib.DEFLATED, -15)
         return c.compress(item) + c.flush()
-    return subprocess.run([str(ZSTD), "-q", "-3", "--check", "-c"], input=item, capture_output=True, check=True).stdout
+    return run(COMPRESS[fmt], item, check=True).stdout
 
 
 def decompress(fmt, item):
@@ -53,7 +62,7 @@ def decompress(fmt, item):
         if not d.eof or d.unused_data:
             raise ValueError("the stream does not end exactly at the item's end")
         return out
-    r = subprocess.run([str(ZSTD), "-d", "-q", "-c"], input=item, capture_output=True)
+    r = run(DECOMPRESS[fmt], item)
     if r.returncode != 0:
         raise ValueError(r.stderr.decode(errors="replace").strip()[:120])
     return r.stdout

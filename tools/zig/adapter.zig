@@ -1,6 +1,7 @@
 //! Shared argv parsing and file handling for the comparison adapters.
 //! A record file (compress-records, decompress-records) holds items, each a u32 little-endian length and its
-//! bytes; it is read whole, since record sets are a few MiB, and an item cut short is error.BadRecord.
+//! bytes. Items reads it one item at a time into one buffer, which grows to the longest; an item stays valid until the
+//! next, and one cut short is error.BadRecord.
 
 const std = @import("std");
 
@@ -76,22 +77,43 @@ pub fn closeIfOwned(io: std.Io, file: std.Io.File, path: []const u8) void {
     if (!isDash(path)) file.close(io);
 }
 
-pub fn readAll(io: std.Io, path: []const u8) ![]u8 {
-    const file = try openIn(io, path);
-    defer closeIfOwned(io, file, path);
-    var buf: [IO_BUFFER_LEN]u8 = undefined;
-    var reader = file.readerStreaming(io, &buf);
-    return reader.interface.allocRemaining(std.heap.page_allocator, .unlimited);
-}
+pub const Items = struct {
+    file: std.Io.File.Reader,
+    gpa: std.mem.Allocator,
 
-pub fn nextItem(data: []const u8, at: *usize) !?[]const u8 {
-    if (at.* == data.len) return null;
-    if (data.len - at.* < 4) return error.BadRecord;
-    const len = std.mem.readInt(u32, data[at.*..][0..4], .little);
-    if (data.len - at.* - 4 < len) return error.BadRecord;
-    defer at.* += 4 + len;
-    return data[at.* + 4 ..][0..len];
-}
+    pub fn init(gpa: std.mem.Allocator, io: std.Io, file: std.Io.File) !Items {
+        return .{ .file = file.readerStreaming(io, try gpa.alloc(u8, IO_BUFFER_LEN)), .gpa = gpa };
+    }
+
+    pub fn deinit(items: *Items) void {
+        items.gpa.free(items.file.interface.buffer);
+    }
+
+    pub fn next(items: *Items) !?[]const u8 {
+        const in = &items.file.interface;
+        const held = in.peekGreedy(4) catch |err|
+            return if (err == error.EndOfStream and in.bufferedLen() == 0) null else cutShort(err);
+        const len = std.mem.readInt(u32, held[0..4], .little);
+        in.toss(4);
+        if (len > in.buffer.len) try items.grow(len);
+        return in.take(len) catch |err| cutShort(err);
+    }
+
+    fn grow(items: *Items, len: usize) !void {
+        const in = &items.file.interface;
+        const held = in.buffered();
+        const longer = try items.gpa.alloc(u8, len);
+        @memcpy(longer[0..held.len], held);
+        items.gpa.free(in.buffer);
+        in.buffer = longer;
+        in.seek = 0;
+        in.end = held.len;
+    }
+
+    fn cutShort(err: std.Io.Reader.Error) error{ BadRecord, ReadFailed } {
+        return if (err == error.EndOfStream) error.BadRecord else error.ReadFailed;
+    }
+};
 
 pub fn writeItem(w: *std.Io.Writer, item: []const u8) !void {
     var len: [4]u8 = undefined;

@@ -59,6 +59,14 @@ Other tools number their levels differently (igzip has 0 to 3, zrip -7 to 4), so
 | libzstd, rust-zstd, structured-zstd | zstd               |      1 |      6 |      11 |
 | klauspost zstd                    | zstd                 |      1 |      6 |      10 |
 | zrip                              | zstd                 |      1 |      3 |       4 |
+| liblz4, AOCL, fastcompress        | LZ4                  |      1 |      2 |       8 |
+| lz4rip                            | LZ4                  |      1 |      2 |       3 |
+| pierrec/lz4                       | LZ4                  |      0 |      0 |       1 |
+| lz4_flex                          | LZ4                  |      1 |      1 |       1 |
+| Google's snappy library           | Snappy               |      1 |      2 |       2 |
+| klauspost snappy                  | Snappy               |      1 |      2 |       3 |
+| snzip, golang/snappy, snap        | Snappy               |      1 |      1 |       1 |
 
 - Levels above a tool's sweet spot are not run: they buy under 1% of size for about twice the time, and on inputs over 256 KiB zstd's levels 13 to 15 search binary trees of matches and 16 up choose matches with an optimal parser (on small inputs these start at lower levels), neither of which zipir has.
+- A tool with one level stands in every column. LZ4 tools write blocks of 64 KiB at their first level, which is their fastest way, and of 4 MiB above it, which is their smallest.
 - The [benchmark report](Benchmarking) shows where each preset lands against these levels, file by file.

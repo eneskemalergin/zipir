@@ -16,11 +16,12 @@ usage() {
         '       tools/corpus.sh --force [CATEGORY|all]' \
         '' \
         'categories: sequencing, ms, generalized' \
-        'formats: gzip, zlib, deflate, bgzf, zstd' \
+        'formats: gzip, zlib, deflate, bgzf, zstd, lz4, snappy' \
         '' \
         'Reads tools/corpus.tsv. Writes gitignored data/. Requires curl, gzip, sha256sum, python3.' \
         'Rows derived with bgzip-6 also need tools/bin/bgzip (tools/install.sh bgzip).' \
-        'Rows derived with zstd-N need tools/bin/zstd-cli (tools/install.sh zstd-cli).'
+        'Rows derived with zstd-N need tools/bin/zstd-cli (tools/install.sh zstd-cli), with lz4-N tools/bin/lz4-cli,' \
+        'and with snzip tools/bin/snzip.'
 }
 
 # Prints valid rows as: category class format filename bytes sha256 source.
@@ -40,13 +41,10 @@ each_row() {
                 return 1
                 ;;
         esac
-        case "$format" in
-            gzip | zlib | deflate | bgzf | zstd) ;;
-            *)
-                printf 'error: unknown format in manifest: %s\n' "$format" >&2
-                return 1
-                ;;
-        esac
+        [[ " ${FORMATS[*]} " == *" $format "* ]] || {
+            printf 'error: unknown format in manifest: %s\n' "$format" >&2
+            return 1
+        }
         key="$category/$class/$format/$filename"
         [[ -z "${seen[$key]:-}" ]] || {
             printf 'error: more than one manifest row for %s\n' "$key" >&2
@@ -54,11 +52,14 @@ each_row() {
         }
         seen[$key]=1
         case "$source" in
-            derive:zlib-6 | derive:deflate-6 | derive:bgzip-6 | derive:zstd-1 | derive:zstd-3 | derive:zstd-19)
+            derive:zlib-6 | derive:deflate-6 | derive:bgzip-6 | derive:zstd-1 | derive:zstd-3 | derive:zstd-19 | \
+                derive:lz4-1 | derive:lz4-9 | derive:snzip)
                 local recipe_format=zlib
                 [[ "$source" == derive:bgzip-6 ]] && recipe_format=bgzf
                 [[ "$source" == derive:deflate-6 ]] && recipe_format=deflate
                 [[ "$source" == derive:zstd-* ]] && recipe_format=zstd
+                [[ "$source" == derive:lz4-* ]] && recipe_format=lz4
+                [[ "$source" == derive:snzip ]] && recipe_format=snappy
                 [[ "$bytes" == - && "$sha256" == - && "$format" == "$recipe_format" ]] || {
                     printf 'error: derived row needs - for bytes and sha256 and format %s: %s\n' "$recipe_format" "$key" >&2
                     return 1
@@ -110,24 +111,11 @@ verify_size_sha() {
     }
 }
 
-verify_zlib_file() {
-    zlib_decode "$1" /dev/stdout | cmp -s - <(gzip -dc -- "$2") || {
-        printf 'error: %s does not decode to the plaintext of %s\n' "$1" "$2" >&2
-        return 1
-    }
-}
-
-verify_deflate_file() {
-    deflate_decode "$1" /dev/stdout | cmp -s - <(gzip -dc -- "$2") || {
-        printf 'error: %s does not decode to the plaintext of %s\n' "$1" "$2" >&2
-        return 1
-    }
-}
-
-# pipefail makes a zstd decode error fail the check even when the bytes before it match.
-verify_zstd_file() {
-    zstd_decode "$1" /dev/stdout | cmp -s - <(gzip -dc -- "$2") || {
-        printf 'error: %s does not decode to the plaintext of %s\n' "$1" "$2" >&2
+# A derived file against the plaintext of its gzip source. pipefail makes a decode error fail the check even when the
+# bytes before it match.
+verify_derived_file() {
+    plain_of "$1" "$2" /dev/stdout | cmp -s - <(gzip -dc -- "$3") || {
+        printf 'error: %s does not decode to the plaintext of %s\n' "$2" "$3" >&2
         return 1
     }
 }
@@ -137,29 +125,14 @@ verify_format() {
     local format="$1" path="$2" source="${3:-}"
     case "$format" in
         gzip) gzip -t "$path" ;;
-        zlib)
-            [[ -n "$source" ]] || {
-                printf 'error: zlib rows are derived and need their gzip source\n' >&2
-                return 1
-            }
-            verify_zlib_file "$path" "$source"
-            ;;
-        deflate)
-            [[ -n "$source" ]] || {
-                printf 'error: deflate rows are derived and need their gzip source\n' >&2
-                return 1
-            }
-            verify_deflate_file "$path" "$source"
-            ;;
         bgzf) gzip -t "$path" && verify_bgzf_file "$path" "$source" ;;
-        zstd)
+        *)
             [[ -n "$source" ]] || {
-                printf 'error: zstd rows are derived and need their gzip source\n' >&2
+                printf 'error: %s rows are derived and need their gzip source\n' "$format" >&2
                 return 1
             }
-            verify_zstd_file "$path" "$source"
+            verify_derived_file "$format" "$path" "$source"
             ;;
-        *) return 64 ;;
     esac
 }
 
@@ -179,6 +152,20 @@ recipe_tool() {
                 return 1
             }
             printf 'zstd-cli %s\n' "$ZSTD_VERSION"
+            ;;
+        derive:lz4-*)
+            [[ -x "$LZ4_CLI" && "$(tool_version_text lz4-cli)" == "$LZ4_VERSION" ]] || {
+                printf 'error: %s needs lz4-cli %s; run tools/install.sh lz4-cli\n' "$1" "$LZ4_VERSION" >&2
+                return 1
+            }
+            printf 'lz4-cli %s\n' "$LZ4_VERSION"
+            ;;
+        derive:snzip)
+            [[ -x "$SNZIP" && "$(tool_version_text snzip)" == "$SNZIP_VERSION" ]] || {
+                printf 'error: %s needs snzip %s; run tools/install.sh snzip\n' "$1" "$SNZIP_VERSION" >&2
+                return 1
+            }
+            printf 'snzip %s, snappy %s\n' "$SNZIP_VERSION" "$SNAPPY_VERSION"
             ;;
         *) return 64 ;;
     esac
@@ -264,6 +251,14 @@ PY
                 rm -f -- "$part"
                 return 1
             }
+            ;;
+        derive:lz4-1 | derive:lz4-9 | derive:snzip)
+            local format=lz4 writer=("$LZ4_CLI" "-${recipe#derive:lz4-}" -c -q)
+            [[ "$recipe" != derive:snzip ]] || format=snappy writer=("$SNZIP" -c -t framing2)
+            if ! gzip -dc -- "$source" | "${writer[@]}" >"$part" || ! verify_format "$format" "$part" "$source"; then
+                rm -f -- "$part"
+                return 1
+            fi
             ;;
         *) return 64 ;;
     esac

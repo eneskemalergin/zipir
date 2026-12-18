@@ -25,7 +25,7 @@ usage() {
         '--category sequencing|ms|generalized, --class CLASS[,CLASS...] or all (sanity small medium large)' \
         '--full                       every class (default classes are sanity and small)' \
         '--op compress|decompress     time only that operation (default both)' \
-        '--format gzip|zlib|deflate|bgzf|zstd  time only that format (default all)' \
+        '--format gzip|zlib|deflate|bgzf|zstd|lz4|snappy  time only that format (default all)' \
         '--rounds N, --warmup N       measured rounds and warmups per batch (default 25 and 3); fewer' \
         '                             rounds suit placing points on a curve, not publication numbers' \
         '--force                      re-time batches that are already complete' \

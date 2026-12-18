@@ -55,17 +55,18 @@ fn decompressPath(io: Io, paths: adapter.Paths) !void {
 
 fn decompressRecords(io: Io, paths: adapter.Paths) !void {
     const gpa = std.heap.page_allocator;
-    const data = try adapter.readAll(io, paths.in_path);
-    defer gpa.free(data);
+    const in_file = try adapter.openIn(io, paths.in_path);
+    defer adapter.closeIfOwned(io, in_file, paths.in_path);
+    var items: adapter.Items = try .init(gpa, io, in_file);
+    defer items.deinit();
     const out_file = try adapter.openOut(io, paths.out_path);
     defer adapter.closeIfOwned(io, out_file, paths.out_path);
     var out_buf: [adapter.IO_BUFFER_LEN]u8 = undefined;
     var out_writer = out_file.writerStreaming(io, &out_buf);
     var item_out: std.Io.Writer.Allocating = .init(gpa);
     defer item_out.deinit();
-    var at: usize = 0;
     var index: usize = 0;
-    while (adapter.nextItem(data, &at) catch |err| return report(index, err)) |item| : (index += 1) {
+    while (items.next() catch |err| return report(index, err)) |item| : (index += 1) {
         item_out.clearRetainingCapacity();
         var source = std.Io.Reader.fixed(item);
         decodeStream(&source, &item_out.writer) catch |err| return report(index, err);
