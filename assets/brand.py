@@ -398,8 +398,8 @@ STRIP_DESC = ("Teeth of data cells either side of the Z of the Zig logo, closed 
 
 CARD_W, CARD_H, CARD_M = 1280, 640, 64
 CARD_LABEL = "ZIG LIBRARY FOR STREAMING COMPRESSION"
-CARD_SENTENCE = "Streaming compression for Zig in fixed memory: gzip, zlib, raw DEFLATE, BGZF and zstd."
-CARD_FACTS = ["gzip", "zlib", "DEFLATE", "BGZF", "zstd"]
+CARD_SENTENCE = "Streaming compression for Zig in fixed memory: gzip, zlib, BGZF, zstd, LZ4 and Snappy."
+CARD_FACTS = ["gzip", "zlib", "DEFLATE", "BGZF", "zstd", "LZ4", "Snappy"]
 
 
 def wrap(face: Face, text: str, size: float, width: float) -> list[str]:
@@ -435,14 +435,14 @@ def card(mono: Face, mono_r: Face, inter: Face, inter_label: Face, address: str 
         y += 40
         rec.append(inter.set(line, 30, x0, y, CREAM)[0])
     y += 30
-    fx, fh, fs, pad = x0, 46, 21, 18
+    fx, fh, fs, pad = x0, 46, 21, 14
     for fact in CARD_FACTS:
         fw = mono_r.width(fact, fs) + 2 * pad
         rec.append(f'<rect x="{fmt(fx)}" y="{fmt(y)}" width="{fmt(fw)}" height="{fh}" rx="6" fill="none" '
                    f'stroke="{CREAM}" stroke-width="2.2"/>')
         base = y + fh / 2 + fs * mono_r.cap / mono_r.upem / 2
         rec.append(mono_r.set(fact, fs, fx + pad, base, CREAM)[0])
-        fx += fw + 14
+        fx += fw + 12
     y += fh
     if address:
         y += 42

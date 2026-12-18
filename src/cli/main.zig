@@ -1,5 +1,5 @@
-//! Streams gzip, BGZF, zlib, raw DEFLATE, zstd, and LZ4 files and standard input through zipir, and lists, tests,
-//! and creates tar archives in those formats or plain. `--format auto` tries a plain tar header first (tar
+//! Streams gzip, BGZF, zlib, raw DEFLATE, zstd, LZ4, and Snappy files and standard input through zipir, and lists,
+//! tests, and creates tar archives in those formats or plain. `--format auto` tries a plain tar header first (tar
 //! commands), then `zipir.detect`, and tells BGZF from gzip by the first member's `BC` subfield; input under two
 //! bytes is truncated gzip. Workspaces other than BGZF's come from the page allocator without a fill, so the zstd
 //! reader's 8 MiB window cap costs only what a frame touches. A zstd frame records the size that a regular file of
@@ -23,8 +23,8 @@ const USAGE =
     \\       zipir --version
     \\       zipir --help
     \\
-    \\FORMAT is gzip, zlib, deflate, zstd, or lz4. compress and tar take bgzf as well, and tar does not
-    \\take deflate.
+    \\FORMAT is gzip, zlib, deflate, zstd, lz4, or snappy (framed, as in .sz files). compress and tar take
+    \\bgzf as well, and tar does not take deflate.
     \\compress writes gzip to stdout unless --format says otherwise; --even is the default preset,
     \\--fast trades size for speed, and --dense speed for size.
     \\BGZF blocks end at text lines, as bgzip's do, unless the first 64 KiB hold a NUL byte or --binary is given.
@@ -37,8 +37,8 @@ const USAGE =
     \\tar --format auto also detects a plain archive (none); an archive without end blocks is a warning
     \\for list and an error for test. tar create writes an archive of PATH... (relative, without ..) to
     \\stdout, gzip unless --format says otherwise, with owner 0 and time 0; hardlinked files are stored whole.
-    \\FILE defaults to stdin. Concatenated gzip members, zstd frames, and LZ4 frames are read as one;
-    \\zstd frames with windows up to 8 MiB are decoded.
+    \\FILE defaults to stdin. Concatenated gzip members, zstd frames, LZ4 frames, and Snappy streams are read
+    \\as one; zstd frames with windows up to 8 MiB are decoded.
     \\Corrupt, truncated, or trailing data returns a nonzero status.
     \\Output may be partial on failure. Input files are preserved.
     \\

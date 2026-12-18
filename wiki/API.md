@@ -4,8 +4,8 @@ Everything below is reached through `@import("zipir")`. The [library guide](Libr
 
 ## Package root
 
-- `gzip`, `zlib`, `deflate`, `zstd`, `lz4`, `bgzf`, `tar`: the format namespaces below.
-- `Format`: `enum { gzip, zlib, deflate, zstd, lz4 }`.
+- `gzip`, `zlib`, `deflate`, `zstd`, `lz4`, `snappy`, `bgzf`, `tar`: the format namespaces below.
+- `Format`: `enum { gzip, zlib, deflate, zstd, lz4, snappy }`.
 - `Decompressor(format)`, `Compressor(format)`: the namespace's `Decompressor` or `Compressor` for a comptime `Format`.
 - `detect(reader: *std.Io.Reader) error{ReadFailed}!?Format`: the format that the next bytes of `reader` announce, or null. It consumes nothing and asks the input for no more than it needs, so the decoder can be given the same reader. Raw DEFLATE has no signature and is never named, and BGZF is `gzip`. zstd and LZ4 share their skippable frames, so `detect` looks behind those that fit the reader's buffer; when no frame of either format follows there, it names `zstd`.
 - `Preset`: `enum { fast = 1, even = 5, dense = 9 }`. The tag values are the command's `--level 1|5|9` spellings; [Presets](Presets) says what each preset means.
@@ -14,7 +14,7 @@ Everything below is reached through `@import("zipir")`. The [library guide](Libr
 
 ## The shared shape
 
-Each of `zipir.gzip`, `zipir.zlib`, `zipir.deflate`, `zipir.zstd`, and `zipir.lz4` declares the names below. Where zstd and LZ4 differ, their own sections say so.
+Each of `zipir.gzip`, `zipir.zlib`, `zipir.deflate`, `zipir.zstd`, `zipir.lz4`, and `zipir.snappy` declares the names below. Where zstd, LZ4, and Snappy differ, their own sections say so.
 
 - `Decompressor`: `init(self, input: *std.Io.Reader, options: DecompressOptions) void`; fields `reader: std.Io.Reader` (the decoded bytes) and `err: ?DecompressError` (the reason for a `ReadFailed`).
 - `DecompressOptions`: `max_output_bytes: u64 = maxInt(u64)`, `trailing_data: enum { reject, leave } = .reject`; gzip adds `max_header_bytes: u64 = 1 << 20`.
@@ -80,6 +80,20 @@ Every decoder of the DEFLATE family can fail with `Truncated`, `BadHuffman`, `Ba
 - `BlockEncoder`: `compressBlock(self, input: []const u8, output: []u8, preset: Preset) error{OutputTooSmall}!usize` writes `input` as one bare block. `output` must hold `blockBound(input.len)` bytes, or the call is `OutputTooSmall`.
 - `blockBound(len: usize) usize`: the room `compressBlock` needs for `len` plain bytes.
 
+## snappy
+
+`zipir.snappy` has the shared shape for Snappy's framing format, with these differences and additions:
+
+- `Decompressor` gives out whole chunks only, each after its check has passed. A `peek` or `fill` of up to 64 KiB always fits. `trailing_data` has no effect, because the format has no end mark: bytes after a stream can only be another chunk. Input of no bytes is a stream without data.
+- `SliceDecoder.decode(self, input, output)` decodes every chunk in `input` into `output`. It needs no workspace of its own.
+- `Compressor` writes the identifier at `init` and a chunk after every 64 KiB and at `flush`. Apart from where `flush` falls, the stream depends only on the bytes and the preset, not on the write sizes. A contiguous request of up to 32 KiB always fits.
+- `compressBound` is `len`, 8 bytes for each 64 KiB begun, and 10 bytes.
+- Errors: `Truncated`, `BadHeader`, `BadBlock`, `BadOffset`, `ChecksumMismatch`, `OutputLimitExceeded`, and never `TrailingData` or `InputBufferTooSmall`.
+- `decodedSize(block: []const u8) BlockError!usize`: the decoded length that a bare block declares at its start, up to 4 GiB. Nothing else of the block is looked at, so compare it with the size the container gives before you allocate that much.
+- `BlockDecoder`: `decodeBlock(self, block: []const u8, output: []u8) BlockError!usize` decodes one bare block, which has no check, and returns the decoded length. `BlockError`: `Truncated`, `BadHeader`, `BadOffset`, `ContentSizeMismatch`, `TrailingData`, `OutputLimitExceeded`.
+- `BlockEncoder`: `compressBlock(self, input: []const u8, output: []u8, preset: Preset) error{OutputTooSmall}!usize` writes `input` as one bare block. `output` must hold `blockBound(input.len)` bytes, or the call is `OutputTooSmall`.
+- `blockBound(len: usize) usize`: the room `compressBlock` needs for `len` plain bytes. A block holds less than 4 GiB, so from there on it is the largest `usize`, and the call is `OutputTooSmall`.
+
 ## Workspace sizes
 
 Every workspace has a fixed size, checked at compile time, on the supported 64-bit targets. It does not grow with input, output, header fields, or block count. Allocate it once and reuse it.
@@ -91,7 +105,7 @@ Every workspace has a fixed size, checked at compile time, on the supported 64-b
     <img alt="Bar chart of the zipir workspace sizes on a log scale, from 10,980 bytes for the gzip, zlib and deflate SliceDecoder to 8,808,832 bytes for zstd.Decompressor." src="assets/workspaces-light.png">
   </picture>
 </p>
-<p align="center"><sub><b>Figure 1.</b> Each bar is one workspace's fixed size, on a log scale. The zstd reader and writer hold a window of megabytes, the DEFLATE family a 32 KiB window, its tables and a buffer of decoded bytes, LZ4 at most 64 KiB of history, and the slice decoders tables only.</sub></p>
+<p align="center"><sub><b>Figure 1.</b> Each bar is one workspace's fixed size, on a log scale. The zstd reader and writer hold a window of megabytes, the DEFLATE family a 32 KiB window, its tables and a buffer of decoded bytes, LZ4 and Snappy at most 64 KiB of history or one chunk, and the slice decoders tables only.</sub></p>
 
 | Workspace                                   |      Bytes |
 | ------------------------------------------- | ---------: |
@@ -110,9 +124,12 @@ Every workspace has a fixed size, checked at compile time, on the supported 64-b
 | `lz4.Decompressor`                          |    174,432 |
 | `lz4.Compressor`                            |    427,072 |
 | `lz4.BlockEncoder`                          |    262,784 |
+| `snappy.Decompressor`                       |    146,240 |
+| `snappy.Compressor`                         |    427,776 |
+| `snappy.BlockEncoder`                       |    262,784 |
 
-- A `SliceEncoder` is as large as the `Compressor` of its format. `lz4.SliceDecoder` and `lz4.BlockDecoder` hold nothing.
-- The gzip, zlib, and deflate `SliceDecoder.decode` also use about 16.3 KiB of stack for outputs under 16 KiB, and `dense` in LZ4 about 17 KiB while it codes a block.
+- A `SliceEncoder` is as large as the `Compressor` of its format. The `SliceDecoder` and `BlockDecoder` of `lz4` and `snappy` hold nothing.
+- The gzip, zlib, and deflate `SliceDecoder.decode` also use about 16.3 KiB of stack for outputs under 16 KiB, and `dense` in LZ4 and Snappy about 17 KiB while it codes a block.
 - A zstd workspace is touched only as far as a frame or preset needs: a frame's window plus at most two blocks for `zstd.Decompressor`, and one preset's window, block, and tables for `zstd.Compressor`.
 - A release that changes one of these sizes says so in the changelog.
 

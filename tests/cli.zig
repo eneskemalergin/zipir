@@ -89,6 +89,8 @@ test "[cli] - [format]: --format selects the codec and auto detects every format
     const zstd_wide = "\x28\xb5\x2f\xfd\x00\x70\x01\x00\x00";
     const lz4 = "\x04\x22\x4d\x18\x44\x40\x5e\x01\x00\x00\x80\x41\x00\x00\x00\x00\x4d\x9a\x65\x10";
     const lz4_empty = "\x04\x22\x4d\x18\x44\x40\x5e\x00\x00\x00\x00\x05\x5d\xcc\x02";
+    const snappy_empty = "\xff\x06\x00\x00sNaPpY";
+    const snappy = snappy_empty ++ "\x01\x05\x00\x00\xb3\xad\x60\x3e\x41";
     const unknown = "zipir: unknown input format; use --format\n";
     try tmp.dir.writeFile(io, .{ .sub_path = "plain", .data = "A" });
     try tmp.dir.writeFile(io, .{ .sub_path = "a.gz", .data = gzip });
@@ -97,6 +99,7 @@ test "[cli] - [format]: --format selects the codec and auto detects every format
     try tmp.dir.writeFile(io, .{ .sub_path = "a.zst", .data = zstd });
     try tmp.dir.writeFile(io, .{ .sub_path = "wide.zst", .data = zstd_wide });
     try tmp.dir.writeFile(io, .{ .sub_path = "a.lz4", .data = lz4 });
+    try tmp.dir.writeFile(io, .{ .sub_path = "a.sz", .data = snappy });
     try tmp.dir.writeFile(io, .{ .sub_path = "empty", .data = "" });
     try tmp.dir.writeFile(io, .{ .sub_path = "text", .data = "hello" });
     try tmp.dir.writeFile(io, .{ .sub_path = "block", .data = &@as([131072]u8, @splat(0)) });
@@ -109,9 +112,13 @@ test "[cli] - [format]: --format selects the codec and auto detects every format
         .{ &.{ executable, "compress", "--format", "zstd", "block" }, @as(u8, 0), zstd_block, "" },
         .{ &.{ executable, "compress", "--format", "lz4", "plain" }, @as(u8, 0), lz4, "" },
         .{ &.{ executable, "compress", "--format", "lz4", "empty" }, @as(u8, 0), lz4_empty, "" },
+        .{ &.{ executable, "compress", "--format", "snappy", "plain" }, @as(u8, 0), snappy, "" },
+        .{ &.{ executable, "compress", "--format", "snappy", "empty" }, @as(u8, 0), snappy_empty, "" },
         .{ &.{ executable, "decompress", "a.zst" }, @as(u8, 0), "A", "" },
         .{ &.{ executable, "decompress", "a.lz4" }, @as(u8, 0), "A", "" },
-        .{ &.{ executable, "decompress", "--format", "lz4", "a.zst" }, @as(u8, 1), "", "zipir: BadHeader\n" },
+        .{ &.{ executable, "decompress", "a.sz" }, @as(u8, 0), "A", "" },
+        .{ &.{ executable, "decompress", "--format", "lz4", "a.sz" }, @as(u8, 1), "", "zipir: BadHeader\n" },
+        .{ &.{ executable, "decompress", "--format", "snappy", "a.lz4" }, @as(u8, 1), "", "zipir: BadHeader\n" },
         .{ &.{ executable, "test", "--format", "zstd", "a.zst" }, @as(u8, 0), "", "" },
         .{ &.{ executable, "decompress", "wide.zst" }, @as(u8, 1), "", "zipir: WindowTooLarge\nzipir: the frame needs a window over 8 MiB, as zstd --long and --ultra write; decompress it with zstd -d, or in a program with zipir.zstd.SliceDecoder, which takes any window\n" },
         .{ &.{ executable, "decompress", "--format", "gzip", "a.zst" }, @as(u8, 1), "", "zipir: BadHeader\n" },
@@ -408,7 +415,7 @@ test "[cli] - [failure]: an output without room is WriteFailed when compressing 
     try tmp.dir.writeFile(io, .{ .sub_path = "noise", .data = &noise });
     const full = try std.Io.Dir.openFileAbsolute(io, "/dev/full", .{ .mode = .write_only });
     defer full.close(io);
-    for ([_][]const u8{ "gzip", "zlib", "deflate", "zstd", "lz4", "bgzf" }) |format| {
+    for ([_][]const u8{ "gzip", "zlib", "deflate", "zstd", "lz4", "snappy", "bgzf" }) |format| {
         var child = try std.process.spawn(io, .{ .argv = &.{ executable, "compress", "--format", format, "noise" }, .cwd = .{ .dir = tmp.dir }, .stdin = .ignore, .stdout = .{ .file = full }, .stderr = .pipe });
         defer child.kill(io);
         try expectFailure(io, &child, "zipir: WriteFailed\n");
@@ -448,7 +455,7 @@ test "[cli] - [tar]: create, list, and test agree in every format, with the end-
     };
     var plain: ?[]u8 = null;
     defer if (plain) |bytes| allocator.free(bytes);
-    inline for (.{ "gzip", "zlib", "zstd", "lz4", "bgzf", "none" }) |format| {
+    inline for (.{ "gzip", "zlib", "zstd", "lz4", "snappy", "bgzf", "none" }) |format| {
         const created = try Run.run(&.{ executable, "tar", "create", "--format", format, "--fast", "d" }, tmp.dir);
         defer allocator.free(created.stderr);
         try std.testing.expectEqual(std.process.Child.Term{ .exited = 0 }, created.term);

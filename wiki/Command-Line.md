@@ -13,7 +13,7 @@ zipir --version
 zipir --help
 ```
 
-`FORMAT` is `gzip`, `zlib`, `deflate`, `zstd`, or `lz4`. `compress` and `tar` take `bgzf` as well, and `tar` does not take `deflate`. `FILE` defaults to standard input, and `-` names it explicitly, except for `bgzf index`, which needs a file. Output goes to standard output, except the `.gzi` that `bgzf index` writes beside its input, and input files are never changed. The examples on this page share one file, `notes.txt`:
+`FORMAT` is `gzip`, `zlib`, `deflate`, `zstd`, `lz4`, or `snappy`. `compress` and `tar` take `bgzf` as well, and `tar` does not take `deflate`. `FILE` defaults to standard input, and `-` names it explicitly, except for `bgzf index`, which needs a file. Output goes to standard output, except the `.gzi` that `bgzf index` writes beside its input, and input files are never changed. The examples on this page share one file, `notes.txt`:
 
 <!-- file: notes.txt -->
 ```text
@@ -23,7 +23,7 @@ gzip, zlib, BGZF and zstd all start with bytes that say what they are.
 
 ## compress
 
-`compress` writes one gzip member at the `even` preset unless options say otherwise. Runs that share one output file write one after another, and joined gzip members, or zstd or LZ4 frames, are a valid stream:
+`compress` writes one gzip member at the `even` preset unless options say otherwise. Runs that share one output file write one after another, and joined gzip members, zstd or LZ4 frames, or Snappy streams are a valid stream:
 
 ```console
 $ for name in notes.txt notes.txt; do zipir compress "$name"; done > twice.txt.gz
@@ -31,7 +31,7 @@ $ zipir decompress twice.txt.gz | wc -l
 4
 ```
 
-- `--format` chooses `gzip`, `zlib`, `deflate` (raw DEFLATE, no header or check), `zstd`, `lz4` (LZ4 frames, as in `.lz4` files), or `bgzf`.
+- `--format` chooses `gzip`, `zlib`, `deflate` (raw DEFLATE, no header or check), `zstd`, `lz4` (LZ4 frames, as in `.lz4` files), `snappy` (the framing format, as in `.sz` files), or `bgzf`.
 - With `--format zstd`, the frame header records the input's size, as `zstd` writes it, so a reader can size its output before decoding. Input of up to 128 KiB always has it. Above that, a regular file has it, while standard input and a pipe have none, nor does a file that reports no size, as files under `/proc` do.
 - A regular file of 128 KiB or more that grows or shrinks while `--format zstd` reads it stops the command with `InputSizeChanged`, because the header already holds the size the file had at the start. Give a file that is still being written on standard input instead, where no such size is recorded: `zipir compress --format zstd < app.log`. A smaller file is compressed as it was read.
 - `--fast`, `--even`, and `--dense` choose the preset; `--level 1`, `--level 5`, and `--level 9` are older spellings of the same three. [Presets](Presets) says what each one promises, what it is compared with, and when its output bytes may change.
@@ -46,12 +46,13 @@ flowchart LR
     in[first bytes<br/>of the input] -- "1. 1f 8b, and a BC subfield<br/>in the first header" --> bgzf([BGZF])
     in -- "2. 1f 8b" --> gzip([gzip])
     in -- "3. a zlib header:<br/>CM 8, CINFO up to 7,<br/>divisible by 31" --> zlib([zlib])
-    in -- "4. the LZ4 frame magic, also<br/>behind skippable frames" --> lz4([LZ4])
-    in -- "5. the zstd frame magic or<br/>a skippable-frame magic" --> zstd([zstd])
-    in -- "6. none of these" --> unknown([exit 2: unknown<br/>input format])
+    in -- "4. the Snappy identifier's<br/>first four bytes" --> snappy([Snappy])
+    in -- "5. the LZ4 frame magic, also<br/>behind skippable frames" --> lz4([LZ4])
+    in -- "6. the zstd frame magic or<br/>a skippable-frame magic" --> zstd([zstd])
+    in -- "7. none of these" --> unknown([exit 2: unknown<br/>input format])
     classDef ok fill:#116329,stroke:#4ac26b,color:#ffffff
     classDef fail fill:#a40e26,stroke:#ff8182,color:#ffffff
-    class bgzf,gzip,zlib,lz4,zstd ok
+    class bgzf,gzip,zlib,snappy,lz4,zstd ok
     class unknown fail
     linkStyle default stroke:#8b949e
 ```
@@ -72,7 +73,7 @@ gzip, zlib, BGZF and zstd all start with bytes that say what they are.
 ```
 
 - `--format gzip` reads BGZF as ordinary gzip, since every BGZF block is a gzip member.
-- Concatenated gzip members decode as one stream, and so do concatenated zstd or LZ4 frames, with any skippable frames between them skipped.
+- Concatenated gzip members decode as one stream, and so do concatenated Snappy streams, and zstd or LZ4 frames, with any skippable frames between them skipped.
 - A zstd frame whose window is over 8 MiB, which `zstd --long` and the `--ultra` levels write on large inputs, is `WindowTooLarge` ([Formats and limits](Formats-and-Limits#zstd)). The command adds a line saying so and naming `zstd -d`, or `zstd.SliceDecoder` in a program, which take any window.
 - `--max-output-bytes N` fails once the decoded output would pass `N` bytes, so a small file cannot expand without bound. What was decoded up to the limit has already been written:
 
@@ -87,7 +88,7 @@ $ wc -c part.txt
 300000 part.txt
 ```
 
-Output can be partial whenever decoding fails part way, and a nonzero status says so. A file cut exactly between two gzip members, or two zstd or LZ4 frames, is itself a valid stream and exits 0; BGZF is the format that notices, through its EOF marker, below.
+Output can be partial whenever decoding fails part way, and a nonzero status says so. A file cut exactly between two gzip members, two zstd or LZ4 frames, or two chunks of a Snappy stream is itself a valid stream and exits 0; BGZF is the format that notices, through its EOF marker, below.
 
 A BGZF file ends with a 28-byte empty block, the EOF marker. Without it, `decompress` still writes everything and warns, while `test` fails, because a missing marker is how a cut-short download looks:
 

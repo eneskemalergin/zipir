@@ -5,7 +5,7 @@ const zipir = @import("zipir");
 const support = @import("support.zig");
 
 const Format = zipir.Format;
-const FORMATS = [_]Format{ .gzip, .zlib, .deflate, .zstd, .lz4 };
+const FORMATS = [_]Format{ .gzip, .zlib, .deflate, .zstd, .lz4, .snappy };
 
 fn makePlain(allocator: std.mem.Allocator) ![]u8 {
     return makePlainSized(allocator, 700_001);
@@ -117,11 +117,11 @@ test "[integration] - [reader]: every read pattern returns the decoded stream in
     try expectReadPatterns(allocator, .zstd, plain);
 }
 
-test "[integration] - [reader]: every read pattern returns the decoded stream in LZ4" {
+test "[integration] - [reader]: every read pattern returns the decoded stream in LZ4 and Snappy" {
     const allocator = std.testing.allocator;
     const plain = try makePlainSized(allocator, support.pick(usize, 140_001, 700_001, 2_100_001));
     defer allocator.free(plain);
-    try expectReadPatterns(allocator, .lz4, plain);
+    inline for (.{ .lz4, .snappy }) |format| try expectReadPatterns(allocator, format, plain);
 }
 
 test "[integration] - [reader]: one-byte copies return a stream" {
@@ -263,7 +263,7 @@ test "[integration] - [reader]: a workspace restarts after an end, an error, and
 test "[edge] - [reader]: the input stands after the stream when trailing data is left" {
     const allocator = std.testing.allocator;
     const plain = "trailing data is kept\n";
-    inline for (FORMATS) |format| {
+    inline for (.{ .gzip, .zlib, .deflate, .zstd, .lz4 }) |format| {
         const stream = try compress(allocator, format, plain);
         defer allocator.free(stream);
         const joined = try std.mem.concat(allocator, u8, &.{ stream, "XYZ" });
@@ -323,6 +323,8 @@ test "[edge] - [detect]: skippable frames are looked behind, and too few or stra
         .{ zstd, .zstd },
         .{ zstd[0..3], null },
         .{ lz4, .lz4 },
+        .{ "\xff\x06\x00\x00", .snappy },
+        .{ "\xff\x07\x00\x00", null },
         .{ skipped ++ zstd, .zstd },
         .{ skipped ++ lz4, .lz4 },
         .{ skipped ++ lz4[0..3], .zstd },
@@ -353,7 +355,7 @@ test "[edge] - [detect]: skippable frames are looked behind, and too few or stra
     try std.testing.expectError(error.ReadFailed, zipir.detect(&source.reader));
 }
 
-const CODECS = .{ zipir.gzip, zipir.zlib, zipir.deflate, zipir.bgzf, zipir.zstd, zipir.lz4 };
+const CODECS = .{ zipir.gzip, zipir.zlib, zipir.deflate, zipir.bgzf, zipir.zstd, zipir.lz4, zipir.snappy };
 
 test "[property] - [reader]: at every cut of a stream, all that decodes is readable before the input is asked for more" {
     const allocator = std.testing.allocator;
@@ -556,11 +558,11 @@ test "[property] - [reader]: zstd readers of every small buffer size decode as a
     try expectSmallBuffersOnDamage(allocator, .zstd, plain[260_000..300_000]);
 }
 
-test "[property] - [reader]: LZ4 readers of every small buffer size decode as a large one does" {
+test "[property] - [reader]: LZ4 and Snappy readers of every small buffer size decode as a large one does" {
     const allocator = std.testing.allocator;
     const plain = try makePlain(allocator);
     defer allocator.free(plain);
-    try expectSmallBuffersOnDamage(allocator, .lz4, plain[260_000..300_000]);
+    inline for (.{ .lz4, .snappy }) |format| try expectSmallBuffersOnDamage(allocator, format, plain[260_000..300_000]);
 }
 
 test "[failure] - [reader]: a damaged BGZF block's bytes are never readable" {

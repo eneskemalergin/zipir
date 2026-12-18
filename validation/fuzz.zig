@@ -47,6 +47,11 @@ const LZ4_FRAMES = &[_][]const u8{
     "\x50\x2a\x4d\x18\x01\x00\x00\x00s\x04\x22\x4d\x18\x44\x40\x5e\x00\x00\x00\x00\x05\x5d\xcc\x02",
 };
 
+const SNAPPY_STREAMS = &[_][]const u8{
+    "\xff\x06\x00\x00sNaPpY\x01\x05\x00\x00\xb3\xad\x60\x3e\x41",
+    "\xff\x06\x00\x00sNaPpY\xfe\x01\x00\x00p",
+};
+
 const Edge = struct {
     const SIZE = 1 << 18;
     bytes: []u8 = &.{},
@@ -118,7 +123,7 @@ fn decodeAny(comptime Decoder: type, decoder: *Decoder, bytes: []const u8, smith
 fn decoders(_: void, smith: *Smith) anyerror!void {
     var buffer: [8192]u8 = undefined;
     const bytes = try input(smith, &buffer);
-    const codecs = .{ zipir.gzip, zipir.zlib, zipir.deflate, bgzf, zipir.zstd, zipir.lz4 };
+    const codecs = .{ zipir.gzip, zipir.zlib, zipir.deflate, bgzf, zipir.zstd, zipir.lz4, zipir.snappy };
     switch (smith.index(codecs.len)) {
         inline 0...codecs.len - 1 => |k| {
             const decoder = try std.testing.allocator.create(codecs[k].Decompressor);
@@ -132,7 +137,7 @@ fn decoders(_: void, smith: *Smith) anyerror!void {
 test "[fuzz] - [decompressors]: any bytes end within the limit or in a documented error" {
     const seeds = comptime encodeSeeds(STREAMS, &.{ 0, 3, 64 }) ++ encodeSeeds(STREAMS, &.{ 0, 2, 64 }) ++ encodeSeeds(ZSTD_FRAMES, &.{ 4, 3, 64 }) ++
         encodeSeeds(&.{fixtures.zlib_a}, &.{ 1, 0, 1 }) ++ encodeSeeds(&.{fixtures.raw_a}, &.{ 2, 0, 1 }) ++ encodeSeeds(&.{&bgzf.EOF_MARKER}, &.{ 3, 1, 5 }) ++
-        encodeSeeds(LZ4_FRAMES, &.{ 5, 0, 1 });
+        encodeSeeds(LZ4_FRAMES, &.{ 5, 0, 1 }) ++ encodeSeeds(SNAPPY_STREAMS, &.{ 6, 0, 1 });
     try std.testing.fuzz({}, decoders, .{ .corpus = &seeds });
 }
 
@@ -142,7 +147,7 @@ fn slices(_: void, smith: *Smith) anyerror!void {
     const room = @as(usize, smith.valueRangeAtMost(u32, 0, 20_000));
     const output = try edges[1].tail(room);
     const scratch = try edges[2].tail(room);
-    inline for (.{ zipir.gzip, zipir.zlib, zipir.deflate, zipir.zstd, zipir.lz4 }) |Namespace| {
+    inline for (.{ zipir.gzip, zipir.zlib, zipir.deflate, zipir.zstd, zipir.lz4, zipir.snappy }) |Namespace| {
         const slicer = try std.testing.allocator.create(Namespace.SliceDecoder);
         defer std.testing.allocator.destroy(slicer);
         const reader = try std.testing.allocator.create(Namespace.Decompressor);
@@ -155,7 +160,7 @@ test "[fuzz] - [slice decoders]: any bytes decode as the reader decodes them" {
     const seeds = comptime encodeSeeds(STREAMS, &.{20_000}) ++ encodeSeeds(STREAMS, &.{100}) ++
         encodeSeeds(&.{ fixtures.zlib_a, fixtures.raw_a }, &.{64}) ++
         encodeSeeds(ZSTD_FRAMES, &.{20_000}) ++ encodeSeeds(ZSTD_FRAMES, &.{100}) ++
-        encodeSeeds(LZ4_FRAMES, &.{64});
+        encodeSeeds(LZ4_FRAMES, &.{64}) ++ encodeSeeds(SNAPPY_STREAMS, &.{64});
     try std.testing.fuzz({}, slices, .{ .corpus = &seeds });
 }
 
@@ -467,8 +472,9 @@ test "[fuzz] - [compressors]: any plaintext, preset, and write size round-trips 
         encodeSeed(repeat("\x00\xff", 100), &.{ 0, 1, 64, 1 }),
         encodeSeed("", &.{ 2, 1, 2 }),
         encodeSeed(repeat("ACGT\n", 20), &.{ 1, 0, 2, 70_000, 3 }),
-        encodeSeed(repeat("ACGT\n", 20), &.{ 0, 1, 33, 5, 1 }),
+        encodeSeed(repeat("ACGT\n", 20), &.{ 0, 1, 33, 6, 1 }),
         encodeSeed(repeat("ACGT\n", 20), &.{ 1, 0, 2, 70_000, 4 }),
+        encodeSeed(repeat("ACGT\n", 20), &.{ 1, 0, 1, 70_000, 5 }),
     } });
 }
 
@@ -496,17 +502,18 @@ fn bareBlocks(comptime Namespace: type, smith: *Smith, bytes: []const u8) !void 
     try std.testing.expectEqualSlices(u8, plain[0..len], output);
 }
 
-fn bareLz4(_: void, smith: *Smith) anyerror!void {
+fn bareLz4AndSnappy(_: void, smith: *Smith) anyerror!void {
     var buffer: [4096]u8 = undefined;
     const bytes = buffer[0..smith.slice(&buffer)];
-    try bareBlocks(zipir.lz4, smith, bytes);
+    if (smith.value(bool)) try bareBlocks(zipir.lz4, smith, bytes) else try bareBlocks(zipir.snappy, smith, bytes);
 }
 
-test "[fuzz] - [bare blocks]: any bytes as an LZ4 block end in a documented error or within the room, and as data come back" {
-    try std.testing.fuzz({}, bareLz4, .{ .corpus = &.{
-        encodeSeed("\x1f\x61\x01\x00\x20\x50\x61\x61\x61\x61\x61", &.{ 70_000, 1, 0, 1 }),
-        encodeSeed(repeat("ACGT\n", 40), &.{ 100, 1, 1, 0, 2 }),
-        encodeSeed("", &.{ 0, 0 }),
+test "[fuzz] - [bare blocks]: any bytes as an LZ4 or Snappy block end in a documented error or within the room, and as data come back" {
+    try std.testing.fuzz({}, bareLz4AndSnappy, .{ .corpus = &.{
+        encodeSeed("\x1f\x61\x01\x00\x20\x50\x61\x61\x61\x61\x61", &.{ 1, 70_000, 1, 0, 1 }),
+        encodeSeed("\x31\x00\x61\xbe\x01\x00", &.{ 0, 70_000, 0, 2 }),
+        encodeSeed(repeat("ACGT\n", 40), &.{ 1, 100, 1, 1, 0, 2 }),
+        encodeSeed("", &.{ 0, 0, 0 }),
     } });
 }
 

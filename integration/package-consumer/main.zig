@@ -27,7 +27,7 @@ fn roundTrip(comptime format: zipir.Format, preset: zipir.Preset) !void {
 }
 
 test "[integration] - [package]: every format round-trips at every preset" {
-    inline for (.{ .gzip, .zlib, .deflate, .zstd, .lz4 }) |format| {
+    inline for (.{ .gzip, .zlib, .deflate, .zstd, .lz4, .snappy }) |format| {
         for ([_]zipir.Preset{ .fast, .even, .dense }) |preset| try roundTrip(format, preset);
     }
 }
@@ -49,7 +49,7 @@ test "[integration] - [package]: a zstd frame decodes by slice into the caller's
 
 test "[integration] - [package]: every other format decodes by slice, with streams that follow one another as one" {
     const allocator = std.testing.allocator;
-    inline for (.{ .gzip, .zlib, .deflate, .lz4 }) |format| {
+    inline for (.{ .gzip, .zlib, .deflate, .lz4, .snappy }) |format| {
         const namespace = @field(zipir, @tagName(format));
         const streams = if (format == .zlib or format == .deflate) 1 else 2;
         const compressor = try allocator.create(namespace.Compressor);

@@ -1,6 +1,6 @@
 # zipir
 
-zipir is a streaming compression library and command for Zig 0.16 and 0.17: gzip, zlib, raw DEFLATE, BGZF, zstd, and LZ4, compressed and decompressed, plus tar archives read and written through all of them but raw DEFLATE, or plain.
+zipir is a streaming compression library and command for Zig 0.16 and 0.17: gzip, zlib, raw DEFLATE, BGZF, zstd, LZ4, and Snappy, compressed and decompressed, plus tar archives read and written through all of them but raw DEFLATE, or plain.
 
 Every `Decompressor` reads through a `std.Io.Reader` and every `Compressor` writes through a `std.Io.Writer`, their `reader` and `writer` fields. Each works in a fixed workspace the caller owns, allocates nothing, and starts no threads, so memory does not grow with input size, and a program can run as many streams in parallel as its memory allows, each in its own workspace.
 
@@ -14,9 +14,10 @@ Every `Decompressor` reads through a `std.Io.Reader` and every `Compressor` writ
 | BGZF        | yes  |  yes  | `BlockDecoder`, a block | `.gzi` index |
 | zstd        | yes  |  yes  | `SliceDecoder`         | no            |
 | LZ4         | yes  |  yes  | `SliceDecoder`         | no            |
+| Snappy      | yes  |  yes  | `SliceDecoder`         | no            |
 | tar         | list, test | create | no              | no            |
 
-LZ4 is its frame format, `.lz4` files; the library also reads and writes the bare blocks that other formats hold. In the command, tar travels inside any of these formats but raw DEFLATE, or plain; in the library, inside any reader and writer. Every compressor has the same three [presets](Presets), `fast`, `even` and `dense`.
+LZ4 and Snappy are their frame formats, `.lz4` and `.sz` files; the library also reads and writes the bare blocks of both that other formats hold. In the command, tar travels inside any of these formats but raw DEFLATE, or plain; in the library, inside any reader and writer. Every compressor has the same three [presets](Presets), `fast`, `even` and `dense`.
 
 ## Start here
 

@@ -70,7 +70,7 @@ while (decoder.reader.peekGreedy(1)) |chunk| {
 }
 ```
 
-A borrowed chunk is a view of the decompressor's own buffer, so this loop copies no decoded byte; the chunk stays valid until the next call on `decoder.reader`. Reading into a buffer of your own (`readSliceShort`, `readSliceAll`) copies each byte once more, and a record that spans two chunks can be taken whole, still borrowed, with `takeDelimiterInclusive` or `take(n)`, as long as it is at most 128 KiB (64 KiB for BGZF and LZ4): a peek of that size always fits. The same loop reads a connection that stays open: it gets everything the sender has flushed before it waits for more.
+A borrowed chunk is a view of the decompressor's own buffer, so this loop copies no decoded byte; the chunk stays valid until the next call on `decoder.reader`. Reading into a buffer of your own (`readSliceShort`, `readSliceAll`) copies each byte once more, and a record that spans two chunks can be taken whole, still borrowed, with `takeDelimiterInclusive` or `take(n)`, as long as it is at most 128 KiB (64 KiB for BGZF, LZ4, and Snappy): a peek of that size always fits. The same loop reads a connection that stays open: it gets everything the sender has flushed before it waits for more.
 
 A failed read is always `error.ReadFailed`; `decoder.err` then holds the reason, such as `CrcMismatch`, `Truncated`, `TrailingData`, or the input reader's own `ReadFailed`. Bytes read before that error came before the failed check, so treat them as unverified until the end of the stream ([when decoded bytes become readable](Formats-and-Limits#when-decoded-bytes-become-readable)). To decode a whole stream into a writer, use one pump: `decoder.reader.streamRemaining(writer)`. The input reader's buffer can be any size, except that `trailing_data = .leave` needs 16 bytes (28 for BGZF, 4 for zstd) to leave the following bytes in it.
 
@@ -79,7 +79,7 @@ Options bound what untrusted input can cost:
 - `max_output_bytes` fails the stream with `OutputLimitExceeded` once decoded output would pass it.
 - `trailing_data = .leave` stops at the end of the stream and leaves any following bytes in the input reader; the default, `.reject`, fails with `TrailingData`.
 - gzip's `max_header_bytes` (1 MiB by default) bounds each member's optional header fields.
-- Give the input reader a buffer of 4 KiB or more. Without one, every format but zstd reads a file a few bytes at a time, one system call each.
+- Give the input reader a buffer of 4 KiB or more. Without one, every format but zstd and Snappy reads a file a few bytes at a time, one system call each.
 
 ## Write a stream
 
@@ -110,7 +110,7 @@ In a smaller buffer, `encode` fails with `OutputTooSmall` when the stream does n
 
 ## zlib and raw DEFLATE
 
-`zipir.gzip`, `zipir.zlib`, `zipir.deflate`, `zipir.zstd`, and `zipir.lz4` have the same `Decompressor`, `DecompressOptions`, `DecompressError`, `Compressor`, `CompressOptions`, `CompressError`, `SliceDecoder`, and `SliceEncoder`, so all of them read and write exactly as above; `zipir.bgzf` has the same names with options and results of its own ([BGZF, indexes, and seeking](#bgzf-indexes-and-seeking)). `zipir.Decompressor(.zlib)` and `zipir.Compressor(.zlib)` name the same types when the format is a comptime value. When only the data knows its format, `zipir.detect` looks at a reader's next bytes and consumes none of them:
+`zipir.gzip`, `zipir.zlib`, `zipir.deflate`, `zipir.zstd`, `zipir.lz4`, and `zipir.snappy` have the same `Decompressor`, `DecompressOptions`, `DecompressError`, `Compressor`, `CompressOptions`, `CompressError`, `SliceDecoder`, and `SliceEncoder`, so all of them read and write exactly as above; `zipir.bgzf` has the same names with options and results of its own ([BGZF, indexes, and seeking](#bgzf-indexes-and-seeking)). `zipir.Decompressor(.zlib)` and `zipir.Compressor(.zlib)` name the same types when the format is a comptime value. When only the data knows its format, `zipir.detect` looks at a reader's next bytes and consumes none of them:
 
 ```zig
 // Any format that announces itself, read through one function.
@@ -152,19 +152,21 @@ const n = try slicer.decode(compressed, values);
 if (n != values.len) return error.ShortArray;
 ```
 
-## LZ4
+## LZ4 and Snappy
 
-`zipir.lz4` reads and writes LZ4 frames through the same readers and writers as above. It chooses speed over size. Its second, bare form is what other formats store inside their own files: a block without a header, a length or a check. `BlockEncoder` and `BlockDecoder` write and read those in memory:
+`zipir.lz4` reads and writes LZ4 frames, and `zipir.snappy` Snappy's framing format, through the same readers and writers as above. Both choose speed over size, and both have a second, bare form that other formats store inside their own files: a block without a header or a check, whose place and size the container knows. `BlockEncoder` and `BlockDecoder` write and read those in memory:
 
 ```zig
-// One block of a column file, whose own header says how large the page is.
-const page = try allocator.alloc(u8, header.page_size);
+// One Parquet page: a bare Snappy block that begins with its decoded length.
+const size = try zipir.snappy.decodedSize(block);
+if (size != header.uncompressed_page_size) return error.CorruptPage;
+const page = try allocator.alloc(u8, size);
 defer allocator.free(page);
-const decoder: zipir.lz4.BlockDecoder = .{};
-if (try decoder.decodeBlock(block, page) != page.len) return error.CorruptPage;
+const decoder: zipir.snappy.BlockDecoder = .{};
+_ = try decoder.decodeBlock(block, page);
 ```
 
-Nothing checks the content, so a damaged block can decode to wrong bytes. A program that writes its own files should use frames, or a check of its own.
+A bare LZ4 block does not even hold its length, so the caller has to know how much room it needs. Nothing checks the content of either, so a damaged block can decode to wrong bytes. A program that writes its own files should use the frame formats, or a check of its own.
 
 ## BGZF, indexes, and seeking
 

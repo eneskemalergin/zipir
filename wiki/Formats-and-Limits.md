@@ -122,6 +122,27 @@ The header takes seven bytes and ends with a check of itself, `5e`. The block's 
 
 A bare LZ4 block, the form that databases, file systems and column formats store, has no header, no length and no check. `lz4.BlockDecoder` and `lz4.BlockEncoder` read and write one in memory; the command does not.
 
+## Snappy
+
+Snappy has two forms as well: the bare block, and the framing format, which cuts a stream into chunks and is what `.sz` files hold. The command, `snappy.Decompressor` and `snappy.Compressor` use the framing format:
+
+```console
+$ zipir compress --format snappy word.txt | od -An -tx1
+ ff 06 00 00 73 4e 61 50 70 59 01 0a 00 00 cf 42
+ fc 69 7a 69 70 69 72 0a
+```
+
+The first ten bytes are the identifier that opens every stream. Then come the chunks. Each has a type, here `01` for stored data, and a length in three bytes; a chunk with data holds a check of its plain bytes before the data itself, their CRC-32C in the masked form that the format prescribes.
+
+- A chunk holds at most 64 KiB of plain bytes, and none of them can be read before its check has passed (`ChecksumMismatch`).
+- The format has no end mark. Input that ends between two chunks is a whole stream to every reader, so a file cut in just that place goes unnoticed. Empty input is a stream without data. Store the length beside the stream where that matters.
+- For the same reason `trailing_data` has no effect: bytes after a stream can only be another chunk. Another identifier starts the next stream, so concatenated streams decode as one. Other bytes nearly always fail, as `BadBlock` or `Truncated`.
+- Input of four bytes or more that does not start with the identifier is `BadHeader`. Bare blocks, S2, and the framings of Hadoop and snappy-java all are.
+- A chunk is `BadBlock` when it has a type that may not be skipped, when it holds more than 64 KiB of plain bytes or 76,490 coded ones, the most any encoder needs, and when its block is damaged; only a copy at distance 0, or from before the chunk, is `BadOffset`. Padding and the types from `80` to `fd` are skipped.
+- zipir stores a chunk unless it shrinks by an eighth, as `snzip` does. A stream is at most 10 bytes longer than its input, and 8 more for each 64 KiB begun.
+
+Parquet, Avro, ORC and many key-value stores hold bare blocks, which begin with their decoded length and have no check. `snappy.BlockDecoder` and `snappy.BlockEncoder` read and write one in memory.
+
 ## tar
 
 - Reads ustar, pax (`path`, `linkpath`, `size`), GNU long names and link targets, GNU base-256 numbers, and pre-POSIX archives, which store directories as regular-file entries ending in `/` and are read back as directories.
@@ -132,11 +153,11 @@ A bare LZ4 block, the form that databases, file systems and column formats store
 
 ## When decoded bytes become readable
 
-A read asks the input for more only when the input so far holds nothing new. From gzip, zlib, raw DEFLATE, and LZ4 it returns every byte that can be decoded by then, from BGZF and zstd every whole block.
+A read asks the input for more only when the input so far holds nothing new. From gzip, zlib, raw DEFLATE, and LZ4 it returns every byte that can be decoded by then, from BGZF, zstd, and Snappy every whole block.
 
 gzip, zlib, and LZ4 hand out decoded bytes before the check that follows them, and a failed check is reported by a later read; raw DEFLATE has no check at all. Bytes read before an error are therefore unverified: trust them only once the reader reports the end of the stream. zlib's `inflate` and Go's `compress/gzip` work the same way. A gzip member can be any length, so a decoder with bounded memory cannot hold all of it back until its check: the bytes before a failed check reach the caller, and the error, or the command's exit status, is what reports them.
 
-BGZF is the exception: `bgzf.Decompressor` makes a block readable only after its CRC-32 and ISIZE pass, so a damaged block's bytes are never read. zstd sits between: a block is readable once the whole block has decoded, so damage that breaks a block's structure stops the stream before any of that block's bytes are read, but damage that still decodes (a changed literal byte) is caught only by the frame's checksum after its last block, as gzip's is. Read BGZF input with it when unverified bytes must never reach the caller, because the gzip reader takes BGZF as plain gzip.
+BGZF and Snappy are the exceptions: their readers make a block readable only after its check passes, so a damaged block's bytes are never read. zstd sits between: a block is readable once the whole block has decoded, so damage that breaks a block's structure stops the stream before any of that block's bytes are read, but damage that still decodes (a changed literal byte) is caught only by the frame's checksum after its last block, as gzip's is. Where unverified bytes must never reach the caller, choose one of the two; BGZF input needs `bgzf.Decompressor` for that, because the gzip reader takes it as plain gzip.
 
 ## Memory
 

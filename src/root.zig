@@ -36,7 +36,7 @@ pub const tar = @import("archive/tar.zig");
 pub const zstd = @import("format/zstd.zig");
 pub const lz4 = @import("format/lz4.zig");
 pub const snappy = @import("format/snappy.zig");
-pub const Format = enum { gzip, zlib, deflate, zstd, lz4 };
+pub const Format = enum { gzip, zlib, deflate, zstd, lz4, snappy };
 
 pub const Crc32 = struct {
     check: crc32.Crc32 = .{},
@@ -87,6 +87,7 @@ pub fn Decompressor(comptime format: Format) type {
         .deflate => deflate.Decompressor,
         .zstd => zstd.Decompressor,
         .lz4 => lz4.Decompressor,
+        .snappy => snappy.Decompressor,
     };
 }
 
@@ -99,6 +100,7 @@ pub fn detect(reader: *std.Io.Reader) error{ReadFailed}!?Format {
         switch (std.mem.readInt(u32, magic, .little)) {
             0xFD2FB528 => return .zstd,
             0x184D2204 => return .lz4,
+            0x000006FF => return .snappy,
             0x184D2A50...0x184D2A5F => {},
             else => break,
         }
@@ -124,6 +126,7 @@ pub fn Compressor(comptime format: Format) type {
         .deflate => deflate.Compressor,
         .zstd => zstd.Compressor,
         .lz4 => lz4.Compressor,
+        .snappy => snappy.Compressor,
     };
 }
 

@@ -33,10 +33,10 @@ I kept reaching for compression in my other projects. Zig's standard library alr
 
 The library has no external dependencies, does not create threads, and does not allocate during codec operations. The goal is not to replace every compression library. The goal is to make the common bounded streaming path pleasant to use and straightforward to measure.
 
-- **gzip, zlib, raw DEFLATE, zstd, and LZ4**, compressed and decompressed, with three presets that mean the same in every format: `fast` puts speed first, `even` (the default) is fast enough for everyday use and aims to compress about as the middle levels of other tools do, and `dense` aims for the smallest output, with speed second ([Presets](https://github.com/eneskemalergin/zipir/wiki/Presets)).
+- **gzip, zlib, raw DEFLATE, zstd, LZ4, and Snappy**, compressed and decompressed, with three presets that mean the same in every format: `fast` puts speed first, `even` (the default) is fast enough for everyday use and aims to compress about as the middle levels of other tools do, and `dense` aims for the smallest output, with speed second ([Presets](https://github.com/eneskemalergin/zipir/wiki/Presets)).
 - **BGZF**, the blocked gzip of bioinformatics: blocks that end at text lines as `bgzip`'s do, `.gzi` indexes, seeking by virtual or uncompressed offset, and the virtual offset of the next byte for BAM indexes.
 - **tar** archives (ustar, pax, GNU), read and written plain or through any of these formats but raw DEFLATE in the command, and through any reader and writer in the library.
-- A library of `std.Io` readers and writers over workspaces you own, encoders and decoders for whole streams held in memory and for the bare LZ4 blocks inside other formats, and a `zipir` command for all of it.
+- A library of `std.Io` readers and writers over workspaces you own, encoders and decoders for whole streams held in memory and for the bare LZ4 and Snappy blocks inside other formats, and a `zipir` command for all of it.
 
 <p align="center">
   <a href="bench/linux-x86-avx2/README.md">
@@ -49,18 +49,18 @@ The library has no external dependencies, does not create threads, and does not 
 </p>
 <p align="center"><sub>Each codec and preset against the one tool it is measured with, on one core of a Linux x86-64 host (AMD Ryzen 9 3950X). Right of 1x, zipir is ahead: the comparator takes more time, writes more bytes, or holds more memory. For <code>even</code> and <code>dense</code> the size is read at zipir's speed. The <a href="bench/linux-x86-avx2/README.md">benchmark report</a> has every codec in detail.</sub></p>
 
-zipir holds each stream in a workspace of fixed size, allocated before it reads any input: 428,632 bytes for the gzip, zlib and raw DEFLATE compressors, 427,072 for LZ4, 657,552 for BGZF, and 5,013,952 for zstd, whose window is larger. The whole `zipir` process peaks at 0.62 to 0.77 MiB in the DEFLATE formats and at 4.83 MiB for zstd `dense`.
+zipir holds each stream in a workspace of fixed size, allocated before it reads any input: 428,632 bytes for the gzip, zlib and raw DEFLATE compressors, 427,072 for LZ4, 427,776 for Snappy, 657,552 for BGZF, and 5,013,952 for zstd, whose window is larger. The whole `zipir` process peaks at 0.62 to 0.77 MiB in the DEFLATE formats and at 4.83 MiB for zstd `dense`.
 
 ## A few honest tradeoffs
 
 > [!NOTE]
 > zipir supports Linux and macOS on x86-64 and ARM64, and CI tests all four. Windows is not supported. I would like to support it properly, but keeping native Windows builds reliable takes more time than I can justify, and I would rather say so than publish something I cannot support well. WSL with the Linux build may work; I have not tested it.
 >
-> Acceleration is x86-64 first. The CRC-32 (PCLMUL), Adler-32 (AVX2), and DEFLATE decode loop (BMI2) kernels are chosen at run time, and every speed number I publish is from Linux x86-64 with AVX2. On ARM64, CRC-32 uses the ARMv8 CRC instruction when the build targets a CPU that has it; the rest runs on the portable path. Every accelerated kernel keeps a portable fallback, so no feature depends on the CPU, only speed does.
+> Acceleration is x86-64 first. The kernels for CRC-32 and CRC-32C (PCLMUL, SSE4.2), for Adler-32 (AVX2), and for the decode loops of DEFLATE (BMI2) and Snappy (AVX2) are chosen at run time, and every speed number I publish is from Linux x86-64 with AVX2. On ARM64, both CRCs use the ARMv8 instructions when the build targets a CPU that has them; the rest runs on the portable path. Every accelerated kernel keeps a portable fallback, so no feature depends on the CPU, only speed does.
 
 The benchmark report measures version 0.5.0 on one host and one core: every number comes from one run in which zipir and every peer were checked for correctness first and then timed in the same rounds. Since then, gzip, zlib, raw DEFLATE, and BGZF have come to decode faster, and zstd `dense` writes smaller frames on some inputs; the report does not show either. It does not cover ARM64 or macOS yet.
 
-zipir lists, tests, and creates tar archives, but it does not extract them: writing files named by an archive needs a filesystem-safety policy, and GNU tar already has one. Snappy is the next format, planned for 0.6.0; zstd and LZ4 dictionaries are not supported.
+zipir lists, tests, and creates tar archives, but it does not extract them: writing files named by an archive needs a filesystem-safety policy, and GNU tar already has one. zstd and LZ4 dictionaries are not supported.
 
 ## Start
 

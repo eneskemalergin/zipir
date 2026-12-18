@@ -195,9 +195,9 @@ def workspaces(t):
     import math
     rows = [("zstd.Decompressor", 8_808_832), ("zstd.Compressor", 5_013_952), ("bgzf.Compressor", 657_552),
             ("gzip/zlib/deflate Compressor", 428_632), ("bgzf.BlockEncoder", 428_592),
-            ("lz4.Compressor", 427_072), ("lz4.BlockEncoder", 262_784),
+            ("snappy.Compressor", 427_776), ("lz4.Compressor", 427_072), ("lz4/snappy BlockEncoder", 262_784),
             ("bgzf.Decompressor", 175_648), ("gzip.Decompressor", 175_296), ("zlib.Decompressor", 175_288),
-            ("deflate.Decompressor", 175_280), ("lz4.Decompressor", 174_432),
+            ("deflate.Decompressor", 175_280), ("lz4.Decompressor", 174_432), ("snappy.Decompressor", 146_240),
             ("bgzf.BlockDecoder", 76_516), ("zstd.SliceDecoder", 26_624),
             ("gzip/zlib/deflate SliceDecoder", 10_980)]
     lo, hi = 4.0, 7.0
