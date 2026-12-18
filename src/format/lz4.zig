@@ -1,15 +1,15 @@
-//! LZ4 frames and bare blocks. Input and output of a call must not overlap (asserted); past a returned length, and
-//! after an error, `output` is unspecified. The reader can stop inside a block, so it holds 64 KiB of history for
-//! blocks of any size, and gives bytes out before the check behind them. It asks `input` for more only when it has
-//! nothing to return, and a `peek` or `fill` of up to 64 KiB always fits. `err` holds the reason of a `ReadFailed`.
-//! After the end the input stands behind the last frame, unless its buffer is under 4 bytes. `Compressor` writes one
-//! frame in blocks of 64 KiB, each alone at `fast` and referring to the 64 KiB before it at `even` and `dense`. Its
-//! bytes depend on the plain bytes, the options and `writer.flush()` only, which ends the block at hand and does not
-//! flush `output`. A frame takes at most `compressBound`, and 4 bytes more for each flush. A contiguous request of up
-//! to 32 KiB always fits, unless it asks to keep bytes. The first block of `even` and `dense` waits for a byte more or
-//! the end, because the search is set up for the length of a frame that ends with it. Unless `output` has room for it,
-//! a coded block lies in the part of the window that no match can reach any more, and `GAP` bytes in front of that make
-//! up for what coding may add. `init` sets a type up in place and assumes it stays there while it is used.
+//! LZ4 frames and bare blocks. Input and output of a call must not overlap (asserted); `output` past a returned length,
+//! and after an error, is unspecified. The reader can stop inside a block, so it holds 64 KiB of history for blocks of
+//! any size, and gives bytes out before the check behind them. It asks `input` for more only when it has nothing to
+//! return, and a `peek` or `fill` of up to 64 KiB always fits. A stored block that stands alone goes straight to a read
+//! of 4 KiB or more. `err` says why a read failed. After the end the input stands behind the last frame, unless its
+//! buffer is under 4 bytes. `Compressor` writes one frame in blocks of 64 KiB, each alone at `fast` and referring to
+//! the 64 KiB before it at `even` and `dense`. Its bytes depend on the plain bytes, the options and `writer.flush()`
+//! only, which ends the block at hand and does not flush `output`. A frame takes at most `compressBound`, and 4 bytes
+//! more for each flush. A contiguous request of up to 32 KiB always fits, unless it asks to keep bytes. The first block
+//! of `even` and `dense` waits for a byte more or the end, as the search is set up for a frame's length if it ends
+//! there. Unless `output` has room for it, a coded block lies in the part of the window out of every match's reach, and
+//! `GAP` bytes before it make up for what coding may add. `init` sets a type up in place, where it must stay.
 
 const std = @import("std");
 const copy = @import("../kernel/copy.zig");
@@ -50,7 +50,7 @@ pub const SliceDecoder = struct {
         var source: std.Io.Reader = .fixed(input);
         var plain: std.Io.Reader = .{ .vtable = source.vtable, .buffer = output, .seek = 0, .end = 0 };
         var frames: Frames = .init(&source, &plain, .{ .max_output_bytes = output.len });
-        while (frames.phase != .done) frames.step() catch |e| return @errorCast(e);
+        while (frames.phase != .done) frames.step("") catch |e| return @errorCast(e);
         return plain.end;
     }
 };
@@ -93,23 +93,22 @@ pub const Decompressor = struct {
         return error.ReadFailed;
     }
 
-    fn fill(self: *Self) std.Io.Reader.Error!void {
+    fn fill(self: *Self, direct: []u8) std.Io.Reader.Error!usize {
         if (self.err != null) return error.ReadFailed;
         if (self.deferred) |e| return self.fail(e);
         const start = self.frames.total;
         while (self.frames.total == start) {
             if (self.frames.phase == .done) return error.EndOfStream;
-            self.frames.step() catch |e| {
+            self.frames.step(direct) catch |e| {
                 if (self.frames.total == start) return self.fail(e);
                 self.deferred = e;
             };
         }
+        return if (self.reader.bufferedLen() == 0) @intCast(self.frames.total - start) else 0;
     }
 
     fn readVec(r: *std.Io.Reader, data: [][]u8) std.Io.Reader.Error!usize {
-        _ = data;
-        try parent(r).fill();
-        return 0;
+        return parent(r).fill(data[0]);
     }
 
     fn stream(r: *std.Io.Reader, w: *std.Io.Writer, limit: std.Io.Limit) std.Io.Reader.StreamError!usize {
@@ -118,12 +117,12 @@ pub const Decompressor = struct {
             r.seek += n;
             return n;
         }
-        try parent(r).fill();
+        _ = try parent(r).fill("");
         return 0;
     }
 
     fn discard(r: *std.Io.Reader, limit: std.Io.Limit) std.Io.Reader.Error!usize {
-        try parent(r).fill();
+        _ = try parent(r).fill("");
         const n = limit.minInt(r.end - r.seek);
         r.seek += n;
         return n;
@@ -379,6 +378,7 @@ const Frames = struct {
     linked: bool = undefined,
     has_block_check: bool = undefined,
     has_check: bool = undefined,
+    straight: bool = false,
     declared: u64 = undefined,
     given: u64 = undefined,
     total: u64 = 0,
@@ -394,12 +394,12 @@ const Frames = struct {
         return .{ .source = source, .plain = plain, .options = options };
     }
 
-    fn step(self: *Frames) DecompressError!void {
+    fn step(self: *Frames, direct: []u8) DecompressError!void {
         return switch (self.phase) {
             .frame => self.nextFrame(),
             .block => self.nextBlock(),
             .coded => self.decodeSome(),
-            .stored => self.copySome(),
+            .stored => self.copySome(direct),
             .block_end => self.endBlock(),
             .done => unreachable,
         };
@@ -502,13 +502,17 @@ const Frames = struct {
         return bytes[0..@min(bytes.len, self.coded_left)];
     }
 
+    fn allowed(self: *const Frames) usize {
+        return @intCast(@min(self.block_left, self.options.max_output_bytes - self.total));
+    }
+
     fn room(self: *Frames) DecompressError![]u8 {
         const r = self.plain;
-        const allowed: usize = @intCast(@min(self.block_left, self.options.max_output_bytes - self.total));
-        if (allowed == 0) return r.buffer[r.end..r.end];
+        const most = self.allowed();
+        if (most == 0) return r.buffer[r.end..r.end];
         if (r.buffer.len - r.end < LEAST_ROOM) self.slide();
         if (r.end == r.buffer.len) return error.PeekTooLarge;
-        return r.buffer[r.end..][0..@min(r.buffer.len - r.end, allowed)];
+        return r.buffer[r.end..][0..@min(r.buffer.len - r.end, most)];
     }
 
     fn moved(self: *Frames, coded: []const u8, plain: []const u8) void {
@@ -516,7 +520,6 @@ const Frames = struct {
         if (self.has_check) self.check.update(plain);
         self.source.toss(coded.len);
         self.coded_left -= coded.len;
-        self.plain.end += plain.len;
         self.block_left -= plain.len;
         self.given += plain.len;
         self.total += plain.len;
@@ -533,6 +536,7 @@ const Frames = struct {
         part.out_end = output.ptr + output.len;
         const stop = part.run();
         self.moved(input[0 .. part.in - input.ptr], output[0 .. part.out - output.ptr]);
+        self.plain.end += part.out - output.ptr;
         switch (try stop) {
             .input => if (self.coded_left == 0) {
                 if (part.step != .distance) return error.BadBlock;
@@ -545,13 +549,17 @@ const Frames = struct {
         }
     }
 
-    fn copySome(self: *Frames) DecompressError!void {
+    fn copySome(self: *Frames, direct: []u8) DecompressError!void {
         const input = try self.atHand();
-        const output = try self.room();
+        const wanted = direct.len >= LEAST_ROOM or (self.straight and direct.len != 0);
+        const straight = wanted and !self.linked and self.plain.bufferedLen() == 0;
+        self.straight = straight and direct.len >= LEAST_ROOM;
+        const output = if (straight) direct[0..@min(direct.len, self.allowed())] else try self.room();
         if (output.len == 0) return error.OutputLimitExceeded;
         const n = @min(input.len, output.len);
         @memcpy(output[0..n], input[0..n]);
         self.moved(input[0..n], output[0..n]);
+        if (!straight) self.plain.end += n;
         if (!self.linked) self.oldest = self.plain.end;
         if (self.coded_left == 0) self.phase = .block_end;
     }

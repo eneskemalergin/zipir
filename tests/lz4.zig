@@ -228,6 +228,13 @@ fn writeHead(w: *std.Io.Writer, flags: u8, size: u8, fields: []const u8) !void {
 fn readRandomly(r: *std.Io.Reader, into: []u8, random: std.Random) struct { usize, anyerror } {
     var at: usize = 0;
     while (true) {
+        if (r.bufferedLen() == 0 and random.boolean()) {
+            const sizes = [_]usize{ 10, 5000, BLOCK };
+            const most = 1 + random.uintLessThan(usize, sizes[random.uintLessThan(usize, sizes.len)]);
+            var slices = [_][]u8{into[at..][0..@min(most, into.len - at)]};
+            at += r.readVec(&slices) catch |e| return .{ at, e };
+            continue;
+        }
         const bytes = r.peekGreedy(1 + random.uintLessThan(usize, 40)) catch |e| {
             const rest = r.buffered();
             @memcpy(into[at..][0..rest.len], rest);
@@ -247,7 +254,7 @@ fn expectAsPlain(stream: []const u8, room: []u8, source_buffer: []u8, random: st
     const allocator = testing.allocator;
     var plain: Plain = .{ .input = stream, .output = room };
     const verdict: ?lz4.SliceError = if (plain.frames()) null else |e| e;
-    const got = try allocator.alloc(u8, room.len + 70);
+    const got = try allocator.alloc(u8, room.len + 5000);
     defer allocator.free(got);
     @memset(got, 0xA5);
     var slicer: lz4.SliceDecoder = .{};
@@ -548,6 +555,43 @@ test "[edge] - [lz4]: frames far larger than the workspace read in every way, an
     try testing.expectError(error.StreamTooLong, decoder.reader.takeDelimiterInclusive('\n'));
     try decoder.reader.discardAll(100);
     try testing.expectEqual(room - 89, (try decoder.reader.takeDelimiterInclusive('\n')).len);
+}
+
+test "[edge] - [lz4]: a stored block that stands alone goes straight to a large read, and small reads are buffered" {
+    const decoder = try testing.allocator.create(lz4.Decompressor);
+    defer testing.allocator.destroy(decoder);
+    const plain = try testing.allocator.alloc(u8, 5 * BLOCK);
+    defer testing.allocator.free(plain);
+    const got = try testing.allocator.alloc(u8, BLOCK);
+    defer testing.allocator.free(got);
+    fill(.noise, 141, plain);
+    const source_buffer = try testing.allocator.alloc(u8, BLOCK);
+    defer testing.allocator.free(source_buffer);
+    for ([_]bool{ false, true }) |linked| {
+        const shape: Shape = .{ .linked = linked, .block_check = true };
+        var written: std.Io.Writer.Allocating = .init(testing.allocator);
+        defer written.deinit();
+        try writeHead(&written.writer, if (linked) 0x54 else 0x74, 4 << 4, "");
+        for (0..5) |i| try writeBlock(&written.writer, plain[i * BLOCK ..][0..BLOCK], true, shape);
+        try written.writer.writeInt(u32, 0, .little);
+        try written.writer.writeInt(u32, sumOf(plain), .little);
+        var source: support.Source = .init(written.written(), source_buffer, BLOCK);
+        decoder.init(&source.reader, .{});
+        const r = &decoder.reader;
+        for (0..3) |i| {
+            try r.readSliceAll(got);
+            try support.expectBytes(plain[i * BLOCK ..][0..BLOCK], got);
+            try testing.expectEqual(linked, r.end != 0);
+        }
+        try r.readSliceAll(got[0..10]);
+        try support.expectBytes(plain[3 * BLOCK ..][0..10], got[0..10]);
+        try testing.expect(r.bufferedLen() > 1000);
+        try support.expectBytes(plain[3 * BLOCK + 10 ..][0..BLOCK], try r.peek(BLOCK));
+        r.toss(BLOCK);
+        try r.readSliceAll(got[0 .. BLOCK - 10]);
+        try support.expectBytes(plain[4 * BLOCK + 10 ..], got[0 .. BLOCK - 10]);
+        try testing.expectError(error.EndOfStream, r.takeByte());
+    }
 }
 
 test "[edge] - [lz4]: every output limit is met to the byte, and the input stands after the last frame" {
