@@ -41,7 +41,7 @@ pub const SliceDecoder = struct {
 const format = @This();
 const BLOCK_MAX = engine.BLOCK_MAX;
 const HEADER_MAX = 18;
-const MIN_INPUT = 4;
+const MIN_INPUT = 8;
 
 pub const Decompressor = struct {
     const Self = @This();
@@ -280,21 +280,16 @@ pub const Decompressor = struct {
             2 => {
                 const out = self.buffer[0 .. self.ring_end + engine.SLACK];
                 const head_len = @min(block.size, 5);
-                if (head_len > src.buffer.len) {
-                    const whole = try self.obtain(block.size);
-                    self.pos = try engine.decodeBlock(&self.tables, &self.state, whole, out, before, self.history(), self.frame.block_max);
-                } else {
-                    var head: [5]u8 = undefined;
-                    @memcpy(head[0..head_len], src.peek(head_len) catch |e| return inputError(e));
-                    const section = try engine.literalsLength(head[0..head_len], block.size);
-                    const lits = try self.obtain(section);
-                    const placed = try engine.decodeLiterals(&self.tables, &self.state, head[0..head_len], lits, out, before, self.history(), self.frame.block_max);
-                    self.release(section);
-                    const rest = block.size - section;
-                    const seqs = try self.obtain(rest);
-                    self.pos = try engine.decodeSequences(&self.tables, &self.state, seqs, out, before, self.history(), placed);
-                    self.release(rest);
-                }
+                var head: [5]u8 = undefined;
+                @memcpy(head[0..head_len], src.peek(head_len) catch |e| return inputError(e));
+                const section = try engine.literalsLength(head[0..head_len], block.size);
+                const lits = try self.obtain(section);
+                const placed = try engine.decodeLiterals(&self.tables, &self.state, head[0..head_len], lits, out, before, self.history(), self.frame.block_max);
+                self.release(section);
+                const rest = block.size - section;
+                const seqs = try self.obtain(rest);
+                self.pos = try engine.decodeSequences(&self.tables, &self.state, seqs, out, before, self.history(), placed);
+                self.release(rest);
             },
             3 => unreachable,
         }

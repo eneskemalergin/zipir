@@ -244,7 +244,7 @@ pub fn literalsLength(head: []const u8, block_len: usize) Error!usize {
     return lits.header + body;
 }
 
-pub fn decodeLiterals(tables: *Tables, state: *Entropy, head: []const u8, section: []const u8, out: []u8, pos: usize, history: History, block_max: u32) Error!Placed {
+pub noinline fn decodeLiterals(tables: *Tables, state: *Entropy, head: []const u8, section: []const u8, out: []u8, pos: usize, history: History, block_max: u32) Error!Placed {
     const lits = try literalsHeader(head, head.len);
     if (lits.size > block_max) return error.BadLiterals;
     const full = pos + block_max <= out.len;
@@ -281,7 +281,7 @@ pub fn decodeLiterals(tables: *Tables, state: *Entropy, head: []const u8, sectio
     return .{ .lit = lit, .end = end, .full_lit = pos + block_max - lits.size, .room_error = room_error, .apart = apart };
 }
 
-pub fn decodeSequences(tables: *Tables, state: *Entropy, src: []const u8, out: []u8, pos: usize, history: History, placed: Placed) Error!usize {
+pub noinline fn decodeSequences(tables: *Tables, state: *Entropy, src: []const u8, out: []u8, pos: usize, history: History, placed: Placed) Error!usize {
     if (placed.apart) {
         const rep = state.rep;
         return sequences(.apart, tables, state, src, out, pos, history, placed) catch {

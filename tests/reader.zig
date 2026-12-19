@@ -668,7 +668,7 @@ fn expectSmallBuffersDecodeAlike(comptime D: type, allocator: std.mem.Allocator,
     const reference = try decodeThrough(D, allocator, decoder, stream, &large, 4096);
     defer reference.deinit(allocator);
     var small: [28]u8 = undefined;
-    for ([_]usize{ 0, 1, 2, 7, 8, 9, 15, 16, 27, 28 }) |capacity| {
+    for ([_]usize{ 0, 1, 2, 4, 6, 7, 8, 9, 15, 16, 27, 28 }) |capacity| {
         for ([_]usize{ 1, 7 }) |chunk| {
             const got = try decodeThrough(D, allocator, decoder, stream, small[0..capacity], chunk);
             defer got.deinit(allocator);
@@ -706,6 +706,31 @@ test "[property] - [reader]: zstd readers of every small buffer size decode as a
     const plain = try makePlain(allocator);
     defer allocator.free(plain);
     try expectSmallBuffersOnDamage(allocator, .zstd, plain[260_000..300_000]);
+}
+
+test "[edge] - [reader]: skippable frames are passed over with an input buffer of any size, in zstd and LZ4" {
+    const allocator = std.testing.allocator;
+    inline for (.{ .zstd, .lz4 }, .{ 8, 4 }) |format, least| {
+        const D = zipir.Decompressor(format);
+        const frame = try compress(allocator, format, "what stands behind");
+        defer allocator.free(frame);
+        const stream = try std.mem.concat(allocator, u8, &.{ "\x50\x2a\x4d\x18\x05\x00\x00\x00hello", "\x5f\x2a\x4d\x18\x00\x00\x00\x00", frame });
+        defer allocator.free(stream);
+        try std.testing.expectEqual(@as(?anyerror, null), try expectSmallBuffersDecodeAlike(D, allocator, stream));
+        const decoder = try allocator.create(D);
+        defer allocator.destroy(decoder);
+        var buffer: [least]u8 = undefined;
+        for (0..least + 1) |capacity| {
+            var input: support.Source = .init(stream, buffer[0..capacity], 5);
+            decoder.init(&input.reader, .{ .trailing_data = .leave });
+            if (capacity == least) {
+                try std.testing.expectEqualStrings("what stands behind", try decoder.reader.take(18));
+            } else {
+                try std.testing.expectError(error.ReadFailed, decoder.reader.take(1));
+                try std.testing.expectEqual(error.InputBufferTooSmall, decoder.err.?);
+            }
+        }
+    }
 }
 
 test "[property] - [reader]: LZ4 and Snappy readers of every small buffer size decode as a large one does" {
