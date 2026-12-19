@@ -333,8 +333,8 @@ fn SessionWith(comptime Check: type, comptime pays: fn (*const [16]u32, []const 
         }
 
         pub fn runPast(self: *Self, seen: usize) DecodeError!Stop {
+            defer self.catchup();
             const stop = try self.decode(seen);
-            self.catchup();
             if (stop != .end) self.br.putBack();
             return stop;
         }

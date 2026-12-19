@@ -49,6 +49,53 @@ pub fn Staging(comptime size: usize) type {
     };
 }
 
+pub fn Face(
+    comptime Self: type,
+    comptime fill: fn (*Self, []u8) std.Io.Reader.Error!usize,
+    comptime makeRoom: fn (*Self, usize) std.Io.Reader.RebaseError!void,
+) type {
+    return struct {
+        pub const vtable: std.Io.Reader.VTable = .{ .stream = stream, .discard = discard, .readVec = readVec, .rebase = rebase };
+
+        pub fn fail(self: *Self, e: Self.DecompressError) error{ReadFailed} {
+            self.err = e;
+            return error.ReadFailed;
+        }
+
+        fn settled(r: *std.Io.Reader) error{ReadFailed}!*Self {
+            const self: *Self = @alignCast(@fieldParentPtr("reader", r));
+            if (self.err != null) return error.ReadFailed;
+            if (@hasField(Self, "deferred")) if (self.deferred) |e| return fail(self, e);
+            return self;
+        }
+
+        fn readVec(r: *std.Io.Reader, data: [][]u8) std.Io.Reader.Error!usize {
+            return fill(try settled(r), data[0]);
+        }
+
+        fn stream(r: *std.Io.Reader, w: *std.Io.Writer, limit: std.Io.Limit) std.Io.Reader.StreamError!usize {
+            if (r.seek == 0 and r.end == r.buffer.len) {
+                const n = try w.write(limit.slice(r.buffer));
+                r.seek += n;
+                return n;
+            }
+            _ = try fill(try settled(r), "");
+            return 0;
+        }
+
+        fn discard(r: *std.Io.Reader, limit: std.Io.Limit) std.Io.Reader.Error!usize {
+            _ = try fill(try settled(r), "");
+            const n = limit.minInt(r.end - r.seek);
+            r.seek += n;
+            return n;
+        }
+
+        fn rebase(r: *std.Io.Reader, capacity: usize) std.Io.Reader.RebaseError!void {
+            return makeRoom(try settled(r), capacity);
+        }
+    };
+}
+
 pub fn Decompressor(comptime Framing: type) type {
     return struct {
         const Self = @This();
@@ -71,17 +118,12 @@ pub fn Decompressor(comptime Framing: type) type {
         deferred: ?DecompressError,
         log: if (positioned) BlockLog else void,
 
-        const Phase = enum { header, body, done, failed };
+        const Phase = enum { header, body, done };
 
-        const vtable: std.Io.Reader.VTable = .{
-            .stream = stream,
-            .discard = discard,
-            .readVec = readVec,
-            .rebase = rebase,
-        };
+        const face = Face(Self, fill, makeRoom);
 
         pub fn init(self: *Self, input: *std.Io.Reader, options: DecompressOptions) void {
-            self.reader = .{ .vtable = &vtable, .buffer = &self.decoder.buffer, .seek = 0, .end = 0 };
+            self.reader = .{ .vtable = &face.vtable, .buffer = &self.decoder.buffer, .seek = 0, .end = 0 };
             self.err = null;
             const small = input.buffer.len < Framing.min_input_buffer;
             self.deferred = if (small and options.trailing_data == .leave) error.InputBufferTooSmall else null;
@@ -147,23 +189,11 @@ pub fn Decompressor(comptime Framing: type) type {
             if (in_block and self.framing.first_size < skip) return error.BadVirtualOffset;
         }
 
-        fn parent(r: *std.Io.Reader) *Self {
-            return @alignCast(@fieldParentPtr("reader", r));
-        }
-
-        fn fill(self: *Self) std.Io.Reader.Error!void {
+        fn fill(self: *Self, _: []u8) std.Io.Reader.Error!usize {
             const r = &self.reader;
-            if (self.deferred) |e| {
-                self.deferred = null;
-                return self.fail(e);
-            }
-            switch (self.phase) {
-                .done => return error.EndOfStream,
-                .failed => return error.ReadFailed,
-                .header, .body => {},
-            }
+            if (self.phase == .done) return error.EndOfStream;
             if (whole_streams) {
-                if (r.seek == 0 and r.end == r.buffer.len) return self.fail(error.PeekTooLarge);
+                if (r.seek == 0 and r.end == r.buffer.len) return face.fail(self, error.PeekTooLarge);
                 r.buffer = &self.decoder.buffer;
             }
             if (r.buffer.len - r.end < min_room) {
@@ -211,61 +241,29 @@ pub fn Decompressor(comptime Framing: type) type {
                         r.end = self.session.out_pos;
                         self.phase = .header;
                     },
-                    .done, .failed => unreachable,
+                    .done => unreachable,
                 }
             }
-            if (r.end != start) return;
+            if (r.end != start) return 0;
             if (self.phase == .done) return error.EndOfStream;
-            if (!whole_streams) return self.fail(error.PeekTooLarge);
+            if (!whole_streams) return face.fail(self, error.PeekTooLarge);
             r.buffer = r.buffer[0..r.end];
+            return 0;
         }
 
-        fn fault(self: *Self, e: DecompressError, start: usize) std.Io.Reader.Error!void {
+        fn fault(self: *Self, e: DecompressError, start: usize) std.Io.Reader.Error!usize {
             self.br.release();
-            if (self.reader.end > start) {
-                self.phase = .failed;
-                self.deferred = e;
-                return;
-            }
-            return self.fail(e);
-        }
-
-        fn fail(self: *Self, e: DecompressError) error{ReadFailed} {
-            self.phase = .failed;
-            self.err = e;
-            return error.ReadFailed;
-        }
-
-        fn readVec(r: *std.Io.Reader, data: [][]u8) std.Io.Reader.Error!usize {
-            _ = data;
-            try parent(r).fill();
+            if (self.reader.end == start) return face.fail(self, e);
+            self.deferred = e;
             return 0;
         }
 
-        fn stream(r: *std.Io.Reader, w: *std.Io.Writer, limit: std.Io.Limit) std.Io.Reader.StreamError!usize {
-            const self = parent(r);
-            if (r.seek == 0 and r.end == r.buffer.len) {
-                const n = try w.write(limit.slice(r.buffer[r.seek..r.end]));
-                r.seek += n;
-                return n;
-            }
-            try self.fill();
-            return 0;
-        }
-
-        fn discard(r: *std.Io.Reader, limit: std.Io.Limit) std.Io.Reader.Error!usize {
-            try parent(r).fill();
-            const n = limit.minInt(r.end - r.seek);
-            r.seek += n;
-            return n;
-        }
-
-        fn rebase(r: *std.Io.Reader, capacity: usize) std.Io.Reader.RebaseError!void {
-            const self = parent(r);
+        fn makeRoom(self: *Self, capacity: usize) std.Io.Reader.RebaseError!void {
+            const r = &self.reader;
             if (whole_streams) r.buffer = &self.decoder.buffer;
             r.seek -= self.session.rebase(r.seek);
             r.end = self.session.out_pos;
-            if (r.buffer.len - r.seek < capacity and self.phase != .done) return self.fail(error.PeekTooLarge);
+            if (r.buffer.len - r.seek < capacity and self.phase != .done) return face.fail(self, error.PeekTooLarge);
         }
     };
 }

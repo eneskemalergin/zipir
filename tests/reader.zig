@@ -335,6 +335,58 @@ test "[failure] - [reader]: bytes before a fault are delivered, then the fault, 
     try std.testing.expectEqualSlices(u8, plain[0..sink.written().len], sink.written());
 }
 
+test "[failure] - [reader]: a failed reader keeps its first reason, however it is asked again, and gives no byte past the fault" {
+    const allocator = std.testing.allocator;
+    const plain = try makePlainSized(allocator, 300_000);
+    defer allocator.free(plain);
+    inline for (CODECS) |codec| {
+        const encoder = try allocator.create(codec.Compressor);
+        defer allocator.destroy(encoder);
+        var out: std.Io.Writer.Allocating = .init(allocator);
+        defer out.deinit();
+        try encoder.init(&out.writer, .{});
+        try encoder.writer.writeAll(plain);
+        _ = try encoder.finish();
+        const decoder = try allocator.create(codec.Decompressor);
+        defer allocator.destroy(decoder);
+        const r = &decoder.reader;
+        for ([_]usize{ 0, 10, 60_000, 99_990, 100_000 }) |skip| {
+            var input = std.Io.Reader.fixed(out.written());
+            decoder.init(&input, .{ .max_output_bytes = 100_000 });
+            var at: usize = 0;
+            while (at < skip) {
+                const n = @min(skip - at, (r.peekGreedy(1) catch break).len);
+                r.toss(n);
+                at += n;
+            }
+            var first: ?codec.DecompressError = null;
+            for ([_]usize{ 65_536, 1, 65_536, 100_001, 131_072, 1, 300_000 }) |ask| {
+                if (r.peek(ask)) |_| {} else |e| {
+                    try std.testing.expectEqual(error.ReadFailed, e);
+                    first = first orelse decoder.err.?;
+                }
+                try std.testing.expectEqual(first, decoder.err);
+                try std.testing.expect(at + r.bufferedLen() <= 100_000);
+                try support.expectBytes(plain[at..][0..r.bufferedLen()], r.buffered());
+            }
+            try std.testing.expectEqual(error.OutputLimitExceeded, first.?);
+        }
+        for ([_]usize{ 0, 1 }) |cut| {
+            var input = std.Io.Reader.fixed(out.written()[0 .. out.written().len - cut]);
+            decoder.init(&input, .{ .max_output_bytes = if (cut == 0) 100_000 else plain.len });
+            var at: usize = 0;
+            var piece: [5000]u8 = undefined;
+            var data = [_][]u8{&piece};
+            while (r.readVec(&data)) |n| : (at += n) {
+                try support.expectBytes(plain[at..][0..n], piece[0..n]);
+            } else |e| {
+                try std.testing.expectEqual(error.ReadFailed, e);
+                try std.testing.expectEqual(if (cut == 0) error.OutputLimitExceeded else error.Truncated, decoder.err.?);
+            }
+        }
+    }
+}
+
 test "[integration] - [reader]: a workspace restarts after an end, an error, and an abandoned stream" {
     const allocator = std.testing.allocator;
     const plain = try makePlain(allocator);

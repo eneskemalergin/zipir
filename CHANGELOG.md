@@ -25,6 +25,7 @@ Changes by version, newest first. Before 1.0, a minor version may change the API
 
 ### Fixed
 
+- **Failed readers** (`gzip`, `zlib`, `deflate`, `bgzf`, `zstd`): a reader that has failed gives the same error again however it is asked. Before, `err` could change, and a DEFLATE reader could stop a program built in Debug or ReleaseSafe.
 - **Big-endian CPUs**, such as s390x: building zipir for one stops with an error. Earlier versions built there without a word and wrote damaged files. No released binary is for such a CPU.
 - **BGZF blocks that are too large** (`bgzf.BlockEncoder.compressBlock`): more than `BLOCK_INPUT` (65,280) bytes is the error `BlockTooLarge`. Before, a release build wrote a damaged block when such data did not compress, and said nothing. The call can now fail, so it needs a `try` or a `catch`.
 

@@ -76,17 +76,12 @@ pub const Decompressor = struct {
     block: [BLOCK_MAX]u8,
     buffer: [END]u8 align(64),
 
-    const Phase = enum { frame, block, done, failed };
+    const Phase = enum { frame, block, done };
 
-    const vtable: std.Io.Reader.VTable = .{
-        .stream = stream,
-        .discard = discard,
-        .readVec = readVec,
-        .rebase = rebase,
-    };
+    const face = stream_reader.Face(Self, fill, makeRoom);
 
     pub fn init(self: *Self, input: *std.Io.Reader, options: format.DecompressOptions) void {
-        self.reader = .{ .vtable = &vtable, .buffer = &self.buffer, .seek = PORCH, .end = PORCH };
+        self.reader = .{ .vtable = &face.vtable, .buffer = &self.buffer, .seek = PORCH, .end = PORCH };
         self.err = null;
         const small = input.buffer.len < MIN_INPUT;
         self.deferred = if (small and options.trailing_data == .leave) error.InputBufferTooSmall else null;
@@ -101,25 +96,6 @@ pub const Decompressor = struct {
         self.prefix = PORCH;
         self.ext_start = PORCH;
         self.ext_end = PORCH;
-    }
-
-    fn parent(r: *std.Io.Reader) *Self {
-        return @alignCast(@fieldParentPtr("reader", r));
-    }
-
-    fn fail(self: *Self, e: format.DecompressError) error{ReadFailed} {
-        self.phase = .failed;
-        self.err = e;
-        return error.ReadFailed;
-    }
-
-    fn fault(self: *Self, e: format.DecompressError, start: u64) std.Io.Reader.Error!void {
-        if (self.total_out > start) {
-            self.phase = .failed;
-            self.deferred = e;
-            return;
-        }
-        return self.fail(e);
     }
 
     fn inputError(e: anyerror) format.DecompressError {
@@ -156,29 +132,24 @@ pub const Decompressor = struct {
         self.ext_end = self.prefix;
     }
 
-    fn fill(self: *Self) std.Io.Reader.Error!void {
-        if (self.deferred) |e| {
-            self.deferred = null;
-            return self.fail(e);
-        }
-        switch (self.phase) {
-            .done => return error.EndOfStream,
-            .failed => return error.ReadFailed,
-            .frame, .block => {},
-        }
+    fn fill(self: *Self, _: []u8) std.Io.Reader.Error!usize {
+        if (self.phase == .done) return error.EndOfStream;
         const r = &self.reader;
-        if (r.seek == 0 and r.end == r.buffer.len) return self.fail(error.PeekTooLarge);
+        if (r.seek == 0 and r.end == r.buffer.len) return face.fail(self, error.PeekTooLarge);
         self.showAll();
         const start = self.total_out;
         while (self.total_out == start and self.phase != .done) {
             const step = switch (self.phase) {
                 .frame => self.nextFrame(),
                 .block => self.nextBlock(),
-                .done, .failed => unreachable,
+                .done => unreachable,
             };
-            step catch |e| return if (e == error.PeekTooLarge) self.showUnread() else self.fault(e, start);
+            step catch |e| {
+                if (e == error.PeekTooLarge) self.showUnread() else if (self.total_out > start) self.deferred = e else return face.fail(self, e);
+                return 0;
+            };
         }
-        if (self.total_out == start) return error.EndOfStream;
+        return if (self.total_out == start) error.EndOfStream else 0;
     }
 
     fn showUnread(self: *Self) void {
@@ -347,36 +318,11 @@ pub const Decompressor = struct {
         self.phase = .frame;
     }
 
-    fn readVec(r: *std.Io.Reader, data: [][]u8) std.Io.Reader.Error!usize {
-        _ = data;
-        try parent(r).fill();
-        return 0;
-    }
-
-    fn stream(r: *std.Io.Reader, w: *std.Io.Writer, limit: std.Io.Limit) std.Io.Reader.StreamError!usize {
-        if (r.seek == 0 and r.end == r.buffer.len) {
-            const n = try w.write(limit.slice(r.buffer));
-            r.seek += n;
-            return n;
-        }
-        try parent(r).fill();
-        return 0;
-    }
-
-    fn discard(r: *std.Io.Reader, limit: std.Io.Limit) std.Io.Reader.Error!usize {
-        try parent(r).fill();
-        const n = limit.minInt(r.end - r.seek);
-        r.seek += n;
-        return n;
-    }
-
-    fn rebase(r: *std.Io.Reader, capacity: usize) std.Io.Reader.RebaseError!void {
-        const self = parent(r);
-        if (self.phase == .failed) return error.ReadFailed;
+    fn makeRoom(self: *Self, capacity: usize) std.Io.Reader.RebaseError!void {
         self.showAll();
         if (capacity > PORCH) return;
         const moved = if (self.pos == self.ring_end) self.wrap(0) else self.slide();
-        moved catch |e| return self.fail(e);
+        moved catch |e| return face.fail(self, e);
     }
 };
 
