@@ -30,6 +30,7 @@ Changes by version, newest first. Before 1.0, a minor version may change the API
 - **zstd files of many small blocks** (`zstd.Decompressor`): a file that was flushed often, such as a log, was slow to read by lines or with `peek` and `take`, and a file made for the purpose could keep a reader busy for seconds with 100 KB. Both are read at normal speed now. Every version since 0.5.0 has the fault.
 - **zstd readers that hung or stopped the program** (`zstd.Decompressor`): a skippable frame behind an input reader with a very small buffer hung, and after some failures `err` was null, so a program that looked for the reason crashed.
 - **Failed readers** (`gzip`, `zlib`, `deflate`, `bgzf`, `zstd`): a reader that has failed gives the same error again however it is asked. Before, `err` could change, and a DEFLATE reader could stop a program built in Debug or ReleaseSafe.
+- **BGZF seeks that are refused** (`seek`, `seekUncompressed`): the reader has failed, and reads nothing until the next seek. Before, the next read gave bytes from the wrong place.
 - **Big-endian CPUs**, such as s390x: building zipir for one stops with an error. Earlier versions built there without a word and wrote damaged files. No released binary is for such a CPU.
 - **BGZF blocks that are too large** (`bgzf.BlockEncoder.compressBlock`): more than `BLOCK_INPUT` (65,280) bytes is the error `BlockTooLarge`. Before, a release build wrote a damaged block when such data did not compress, and said nothing. The call can now fail, so it needs a `try` or a `catch`.
 

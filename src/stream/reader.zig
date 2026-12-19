@@ -175,7 +175,7 @@ pub fn Decompressor(comptime Framing: type) type {
         fn seekTo(self: *Self, source: *std.Io.File.Reader, coffset: u64, skip: u64, in_block: bool) DecompressError!void {
             std.debug.assert(self.staging.input == &source.interface);
             const options = self.framing.options;
-            source.seekTo(coffset) catch return error.ReadFailed;
+            source.seekTo(coffset) catch return self.refuse(error.ReadFailed);
             self.init(&source.interface, options);
             self.framing.seeking = true;
             self.log.base = coffset;
@@ -183,10 +183,16 @@ pub fn Decompressor(comptime Framing: type) type {
             const r = &self.reader;
             const reached = if (skip == 0) r.fill(1) else r.discardAll64(skip);
             reached catch |e| switch (e) {
-                error.EndOfStream => if (in_block and skip != 0) return error.BadVirtualOffset,
+                error.EndOfStream => if (in_block and skip != 0) return self.refuse(error.BadVirtualOffset),
                 error.ReadFailed => return self.err.?,
             };
-            if (in_block and self.framing.first_size < skip) return error.BadVirtualOffset;
+            if (in_block and self.framing.first_size < skip) return self.refuse(error.BadVirtualOffset);
+        }
+
+        fn refuse(self: *Self, e: DecompressError) DecompressError {
+            self.err = e;
+            self.reader.end = self.reader.seek;
+            return e;
         }
 
         fn fill(self: *Self, _: []u8) std.Io.Reader.Error!usize {

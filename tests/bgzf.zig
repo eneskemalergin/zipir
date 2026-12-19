@@ -290,7 +290,7 @@ test "[property] - [bgzf block decoder]: decoding into the caller's buffer gives
     }
 }
 
-test "[property] - [bgzf decompressor]: reads at every block start and inside blocks match the full output" {
+test "[property] - [bgzf decompressor]: reads at every block start and inside blocks match the full output, and a refused seek holds until the next" {
     const io = std.testing.io;
     const f = try standard();
     defer std.testing.allocator.destroy(f);
@@ -318,10 +318,61 @@ test "[property] - [bgzf decompressor]: reads at every block start and inside bl
         try std.testing.expectEqualSlices(u8, plain[from..][0..n], out[0..n]);
     }
     var one: [1]u8 = undefined;
-    try std.testing.expectError(error.BadVirtualOffset, readAt(reader, &source, .{ .coffset = @intCast(f.starts[1]), .uoffset = 13 }, &one));
-    try std.testing.expectError(error.BadVirtualOffset, readAt(reader, &source, .{ .coffset = 5, .uoffset = 0 }, &one));
-    try std.testing.expectError(error.BadVirtualOffset, readAt(reader, &source, .{ .coffset = @intCast(f.len), .uoffset = 0 }, &one));
-    try std.testing.expectError(error.BadVirtualOffset, readAt(reader, &source, .{ .coffset = @intCast(f.starts[1] + 16), .uoffset = 0 }, &one));
+    for ([_]bgzf.VirtualOffset{
+        .{ .coffset = @intCast(f.starts[1]), .uoffset = 13 },
+        .{ .coffset = 5, .uoffset = 0 },
+        .{ .coffset = @intCast(f.len), .uoffset = 0 },
+        .{ .coffset = @intCast(f.starts[1] + 16), .uoffset = 0 },
+    }) |offset| {
+        try std.testing.expectError(error.BadVirtualOffset, reader.seek(&source, offset));
+        try std.testing.expectError(error.ReadFailed, reader.reader.readSliceShort(&one));
+        try std.testing.expectEqual(error.BadVirtualOffset, reader.err.?);
+        try std.testing.expectEqual(1, try readAt(reader, &source, .{ .coffset = 0, .uoffset = 7 }, &one));
+        try std.testing.expectEqual(plain[7], one[0]);
+    }
+}
+
+test "[failure] - [bgzf decompressor]: a refused seek leaves nothing to read, neither what it passed over nor what was held before" {
+    const io = std.testing.io;
+    var bytes: [600]u8 = undefined;
+    var out: std.Io.Writer = .fixed(&bytes);
+    var starts: [4]u48 = undefined;
+    const encoder = try std.testing.allocator.create(bgzf.Compressor);
+    defer std.testing.allocator.destroy(encoder);
+    try encoder.init(&out, .{});
+    for (&starts, "abcd") |*start, letter| {
+        start.* = @intCast(out.end);
+        try encoder.writer.splatByteAll(letter, 100);
+        try encoder.writer.flush();
+    }
+    _ = try encoder.finish();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(io, .{ .sub_path = "f.gz", .data = out.buffered() });
+    const file = try tmp.dir.openFile(io, "f.gz", .{});
+    defer file.close(io);
+    var buffer: [64]u8 = undefined;
+    var source = file.reader(io, &buffer);
+    const decoder = try std.testing.allocator.create(bgzf.Decompressor);
+    defer std.testing.allocator.destroy(decoder);
+    decoder.init(&source.interface, .{});
+    const r = &decoder.reader;
+    for ([_]bgzf.VirtualOffset{ .{ .coffset = starts[0], .uoffset = 150 }, .{ .coffset = starts[1], .uoffset = 101 }, .{ .coffset = starts[2] + 1, .uoffset = 0 } }) |offset| {
+        try decoder.seek(&source, .{ .coffset = starts[1], .uoffset = 30 });
+        try std.testing.expectEqual('b', try r.peekByte());
+        try std.testing.expect(std.meta.isError(decoder.seek(&source, offset)));
+        try std.testing.expectEqual(0, r.bufferedLen());
+        try std.testing.expectError(error.ReadFailed, r.takeByte());
+        try std.testing.expect(decoder.err != null);
+    }
+    try decoder.seek(&source, .{ .coffset = starts[3], .uoffset = 0 });
+    try r.discardAll(100);
+    try std.testing.expectError(error.EndOfStream, r.takeByte());
+    for ([_]bgzf.VirtualOffset{ try decoder.tell(), .{ .coffset = @intCast(out.end - bgzf.EOF_MARKER.len), .uoffset = 0 } }) |end| {
+        try decoder.seek(&source, end);
+        try std.testing.expectError(error.EndOfStream, r.takeByte());
+        try std.testing.expectEqual(null, decoder.err);
+    }
 }
 
 fn standardOffset(f: *const Fixture, at: u64) bgzf.VirtualOffset {
