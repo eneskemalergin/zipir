@@ -166,6 +166,9 @@ pub const Decompressor = struct {
             .failed => return error.ReadFailed,
             .frame, .block => {},
         }
+        const r = &self.reader;
+        if (r.seek == 0 and r.end == r.buffer.len) return self.fail(error.PeekTooLarge);
+        self.showAll();
         const start = self.total_out;
         while (self.total_out == start and self.phase != .done) {
             const step = switch (self.phase) {
@@ -173,9 +176,25 @@ pub const Decompressor = struct {
                 .block => self.nextBlock(),
                 .done, .failed => unreachable,
             };
-            step catch |e| return self.fault(e, start);
+            step catch |e| return if (e == error.PeekTooLarge) self.showUnread() else self.fault(e, start);
         }
         if (self.total_out == start) return error.EndOfStream;
+    }
+
+    fn showUnread(self: *Self) void {
+        const r = &self.reader;
+        r.buffer = self.buffer[r.seek..r.end];
+        r.end -= r.seek;
+        r.seek = 0;
+    }
+
+    fn showAll(self: *Self) void {
+        const r = &self.reader;
+        if (r.end != r.buffer.len) return;
+        const from = @intFromPtr(r.buffer.ptr) - @intFromPtr(&self.buffer);
+        r.seek += from;
+        r.end += from;
+        r.buffer = self.buffer[0..@max(self.ring_end, r.end)];
     }
 
     fn nextFrame(self: *Self) format.DecompressError!void {
@@ -190,6 +209,7 @@ pub const Decompressor = struct {
         };
         const magic = std.mem.readInt(u32, magic_bytes[0..4], .little);
         if (magic == engine.MAGIC) {
+            if (self.reader.end - self.reader.seek > PORCH) return error.PeekTooLarge;
             var bytes: [HEADER_MAX]u8 = undefined;
             src.readSliceAll(bytes[0..5]) catch |e| return inputError(e);
             const len = headerLen(bytes[4]);
@@ -334,8 +354,11 @@ pub const Decompressor = struct {
     }
 
     fn stream(r: *std.Io.Reader, w: *std.Io.Writer, limit: std.Io.Limit) std.Io.Reader.StreamError!usize {
-        _ = w;
-        _ = limit;
+        if (r.seek == 0 and r.end == r.buffer.len) {
+            const n = try w.write(limit.slice(r.buffer));
+            r.seek += n;
+            return n;
+        }
         try parent(r).fill();
         return 0;
     }
@@ -350,7 +373,8 @@ pub const Decompressor = struct {
     fn rebase(r: *std.Io.Reader, capacity: usize) std.Io.Reader.RebaseError!void {
         const self = parent(r);
         if (self.phase == .failed) return error.ReadFailed;
-        if (capacity > PORCH) return self.fail(error.PeekTooLarge);
+        self.showAll();
+        if (capacity > PORCH) return;
         const moved = if (self.pos == self.ring_end) self.wrap(0) else self.slide();
         moved catch |e| return self.fail(e);
     }

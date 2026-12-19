@@ -135,6 +135,11 @@ pub const Decompressor = struct {
     max_output_bytes: u64,
     total_out: u64,
     phase: enum { start, chunks, done, failed },
+    waiting: enum { nothing, chunk, block },
+    header: [HEADER]u8,
+    checksum: [CHECKSUM]u8,
+    size: u32,
+    left: u32,
     buffer: [BUFFER]u8 align(64),
 
     const vtable: std.Io.Reader.VTable = .{
@@ -151,6 +156,7 @@ pub const Decompressor = struct {
         self.max_output_bytes = options.max_output_bytes;
         self.total_out = 0;
         self.phase = .start;
+        self.waiting = .nothing;
     }
 
     fn parent(r: *std.Io.Reader) *Self {
@@ -163,9 +169,16 @@ pub const Decompressor = struct {
             .done => return error.EndOfStream,
             .failed => return error.ReadFailed,
         }
+        const r = &self.reader;
+        if (r.seek == 0 and r.end == r.buffer.len) return self.fail(error.PeekTooLarge);
+        r.buffer = &self.buffer;
         const before = self.total_out;
         while (true) {
-            const given = self.nextChunk(direct) catch |e| return self.fail(e);
+            const given = self.nextChunk(direct) catch |e| {
+                if (e != error.PeekTooLarge) return self.fail(e);
+                r.buffer = self.buffer[0..r.end];
+                return 0;
+            };
             if (self.phase == .done) return error.EndOfStream;
             if (self.total_out != before) return given;
         }
@@ -182,14 +195,17 @@ pub const Decompressor = struct {
     }
 
     fn nextChunk(self: *Self, direct: []u8) format.DecompressError!usize {
-        var header: [HEADER]u8 = undefined;
-        const got = try self.input.readSliceShort(&header);
-        if (got == 0) {
-            self.phase = .done;
-            return 0;
+        if (self.waiting == .block) return self.decodePieces(self.left);
+        if (self.waiting == .nothing) {
+            const got = try self.input.readSliceShort(&self.header);
+            if (got == 0) {
+                self.phase = .done;
+                return 0;
+            }
+            if (got < HEADER) return error.Truncated;
         }
-        if (got < HEADER) return error.Truncated;
-        const chunk = try Chunk.read(header, self.phase == .start);
+        self.waiting = .nothing;
+        const chunk = try Chunk.read(self.header, self.phase == .start);
         self.phase = .chunks;
         switch (chunk.kind) {
             .skipped => self.input.discardAll(chunk.len) catch |e| return inputError(e),
@@ -200,7 +216,7 @@ pub const Decompressor = struct {
             },
             .stored => {
                 const size = chunk.len - CHECKSUM;
-                const plain = try self.place(size, 0, direct);
+                const plain = self.place(size, 0, direct) catch |e| return self.wait(.chunk, e);
                 var checksum: [CHECKSUM]u8 = undefined;
                 self.input.readSliceAll(&checksum) catch |e| return inputError(e);
                 self.input.readSliceAll(plain[0..size]) catch |e| return inputError(e);
@@ -219,7 +235,7 @@ pub const Decompressor = struct {
                 const coded = if (borrowed) self.input.peek(chunk.len) catch |e| return inputError(e) else last;
                 const size = try plainSize(coded);
                 try self.checkLimit(size);
-                const plain = try self.place(size, if (borrowed) 0 else chunk.len, direct);
+                const plain = self.place(size, if (borrowed) 0 else chunk.len, direct) catch |e| return self.wait(.chunk, e);
                 _ = try decodeChunk(coded, plain);
                 if (borrowed) self.input.toss(chunk.len);
                 return self.deliver(size, plain.ptr == direct.ptr);
@@ -228,15 +244,24 @@ pub const Decompressor = struct {
         return 0;
     }
 
+    fn wait(self: *Self, what: @FieldType(Self, "waiting"), e: format.DecompressError) format.DecompressError {
+        self.waiting = what;
+        return e;
+    }
+
     fn decodePieces(self: *Self, len: usize) format.DecompressError!usize {
         var pieces: engine.Pieces = .{ .input = self.input, .left = len };
         const size = self.plainFromPieces(&pieces) catch |fault| switch (fault) {
             error.EndOfStream => return error.Truncated,
+            error.PeekTooLarge => {
+                self.left = @intCast(pieces.left);
+                return self.wait(.block, error.PeekTooLarge);
+            },
             error.ReadFailed => return error.ReadFailed,
             else => |e| {
                 self.input.discardAll(pieces.left) catch |end| return inputError(end);
                 return switch (e) {
-                    error.BadBlock, error.ChecksumMismatch, error.PeekTooLarge => |same| same,
+                    error.BadBlock, error.ChecksumMismatch => |same| same,
                     else => |of_block| blockFault(of_block),
                 };
             },
@@ -245,14 +270,17 @@ pub const Decompressor = struct {
     }
 
     fn plainFromPieces(self: *Self, pieces: *engine.Pieces) !usize {
-        const checksum = (try pieces.take(CHECKSUM))[0..CHECKSUM].*;
-        const size = try engine.storedSize(pieces);
-        if (size > PLAIN_MAX) return error.BadBlock;
-        try self.checkLimit(size);
-        const plain = (try self.place(size, 0, ""))[0..size];
+        if (self.waiting != .block) {
+            self.checksum = (try pieces.take(CHECKSUM))[0..CHECKSUM].*;
+            self.size = try engine.storedSize(pieces);
+            if (self.size > PLAIN_MAX) return error.BadBlock;
+            try self.checkLimit(self.size);
+        }
+        const plain = (try self.place(self.size, 0, ""))[0..self.size];
+        self.waiting = .nothing;
         try engine.decodeFrom(pieces, plain);
-        try check(&checksum, plain);
-        return size;
+        try check(&self.checksum, plain);
+        return self.size;
     }
 
     fn checkLimit(self: *const Self, size: usize) format.DecompressError!void {
@@ -279,8 +307,11 @@ pub const Decompressor = struct {
     }
 
     fn stream(r: *std.Io.Reader, w: *std.Io.Writer, limit: std.Io.Limit) std.Io.Reader.StreamError!usize {
-        _ = w;
-        _ = limit;
+        if (r.seek == 0 and r.end == r.buffer.len) {
+            const n = try w.write(limit.slice(r.buffer));
+            r.seek += n;
+            return n;
+        }
         _ = try parent(r).fill("");
         return 0;
     }
@@ -295,6 +326,7 @@ pub const Decompressor = struct {
     fn rebase(r: *std.Io.Reader, capacity: usize) std.Io.Reader.RebaseError!void {
         const self = parent(r);
         if (self.phase == .failed) return error.ReadFailed;
+        r.buffer = &self.buffer;
         if (capacity > r.buffer.len and self.phase != .done) return self.fail(error.PeekTooLarge);
         self.moveUnread();
     }

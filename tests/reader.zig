@@ -193,18 +193,116 @@ test "[edge] - [reader]: a zstd peek of 128 KiB fits at every ring position of a
     try std.testing.expect(decoder.err == null);
 }
 
-test "[edge] - [reader]: a line longer than the buffer is StreamTooLong" {
+test "[edge] - [reader]: a line longer than the buffer is StreamTooLong, and the reader goes on where it was" {
     const allocator = std.testing.allocator;
-    const plain = try allocator.alloc(u8, 300_000);
-    defer allocator.free(plain);
-    @memset(plain, 'x');
-    const stream = try compress(allocator, .gzip, plain);
-    defer allocator.free(stream);
-    const decoder = try allocator.create(zipir.Decompressor(.gzip));
+    const longest = 700_000;
+    const text = try allocator.alloc(u8, longest + 70_000);
+    defer allocator.free(text);
+    var random = std.Random.DefaultPrng.init(31);
+    for (text, 0..) |*byte, i| byte.* = if (i / 130_000 % 2 == 0) "abcdefghijk"[i % 11] else random.random().int(u8) | 128;
+    for ([_]usize{ 0, 9, 60_000 }) |at| text[longest + at] = '\n';
+    inline for (.{ zipir.gzip, zipir.bgzf, zipir.zstd, zipir.lz4, zipir.snappy }) |codec| {
+        const end: usize = if (codec == zipir.zstd) longest else 300_000;
+        const plain = text[longest - end ..];
+        const sixth = plain[5];
+        plain[5] = '\n';
+        defer plain[5] = sixth;
+        const encoder = try allocator.create(codec.Compressor);
+        defer allocator.destroy(encoder);
+        const decoder = try allocator.create(codec.Decompressor);
+        defer allocator.destroy(decoder);
+        const copied = try allocator.alloc(u8, plain.len);
+        defer allocator.free(copied);
+        var turn: usize = 0;
+        for ([_]usize{ 0, 3000, 100_000 }) |flush_every| {
+            var out: std.Io.Writer.Allocating = .init(allocator);
+            defer out.deinit();
+            try encoder.init(&out.writer, .{ .preset = .fast });
+            var written: usize = 0;
+            while (written < plain.len) {
+                const n = if (flush_every == 0) plain.len else @min(flush_every, plain.len - written);
+                try encoder.writer.writeAll(plain[written..][0..n]);
+                if (flush_every == 3000) try encoder.writer.flush();
+                written += n;
+                if (flush_every != 100_000 or written == plain.len) continue;
+                _ = try encoder.finish();
+                try encoder.init(&out.writer, .{ .preset = .fast });
+            }
+            _ = try encoder.finish();
+            var buffer: [9000]u8 = undefined;
+            var input: support.Source = .init(out.written(), buffer[0..if (flush_every == 3000) 40 else 9000], 4000);
+            decoder.init(&input.reader, .{});
+            const r = &decoder.reader;
+            try support.expectBytes(plain[0..6], try r.takeDelimiterInclusive('\n'));
+            var at: usize = 6;
+            while (at <= end) {
+                if (r.takeDelimiterInclusive('\n')) |line| {
+                    try support.expectBytes(plain[at .. end + 1], line);
+                    at = end + 1;
+                } else |e| {
+                    try std.testing.expectEqual(error.StreamTooLong, e);
+                    try std.testing.expectError(error.StreamTooLong, r.peekDelimiterExclusive('\n'));
+                    try std.testing.expect(decoder.err == null);
+                    const held = r.buffered();
+                    try std.testing.expect(held.len >= 65_536);
+                    try support.expectBytes(plain[at..][0..held.len], held);
+                    turn += 1;
+                    const n = switch (turn % 3) {
+                        0 => held.len / 2 + 1,
+                        1 => @min(held.len + 5000, end - at),
+                        else => held.len,
+                    };
+                    if (turn % 3 == 1) try r.readSliceAll(copied[0..n]) else @memcpy(copied[0..n], try r.take(n));
+                    try support.expectBytes(plain[at..][0..n], copied[0..n]);
+                    at += n;
+                }
+            }
+            try support.expectBytes(plain[end + 1 .. end + 10], try r.takeDelimiterInclusive('\n'));
+            try r.discardAll(60_001 - 10);
+            try support.expectBytes(plain[end + 60_001 ..], (try r.takeDelimiter('\n')).?);
+            try std.testing.expectEqual(@as(?[]u8, null), try r.takeDelimiter('\n'));
+
+            input = .init(out.written(), &buffer, 4000);
+            decoder.init(&input.reader, .{});
+            _ = try r.peek(1);
+            const all = r.buffer.len;
+            const held = r.peek(all) catch |e| held: {
+                try std.testing.expectEqual(error.ReadFailed, e);
+                try std.testing.expectEqualStrings("PeekTooLarge", @errorName(decoder.err.?));
+                try std.testing.expect(r.bufferedLen() >= 65_536 and r.bufferedLen() < all);
+                break :held r.buffered();
+            };
+            try support.expectBytes(plain[0..held.len], held);
+        }
+    }
+}
+
+test "[edge] - [reader]: a zstd line longer than the whole buffer is read on, however much of it is taken at a time" {
+    const allocator = std.testing.allocator;
+    const decoder = try allocator.create(zipir.zstd.Decompressor);
     defer allocator.destroy(decoder);
-    var input = std.Io.Reader.fixed(stream);
-    decoder.init(&input, .{});
-    try std.testing.expectError(error.StreamTooLong, decoder.reader.takeDelimiterInclusive('\n'));
+    const block = 1 << 17;
+    const letters = "abcdefghijkl";
+    var stream: [6 + 4 * letters.len]u8 = undefined;
+    stream[0..6].* = "\x28\xb5\x2f\xfd\x00\x38".*;
+    for (letters, 0..) |letter, i| stream[6 + 4 * i ..][0..4].* = .{ if (i + 1 == letters.len) 0x03 else 0x02, 0x00, 0x10, letter };
+    for ([_]usize{ 40_000, 100_000, 131_072, 200_000, 300_000, 1 << 30 }) |most| {
+        var input: std.Io.Reader = .fixed(&stream);
+        decoder.init(&input, .{});
+        const r = &decoder.reader;
+        var at: usize = 0;
+        while (true) {
+            const e = if (r.takeDelimiterInclusive('\n')) |_| error.Line else |e| e;
+            if (e == error.EndOfStream) break;
+            try std.testing.expectEqual(error.StreamTooLong, e);
+            try std.testing.expect(r.bufferedLen() >= block);
+            const taken = try r.take(@min(most, r.bufferedLen()));
+            for ([_]usize{ 0, taken.len / 2, taken.len - 1 }) |k| try std.testing.expectEqual(letters[(at + k) / block], taken[k]);
+            at += taken.len;
+        }
+        try std.testing.expectEqual(letters.len * block, at + r.bufferedLen());
+        try std.testing.expect(decoder.err == null);
+    }
 }
 
 test "[failure] - [reader]: bytes before a fault are delivered, then the fault, which stays" {

@@ -18,7 +18,7 @@ Each of `zipir.gzip`, `zipir.zlib`, `zipir.deflate`, `zipir.zstd`, `zipir.lz4`, 
 
 - `Decompressor`: `init(self, input: *std.Io.Reader, options: DecompressOptions) void`; fields `reader: std.Io.Reader` (the decoded bytes) and `err: ?DecompressError` (the reason for a `ReadFailed`).
 - `DecompressOptions`: `max_output_bytes: u64 = maxInt(u64)`, `trailing_data: enum { reject, leave } = .reject`; gzip adds `max_header_bytes: u64 = 1 << 20`.
-- `DecompressError`: the errors of the format, plus `InputBufferTooSmall` (`trailing_data = .leave` with an input reader whose buffer is under 16 bytes, 28 for BGZF, 4 for zstd and LZ4) and `PeekTooLarge` (a peek larger than the decoded-byte buffer can hold).
+- `DecompressError`: the errors of the format, plus `InputBufferTooSmall` (`trailing_data = .leave` with an input reader whose buffer is under 16 bytes, 28 for BGZF, 4 for zstd and LZ4) and `PeekTooLarge` (a peek larger than the decoded-byte buffer can hold, after which the reader is done). A line longer than that buffer can hold is no such error: `takeDelimiter` and its relatives return `error.StreamTooLong`, as with every `std.Io.Reader`, no byte is lost, and the next read goes on at the start of the line. A line of up to 64 KiB always fits.
 - `Compressor`: `init(self, output: *std.Io.Writer, options: CompressOptions) CompressError!void`; field `writer: std.Io.Writer`; `finish(self) CompressError!u64` returns the number of plain bytes. `writer.flush()` makes everything written so far decodable and hands it to `output`, which the caller flushes itself.
 - `CompressOptions`: `preset: Preset = .even`.
 - `CompressError`: `std.Io.Writer.Error`.

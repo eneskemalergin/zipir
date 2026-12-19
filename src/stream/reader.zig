@@ -2,14 +2,14 @@
 //! `input` for more only when it has none to return. A `Framing` declares `Check`, `DecompressOptions` (with
 //! `trailing_data`), `DecompressError`, `min_input_buffer`, `init`, `header` (true when a stream follows), and
 //! `trailer`; either is undone and run again when it would ask too early, so it changes its `Framing` last. One with
-//! `max_stream_bytes` decodes each stream whole before it is readable (starting one only with room for more, so an
-//! oversized stream fails its limit) and may declare `streamError`, `streamSize` (its packed bytes, asked after each
-//! `header`), `VirtualOffset`, and a `seeking` field (`seek`, `seekUncompressed`, `tell`). An input whose buffer is
-//! under `min_input_buffer` is read through a `Staging` one, which may take bytes past the stream; with `.leave` it is
-//! `InputBufferTooSmall`. `SliceDecoder` decodes one stream, or all of them if the `Framing` has `slice_options`, into
-//! the caller's `output`, which is also the history and must not overlap `input` (asserted), or fails with the
-//! `SliceError`; `output` past the returned length, or after an error, is unspecified. Outputs under `SMALL_OUTPUT`
-//! decode on the stack with the fast loop's room, so running past `output` is reported in stream order.
+//! `max_stream_bytes` decodes each stream whole before it is readable, and starts one only with room for more, so an
+//! oversized one fails its limit; without room the buffer ends at the unread bytes, and std takes it for full. It may
+//! declare `streamError`, `streamSize` (its packed bytes, asked after each `header`), `VirtualOffset`, and `seeking`
+//! (for `seek`, `seekUncompressed`, `tell`). An input with a buffer under `min_input_buffer` is read by a `Staging`
+//! one, which may take bytes past the stream; with `.leave` it is `InputBufferTooSmall`. `SliceDecoder` decodes one
+//! stream, or all if the `Framing` has `slice_options`, into `output`, which is also the history and must not overlap
+//! `input` (asserted); `output` past the returned length, or after an error, is unspecified. Outputs under
+//! `SMALL_OUTPUT` decode on the stack with the fast loop's room, so running past `output` is reported in stream order.
 
 const std = @import("std");
 const engine = @import("../engine/decode.zig");
@@ -162,6 +162,10 @@ pub fn Decompressor(comptime Framing: type) type {
                 .failed => return error.ReadFailed,
                 .header, .body => {},
             }
+            if (whole_streams) {
+                if (r.seek == 0 and r.end == r.buffer.len) return self.fail(error.PeekTooLarge);
+                r.buffer = &self.decoder.buffer;
+            }
             if (r.buffer.len - r.end < min_room) {
                 r.seek -= self.session.rebaseKeeping(r.seek, if (whole_streams) 0 else codes.WINDOW);
                 r.end = self.session.out_pos;
@@ -210,7 +214,10 @@ pub fn Decompressor(comptime Framing: type) type {
                     .done, .failed => unreachable,
                 }
             }
-            if (r.end == start) return if (self.phase == .done) error.EndOfStream else self.fail(error.PeekTooLarge);
+            if (r.end != start) return;
+            if (self.phase == .done) return error.EndOfStream;
+            if (!whole_streams) return self.fail(error.PeekTooLarge);
+            r.buffer = r.buffer[0..r.end];
         }
 
         fn fault(self: *Self, e: DecompressError, start: usize) std.Io.Reader.Error!void {
@@ -255,6 +262,7 @@ pub fn Decompressor(comptime Framing: type) type {
 
         fn rebase(r: *std.Io.Reader, capacity: usize) std.Io.Reader.RebaseError!void {
             const self = parent(r);
+            if (whole_streams) r.buffer = &self.decoder.buffer;
             r.seek -= self.session.rebase(r.seek);
             r.end = self.session.out_pos;
             if (r.buffer.len - r.seek < capacity and self.phase != .done) return self.fail(error.PeekTooLarge);

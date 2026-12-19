@@ -16,6 +16,7 @@ Changes by version, newest first. Before 1.0, a minor version may change the API
 
 - **`Format`** has two new members, `lz4` and `snappy`, so a `switch` that names every format needs both.
 - **`flush` of a zstd compressor** (`zstd.Compressor`): hands its bytes to your output writer and no longer flushes that writer, as in every other format. A program that relied on it calls `flush` on its own writer too.
+- **Lines longer than the buffer** (`bgzf.Decompressor`, `zstd.Decompressor`): `takeDelimiter` and its relatives return `StreamTooLong`, as with gzip and every reader of the standard library, and reading can go on from the start of the line. Before, they returned `ReadFailed` with `PeekTooLarge` in `err`, and the reader was done. A program that caught that case has to catch `StreamTooLong` now.
 - **zstd decoding speed** (`zstd.SliceDecoder`, `zstd.Decompressor`): small items such as arrays, records, and pages decode much faster, and larger data somewhat faster. Decoded bytes, errors, and workspace sizes are the same.
 - **Compression speed** (gzip, zlib, raw DEFLATE, BGZF): `even` compresses faster, and so do streams of up to 1 KiB at every preset. The output is the same.
 - **zstd compression speed** (`zstd.Compressor`): small items compress much faster at every preset, and larger data slightly faster. `fast` and `even` write the same frames as before.
