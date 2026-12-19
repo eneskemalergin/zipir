@@ -26,7 +26,7 @@ To build against a local checkout without editing `build.zig.zon`, run `zig buil
 
 ## Workspaces
 
-A workspace is large, from 11 KB for a slice decoder to 8.8 MB for a zstd decompressor, so allocate it once and reuse it; the [API reference](API#workspace-sizes) has each size. A zstd workspace is touched only as far as a frame or preset needs, so the part a stream does not use costs address space, not memory.
+A workspace is large, from 11 KB for a slice decoder to 8.9 MB for a zstd decompressor, so allocate it once and reuse it; the [API reference](API#workspace-sizes) has each size. A zstd workspace is touched only as far as a frame or preset needs, so the part a stream does not use costs address space, not memory.
 
 `init` sets a workspace up in place and resets it, also after an error. The reader or writer lives inside it, so the workspace must not move while it is in use.
 

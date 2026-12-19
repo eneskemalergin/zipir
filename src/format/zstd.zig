@@ -1,15 +1,15 @@
 //! zstd (RFC 8878). `SliceDecoder.decode` decodes every frame in `input` (skippable ones skipped) into `output`, which
-//! is also the history, accepts any window, and must not overlap `input` (asserted). `Decompressor` is a
-//! `std.Io.Reader` with an 8 MiB window cap (`WindowTooLarge` past it); its workspace holds the cap plus three blocks,
-//! of which a frame touches its own window plus at most two. A `peek` or `fill` of up to 128 KiB always fits.
-//! `Compressor` is a `std.Io.Writer`; `finish` writes the last block and the checksum and returns the plain byte count;
-//! `writer.flush()` hands on the current block. Apart from where `flush` falls, a frame depends only on its bytes and
-//! preset, never on the write sizes: a contiguous request of up to 32 KiB always fits, out of a side buffer when the
-//! open block has no room, and a full block is written only once more bytes come or the frame ends. Without a flush it
-//! takes at most `compressBound` of its length. `init` sets a type up in place and assumes it stays there while
-//! `reader` or `writer` is used; on `ReadFailed`, `err` holds the reason. A nonzero dictionary ID is
-//! `DictionaryUnsupported`; a content checksum is always verified. `output` past the returned length, and all of it
-//! after an error, is unspecified. The window is 512 KiB for `fast`, else 2 MiB.
+//! is also the history, takes windows up to 2 GiB, and must not overlap `input` (asserted).
+//! `Decompressor` is a `std.Io.Reader` with an 8 MiB window cap (`WindowTooLarge` past it); its workspace holds the cap
+//! plus four blocks, of which a frame touches two beside its own window, or three after a far look ahead. A `peek` or
+//! `fill` of up to 128 KiB always fits. `Compressor` is a `std.Io.Writer`; `finish` writes the last block and the
+//! checksum and returns the plain byte count; `writer.flush()` hands on the current block. Apart from where `flush`
+//! falls, a frame depends only on its bytes and preset, never on the write sizes: a contiguous request of up to 32 KiB
+//! always fits, out of a side buffer when the open block has no room, and a full block is written only once more bytes
+//! come or the frame ends. Without a flush it takes at most `compressBound` of its length. `init` sets a type up in
+//! place and assumes it stays there while `reader` or `writer` is used; on `ReadFailed`, `err` holds the reason. A
+//! nonzero dictionary ID is `DictionaryUnsupported`; a content checksum is always verified. `output` past the returned
+//! length, and all of it after an error, is unspecified. The window is 512 KiB for `fast`, else 2 MiB.
 
 const std = @import("std");
 const copy = @import("../kernel/copy.zig");
@@ -46,7 +46,7 @@ const MIN_INPUT = 8;
 pub const Decompressor = struct {
     const Self = @This();
     const WINDOW_MAX: u64 = @as(u64, 1) << MAX_WINDOW_LOG;
-    const PORCH = BLOCK_MAX;
+    const PORCH = 2 * BLOCK_MAX;
     const RING = @max(WINDOW_MAX, BLOCK_MAX) + BLOCK_MAX;
     const END = PORCH + RING + engine.SLACK;
     pub const DecompressOptions = format.DecompressOptions;
@@ -116,20 +116,28 @@ pub const Decompressor = struct {
         self.pos = start;
     }
 
-    fn slide(self: *Self) format.DecompressError!void {
+    fn slide(self: *Self, to: usize) format.DecompressError!void {
         const r = &self.reader;
-        const span = self.ring_end - PORCH - self.frame.block_max;
-        const history_len = @min(self.pos - self.prefix, span);
+        const ring = self.ring_end - self.frame.block_max;
+        const history_len = @min(self.pos - self.prefix, ring - PORCH);
         const keep = @max(history_len, r.end - r.seek);
-        if (keep > span) return error.PeekTooLarge;
+        if (keep > ring - to) return error.PeekTooLarge;
         const from = self.pos - keep;
-        @memmove(self.buffer[PORCH..][0..keep], self.buffer[from..self.pos]);
-        r.seek = r.seek + PORCH - from;
-        r.end = r.end + PORCH - from;
-        self.pos = PORCH + keep;
+        @memmove(self.buffer[to..][0..keep], self.buffer[from..self.pos]);
+        r.seek = r.seek - from + to;
+        r.end = r.end - from + to;
+        self.pos = to + keep;
         self.prefix = self.pos - history_len;
         self.ext_start = self.prefix;
         self.ext_end = self.prefix;
+    }
+
+    fn wraps(self: *const Self) bool {
+        return self.reader.end - self.reader.seek + self.ring_end - self.pos <= PORCH;
+    }
+
+    fn turn(self: *Self) format.DecompressError!void {
+        return if (self.wraps()) self.wrap(self.ring_end - self.pos) else self.slide(0);
     }
 
     fn fill(self: *Self, _: []u8) std.Io.Reader.Error!usize {
@@ -250,14 +258,11 @@ pub const Decompressor = struct {
     fn nextBlock(self: *Self) format.DecompressError!void {
         const src = self.source;
         if (self.pos + self.frame.block_max > self.ring_end) {
-            const gap = self.ring_end - self.pos;
             const rare = self.slid_at == std.math.maxInt(u64) or self.total_out - self.slid_at >= 8 * self.frame.window;
-            if (!rare and gap + self.reader.end - self.reader.seek <= PORCH) {
-                try self.wrap(gap);
-            } else {
-                try self.slide();
+            if (rare and self.wraps()) {
+                try self.slide(PORCH);
                 self.slid_at = self.total_out;
-            }
+            } else try self.turn();
         }
         const head_bytes = src.take(3) catch |e| return inputError(e);
         const block = engine.blockHeader(head_bytes[0..3]);
@@ -316,8 +321,7 @@ pub const Decompressor = struct {
     fn makeRoom(self: *Self, capacity: usize) std.Io.Reader.RebaseError!void {
         self.showAll();
         if (capacity > PORCH) return;
-        const moved = if (self.pos == self.ring_end) self.wrap(0) else self.slide();
-        moved catch |e| return face.fail(self, e);
+        self.turn() catch return;
     }
 };
 
@@ -882,7 +886,7 @@ pub const Compressor = struct {
 
 comptime {
     std.debug.assert(@sizeOf(SliceDecoder) == 26624);
-    std.debug.assert(@sizeOf(Decompressor) == 8808832);
+    std.debug.assert(@sizeOf(Decompressor) == 8939904);
     std.debug.assert(@sizeOf(Compressor) == 5013952);
 }
 

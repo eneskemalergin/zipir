@@ -61,7 +61,7 @@ Every decoder of the DEFLATE family can fail with `Truncated`, `BadHuffman`, `Ba
 
 `zipir.zstd` has the shared shape, with these differences and additions:
 
-- `Decompressor` reads every frame of the input in turn and skips skippable frames. Its window cap is 8 MiB: a frame that declares a larger window is `WindowTooLarge`. The workspace holds the cap plus three blocks, and a frame touches only its own window plus at most two blocks of it, so the cap costs address space, not memory, until a frame needs it. `SliceDecoder` takes any window.
+- `Decompressor` reads every frame of the input in turn and skips skippable frames. Its window cap is 8 MiB: a frame that declares a larger window is `WindowTooLarge`. The workspace holds the cap plus four blocks, and a frame touches only its own window plus two blocks of it, or three when you peek far ahead, so the cap costs address space, not memory, until a frame needs it. `SliceDecoder` takes any window.
 - `DecompressError` adds `InputBufferTooSmall` (`trailing_data = .leave` with an input reader whose buffer is under 8 bytes) and `PeekTooLarge` (a peek over 128 KiB).
 - `SliceDecoder.decode(self, input, output) SliceError!usize` decodes every frame in `input` into `output`, which is also the history, so it takes frames of any window. Its workspace is tables only (26,624 bytes) and may be reused after any result; `SliceError` is `DecompressError` without `ReadFailed`, `InputBufferTooSmall`, and `PeekTooLarge`.
 - `Compressor` writes one frame. `writer.flush()` ends the current block, without restarting the history; `finish` writes the last block and the content checksum. Apart from where `flush` falls, the frame depends only on the bytes and the preset, not on the write sizes, and a contiguous request of up to 32 KiB (`writableSlice`, `writeInt`, `print`) always fits. A larger one fits while the current block still has that much room, or when the block is full, which ends it, so a frame finished right after such a request holds one more, empty block. Otherwise it is `WriteFailed` and the compressor is closed, because ending the block early would make the frame depend on the write sizes. `writeAll` takes any length. Input of at most one block (128 KiB) is written as a single-segment frame with its content size. For longer input, call `pledge(size)` after `init` and before writing: the frame header then records `size`, as a single segment when it fits the preset's window and beside the window otherwise, so a reader such as `SliceDecoder` can size its output from the header. Writing more than `size` or finishing with less is `WriteFailed`, and the compressor is closed. The presets use windows of 512 KiB (`fast`) and 2 MiB (`even` and `dense`). `even` and `dense` write a block as several where its content changes, so a frame can hold more blocks than its size divided by 128 KiB. Each open compressor holds its own workspace of 5,013,952 bytes, so a program that writes many small arrays should finish one and call `init` again for the next rather than keep one compressor per array: a reused compressor writes the same frame as a fresh one.
@@ -102,7 +102,7 @@ Every workspace has a fixed size, checked at compile time, on the supported 64-b
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/workspaces-dark.png">
     <source media="(prefers-color-scheme: light)" srcset="assets/workspaces-light.png">
-    <img alt="Bar chart of the zipir workspace sizes on a log scale, from 10,980 bytes for the gzip, zlib and deflate SliceDecoder to 8,808,832 bytes for zstd.Decompressor." src="assets/workspaces-light.png">
+    <img alt="Bar chart of the zipir workspace sizes on a log scale, from 10,980 bytes for the gzip, zlib and deflate SliceDecoder to 8,939,904 bytes for zstd.Decompressor." src="assets/workspaces-light.png">
   </picture>
 </p>
 <p align="center"><sub><b>Figure 1.</b> Each bar is one workspace's fixed size, on a log scale. The zstd reader and writer hold a window of megabytes, the DEFLATE family a 32 KiB window, its tables and a buffer of decoded bytes, LZ4 and Snappy at most 64 KiB of history or one chunk, and the slice decoders tables only.</sub></p>
@@ -118,7 +118,7 @@ Every workspace has a fixed size, checked at compile time, on the supported 64-b
 | `gzip`, `zlib`, and `deflate` `Compressor`  |    428,632 |
 | `bgzf.BlockEncoder`                         |    428,592 |
 | `bgzf.Compressor`                           |    657,552 |
-| `zstd.Decompressor`                         |  8,808,832 |
+| `zstd.Decompressor`                         |  8,939,904 |
 | `zstd.SliceDecoder`                         |     26,624 |
 | `zstd.Compressor`                           |  5,013,952 |
 | `lz4.Decompressor`                          |    174,432 |
@@ -130,7 +130,7 @@ Every workspace has a fixed size, checked at compile time, on the supported 64-b
 
 - A `SliceEncoder` is as large as the `Compressor` of its format. The `SliceDecoder` and `BlockDecoder` of `lz4` and `snappy` hold nothing.
 - The gzip, zlib, and deflate `SliceDecoder.decode` also use about 16.3 KiB of stack for outputs under 16 KiB, and `dense` in LZ4 and Snappy about 17 KiB while it codes a block.
-- A zstd workspace is touched only as far as a frame or preset needs: a frame's window plus at most two blocks for `zstd.Decompressor`, and one preset's window, block, and tables for `zstd.Compressor`.
+- A zstd workspace is touched only as far as a frame or preset needs: a frame's window plus two or three blocks for `zstd.Decompressor`, and one preset's window, block, and tables for `zstd.Compressor`.
 - A release that changes one of these sizes says so in the changelog.
 
 ## tar

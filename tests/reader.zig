@@ -265,7 +265,7 @@ test "[edge] - [reader]: a line longer than the buffer is StreamTooLong, and the
             input = .init(out.written(), &buffer, 4000);
             decoder.init(&input.reader, .{});
             _ = try r.peek(1);
-            const all = r.buffer.len;
+            const all = @min(r.buffer.len, plain.len);
             const held = r.peek(all) catch |e| held: {
                 try std.testing.expectEqual(error.ReadFailed, e);
                 try std.testing.expectEqualStrings("PeekTooLarge", @errorName(decoder.err.?));
@@ -808,5 +808,37 @@ test "[property] - [reader]: input and output are called about once per buffer, 
             const most = 2 * stream.len / held.len + 8;
             try std.testing.expect(source.calls <= most and sink.calls <= most + 8 and pieces <= most + 8);
         }
+    }
+}
+
+test "[edge] - [reader]: a tiny zstd block behind a full window does not move the window, whatever is unread" {
+    const allocator = std.testing.allocator;
+    const zstd = zipir.zstd;
+    const decoder = try allocator.create(zstd.Decompressor);
+    defer allocator.destroy(decoder);
+    const window = 1 << 23;
+    const tiny = 20_000;
+    var stream: std.ArrayList(u8) = .empty;
+    defer stream.deinit(allocator);
+    try stream.appendSlice(allocator, "\x28\xb5\x2f\xfd\x00\x68");
+    for (0..window >> 17) |_| try stream.appendSlice(allocator, &.{ 0x02, 0x00, 0x10, 'a' });
+    for (0..tiny) |_| try stream.appendSlice(allocator, &.{ 0x0a, 0x00, 0x00, 'b' });
+    try stream.appendSlice(allocator, &.{ 0x0b, 0x00, 0x00, 'c' });
+    for ([_]usize{ 100, 65_536, 131_072 }) |look| {
+        var input: std.Io.Reader = .fixed(stream.items);
+        decoder.init(&input, .{});
+        const r = &decoder.reader;
+        try r.discardAll(window - look / 2);
+        var moves: usize = 0;
+        var left: usize = look / 2 + tiny + 1;
+        while (left > 0) {
+            const before = r.seek;
+            const view = try r.peek(@min(look, left));
+            moves += @intFromBool(r.seek != before);
+            try std.testing.expectEqual(@as(u8, if (left == 1) 'c' else if (left <= tiny + 1) 'b' else 'a'), view[0]);
+            r.toss(1);
+            left -= 1;
+        }
+        try std.testing.expect(moves <= 4);
     }
 }

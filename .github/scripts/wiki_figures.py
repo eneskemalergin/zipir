@@ -193,7 +193,7 @@ def zstd_frame(t):
 
 def workspaces(t):
     import math
-    rows = [("zstd.Decompressor", 8_808_832), ("zstd.Compressor", 5_013_952), ("bgzf.Compressor", 657_552),
+    rows = [("zstd.Decompressor", 8_939_904), ("zstd.Compressor", 5_013_952), ("bgzf.Compressor", 657_552),
             ("gzip/zlib/deflate Compressor", 428_632), ("bgzf.BlockEncoder", 428_592),
             ("snappy.Compressor", 427_776), ("lz4.Compressor", 427_072), ("lz4/snappy BlockEncoder", 262_784),
             ("bgzf.Decompressor", 175_648), ("gzip.Decompressor", 175_296), ("zlib.Decompressor", 175_288),
