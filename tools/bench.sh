@@ -154,7 +154,8 @@ main() {
 
     require_linux_x64
     require_command zebrac taskset jq gzip python3 cmp
-    [[ "$(zebrac --help 2>&1 | awk 'NR==1{print $2}')" == 0.6.2 ]] || die "bench requires zebrac 0.6.2"
+    # 0.6.0 and 0.6.1 count the CPU events of earlier runs too.
+    [[ "$(zebrac --version 2>/dev/null)" =~ ^zebrac\ 0\.(6\.[2-9]|7\.[0-9]+)$ ]] || die "bench requires zebrac 0.6.2 to 0.7.x"
     [[ "$BENCH_CPU" =~ ^[0-9]+$ && "$BENCH_CPU" -lt "$(nproc)" ]] || die "BENCH_CPU must be a CPU number below $(nproc)"
     for tool in "${tools[@]}"; do
         # shellcheck disable=SC2046
