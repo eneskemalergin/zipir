@@ -31,7 +31,25 @@ pub fn take(w: *std.Io.Writer, data: []const []const u8, splat: usize) usize {
     return w.end - start;
 }
 
-pub const Splat = struct {
+pub const closed: std.Io.Writer = .{
+    .vtable = &.{ .drain = std.Io.Writer.failingDrain, .sendFile = std.Io.Writer.failingSendFile, .flush = failingFlush, .rebase = std.Io.Writer.failingRebase },
+    .buffer = &.{},
+    .end = 0,
+};
+
+fn failingFlush(_: *std.Io.Writer) std.Io.Writer.Error!void {
+    return error.WriteFailed;
+}
+
+pub fn each(self: anytype, comptime take_one: fn (@TypeOf(self), []const u8) std.Io.Writer.Error!void, data: []const []const u8, splat: usize) std.Io.Writer.Error!usize {
+    for (data[0 .. data.len - 1]) |bytes| try take_one(self, bytes);
+    var parts: Splat = undefined;
+    parts.init(data[data.len - 1], splat);
+    while (parts.next()) |bytes| try take_one(self, bytes);
+    return std.Io.Writer.countSplat(data, splat);
+}
+
+const Splat = struct {
     pattern: []const u8,
     left: usize,
     run: [4096]u8 align(64),
@@ -89,9 +107,6 @@ pub fn Compressor(comptime Framing: type) type {
         writer: std.Io.Writer,
         encoder: encode.Encoder,
         check: Check,
-        phase: Phase,
-
-        const Phase = enum { open, closed };
 
         const vtable: std.Io.Writer.VTable = .{
             .drain = drain,
@@ -100,17 +115,15 @@ pub fn Compressor(comptime Framing: type) type {
         };
 
         pub fn init(self: *Self, output: *std.Io.Writer, options: CompressOptions) CompressError!void {
-            self.phase = .closed;
-            self.writer = .failing;
+            self.close();
             self.encoder.begin(output, options.preset, false);
             self.check = Check.init();
             try Framing.header(output, options.preset);
             self.writer = .{ .vtable = &vtable, .buffer = self.encoder.windowSpace(), .end = 0 };
-            self.phase = .open;
         }
 
         pub fn finish(self: *Self) CompressError!u64 {
-            if (self.phase != .open) return error.WriteFailed;
+            if (self.writer.vtable != &vtable) return error.WriteFailed;
             errdefer self.close();
             const w = &self.writer;
             if (w.end > WINDOW) try self.codeWindow();
@@ -122,8 +135,7 @@ pub fn Compressor(comptime Framing: type) type {
         }
 
         fn close(self: *Self) void {
-            self.phase = .closed;
-            self.writer = .failing;
+            self.writer = closed;
         }
 
         fn parent(w: *std.Io.Writer) *Self {
@@ -141,7 +153,6 @@ pub fn Compressor(comptime Framing: type) type {
 
         fn drain(w: *std.Io.Writer, data: []const []const u8, splat: usize) CompressError!usize {
             const self = parent(w);
-            if (self.phase != .open) return error.WriteFailed;
             errdefer self.close();
             const consumed = take(w, data, splat);
             if (w.end > WINDOW) try self.codeWindow();
@@ -150,7 +161,6 @@ pub fn Compressor(comptime Framing: type) type {
 
         fn rebase(w: *std.Io.Writer, preserve: usize, capacity: usize) CompressError!void {
             const self = parent(w);
-            if (self.phase != .open) return error.WriteFailed;
             if (w.buffer.len - w.end >= capacity) return;
             if (w.end <= WINDOW or w.end - WINDOW < preserve) return error.WriteFailed;
             errdefer self.close();
@@ -160,7 +170,6 @@ pub fn Compressor(comptime Framing: type) type {
 
         fn flush(w: *std.Io.Writer) CompressError!void {
             const self = parent(w);
-            if (self.phase != .open) return error.WriteFailed;
             errdefer self.close();
             if (w.end > WINDOW) try self.codeWindow();
             try self.encoder.codeWindow(Check, &self.check, w.end, 0, true, false, false);

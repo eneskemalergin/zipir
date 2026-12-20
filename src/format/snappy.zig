@@ -352,7 +352,6 @@ pub const Compressor = struct {
     writer: std.Io.Writer,
     output: *std.Io.Writer,
     options: format.CompressOptions,
-    open: bool,
     total: u64,
     coded: [HEADER + CHECKSUM + encode.blockBound(PLAIN_MAX)]u8,
     plain: [PLAIN_MAX + ASKED_MAX]u8 align(64),
@@ -364,22 +363,20 @@ pub const Compressor = struct {
         self.writer = .{ .vtable = &vtable, .buffer = self.plain[0..PLAIN_MAX], .end = 0 };
         self.output = output;
         self.options = options;
-        self.open = true;
         self.total = 0;
         errdefer self.close();
         try output.writeAll(START);
     }
 
     pub fn finish(self: *Compressor) format.CompressError!u64 {
-        if (!self.open) return error.WriteFailed;
+        if (self.writer.vtable != &vtable) return error.WriteFailed;
         defer self.close();
         try self.writeAll();
         return self.total;
     }
 
     fn close(self: *Compressor) void {
-        self.open = false;
-        self.writer = .failing;
+        self.writer = stream_writer.closed;
     }
 
     fn parent(w: *std.Io.Writer) *Compressor {
@@ -420,18 +417,12 @@ pub const Compressor = struct {
 
     fn drain(w: *std.Io.Writer, data: []const []const u8, splat: usize) format.CompressError!usize {
         const self = parent(w);
-        if (!self.open) return error.WriteFailed;
         errdefer self.close();
         try self.writeFull();
-        var consumed: usize = 0;
-        for (data[0 .. data.len - 1]) |bytes| consumed += try self.take(bytes);
-        var parts: stream_writer.Splat = undefined;
-        parts.init(data[data.len - 1], splat);
-        while (parts.next()) |bytes| consumed += try self.take(bytes);
-        return consumed;
+        return stream_writer.each(self, take, data, splat);
     }
 
-    fn take(self: *Compressor, bytes: []const u8) format.CompressError!usize {
+    fn take(self: *Compressor, bytes: []const u8) format.CompressError!void {
         const w = &self.writer;
         var rest = bytes;
         while (rest.len > 0) {
@@ -445,12 +436,10 @@ pub const Compressor = struct {
             }
             rest = rest[n..];
         }
-        return bytes.len;
     }
 
     fn rebase(w: *std.Io.Writer, preserve: usize, capacity: usize) format.CompressError!void {
         const self = parent(w);
-        if (!self.open) return error.WriteFailed;
         if (w.buffer.len - w.end >= capacity) return;
         if (preserve > 0 or capacity > ASKED_MAX) return error.WriteFailed;
         errdefer self.close();
@@ -460,7 +449,6 @@ pub const Compressor = struct {
 
     fn flush(w: *std.Io.Writer) format.CompressError!void {
         const self = parent(w);
-        if (!self.open) return error.WriteFailed;
         errdefer self.close();
         try self.writeAll();
     }

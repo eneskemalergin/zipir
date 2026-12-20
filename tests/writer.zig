@@ -340,27 +340,48 @@ test "[integration] - [writer]: flush and finish hand every byte on and leave fl
     }
 }
 
-test "[failure] - [writer]: the writer fails after finish and after a failed output" {
-    const encoder = try std.testing.allocator.create(zipir.Compressor(.gzip));
-    defer std.testing.allocator.destroy(encoder);
-    var discard: std.Io.Writer.Discarding = .init(&.{});
-    try encoder.init(&discard.writer, .{});
-    try encoder.writer.writeAll("abc");
-    try std.testing.expectEqual(@as(u64, 3), try encoder.finish());
-    try std.testing.expectError(error.WriteFailed, encoder.writer.writeAll("more"));
-    try std.testing.expectError(error.WriteFailed, encoder.finish());
-    var small: [12]u8 = undefined;
-    var fixed = std.Io.Writer.fixed(&small);
-    try encoder.init(&fixed, .{});
+test "[failure] - [writer]: every call fails after finish and after a failed output, until the next init, in every format" {
+    const allocator = std.testing.allocator;
     var random = std.Random.DefaultPrng.init(5);
-    var noise: [70_000]u8 = undefined;
-    random.fill(&noise);
-    encoder.writer.writeAll(&noise) catch {};
-    try std.testing.expectError(error.WriteFailed, encoder.finish());
-    try std.testing.expectError(error.WriteFailed, encoder.writer.writeAll("x"));
-    try encoder.init(&discard.writer, .{});
-    try encoder.writer.writeAll("again");
-    try std.testing.expectEqual(@as(u64, 5), try encoder.finish());
+    const noise = try allocator.alloc(u8, 400_000);
+    defer allocator.free(noise);
+    random.fill(noise);
+    inline for (.{ zipir.gzip, zipir.zlib, zipir.deflate, zipir.bgzf, zipir.zstd, zipir.lz4, zipir.snappy }) |Codec| {
+        const encoder = try allocator.create(Codec.Compressor);
+        defer allocator.destroy(encoder);
+        const w = &encoder.writer;
+        for ([_]bool{ true, false, true }) |whole| {
+            var stream: [70_000]u8 = undefined;
+            var output = std.Io.Writer.fixed(stream[0..if (whole) 200 else 30]);
+            try encoder.init(&output, .{});
+            if (whole) {
+                try w.writeAll("abc");
+                _ = try encoder.finish();
+            } else try std.testing.expectError(error.WriteFailed, w.writeAll(noise));
+            const end = output.end;
+            output.buffer = &stream;
+            for (0..2) |_| {
+                try std.testing.expectError(error.WriteFailed, w.flush());
+                try std.testing.expectError(error.WriteFailed, w.writeAll("more"));
+                try std.testing.expectError(error.WriteFailed, w.writableSlice(1));
+                try std.testing.expectError(error.WriteFailed, encoder.finish());
+            }
+            try std.testing.expectEqual(end, output.end);
+        }
+        var room: [200]u8 = undefined;
+        var output = std.Io.Writer.fixed(&room);
+        try encoder.init(&output, .{});
+        try w.writeAll("abc");
+        const end = output.end;
+        var full = std.Io.Writer.fixed(&.{});
+        if (encoder.init(&full, .{})) |_| try std.testing.expectError(error.WriteFailed, encoder.finish()) else |e| {
+            try std.testing.expectEqual(error.WriteFailed, e);
+            full.buffer = room[end..];
+            try std.testing.expectError(error.WriteFailed, w.flush());
+            try std.testing.expectError(error.WriteFailed, encoder.finish());
+        }
+        try std.testing.expectEqual(end, output.end);
+    }
 }
 
 test "[property] - [writer]: BGZF output depends only on the bytes, and its errors are named" {

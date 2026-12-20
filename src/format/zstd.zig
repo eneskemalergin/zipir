@@ -447,7 +447,6 @@ pub const Compressor = struct {
     writer: std.Io.Writer,
     output: *std.Io.Writer,
     preset: Preset,
-    open: bool,
     header_written: bool,
     entropy: zenc.Entropy,
     rep: [3]u32,
@@ -480,7 +479,6 @@ pub const Compressor = struct {
     pub fn init(self: *Compressor, output: *std.Io.Writer, options: format.CompressOptions) format.CompressError!void {
         self.output = output;
         self.preset = options.preset;
-        self.open = true;
         self.header_written = false;
         self.entropy.huf_valid = false;
         self.entropy.started = false;
@@ -507,12 +505,12 @@ pub const Compressor = struct {
     }
 
     pub fn pledge(self: *Compressor, size: u64) void {
-        std.debug.assert(self.open and !self.header_written and self.writer.end == 0);
+        std.debug.assert(self.writer.vtable == &vtable and !self.header_written and self.writer.end == 0);
         self.pledged = size;
     }
 
     pub fn finish(self: *Compressor) format.CompressError!u64 {
-        if (!self.open) return error.WriteFailed;
+        if (self.writer.vtable != &vtable) return error.WriteFailed;
         errdefer self.close();
         try self.absorb();
         try self.compressPending(true);
@@ -526,8 +524,7 @@ pub const Compressor = struct {
     }
 
     fn close(self: *Compressor) void {
-        self.open = false;
-        self.writer = .failing;
+        self.writer = stream_writer.closed;
     }
 
     fn parent(w: *std.Io.Writer) *Compressor {
@@ -664,10 +661,7 @@ pub const Compressor = struct {
         if (n == 0 and !last) return;
         if (self.pledged != UNPLEDGED) {
             const after = self.total + n;
-            if (after > self.pledged or (last and after != self.pledged)) {
-                self.close();
-                return error.WriteFailed;
-            }
+            if (after > self.pledged or (last and after != self.pledged)) return error.WriteFailed;
         }
         const first = !self.header_written;
         const single = first and last;
@@ -825,18 +819,12 @@ pub const Compressor = struct {
 
     fn drain(w: *std.Io.Writer, data: []const []const u8, splat: usize) format.CompressError!usize {
         const self = parent(w);
-        if (!self.open) return error.WriteFailed;
         errdefer self.close();
         try self.absorb();
-        var consumed: usize = 0;
-        for (data[0 .. data.len - 1]) |bytes| consumed += try self.take(bytes);
-        var parts: stream_writer.Splat = undefined;
-        parts.init(data[data.len - 1], splat);
-        while (parts.next()) |bytes| consumed += try self.take(bytes);
-        return consumed;
+        return stream_writer.each(self, take, data, splat);
     }
 
-    fn take(self: *Compressor, bytes: []const u8) format.CompressError!usize {
+    fn take(self: *Compressor, bytes: []const u8) format.CompressError!void {
         const w = &self.writer;
         var rest = bytes;
         while (rest.len > 0) {
@@ -846,17 +834,17 @@ pub const Compressor = struct {
             w.end += n;
             rest = rest[n..];
         }
-        return bytes.len;
     }
 
     fn rebase(w: *std.Io.Writer, preserve: usize, capacity: usize) format.CompressError!void {
         const self = parent(w);
-        if (!self.open) return error.WriteFailed;
         if (w.buffer.len - w.end >= capacity) return;
         if (preserve > 0 or capacity > BLOCK_MAX) return error.WriteFailed;
-        errdefer self.close();
-        try self.absorb();
-        if (w.end == w.buffer.len and capacity > CARRY_MAX) try self.compressPending(false);
+        {
+            errdefer self.close();
+            try self.absorb();
+            if (w.end == w.buffer.len and capacity > CARRY_MAX) try self.compressPending(false);
+        }
         if (w.buffer.len - w.end >= capacity) return;
         if (capacity > CARRY_MAX) return error.WriteFailed;
         self.carried = @intCast(w.end);
@@ -872,12 +860,11 @@ pub const Compressor = struct {
         self.carrying = false;
         w.buffer = self.ring[self.block_start - self.prefix_base ..][0..BLOCK_MAX];
         w.end = self.carried;
-        _ = try self.take(self.carry[0..n]);
+        try self.take(self.carry[0..n]);
     }
 
     fn flush(w: *std.Io.Writer) format.CompressError!void {
         const self = parent(w);
-        if (!self.open) return error.WriteFailed;
         errdefer self.close();
         try self.absorb();
         try self.compressPending(false);

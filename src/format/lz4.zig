@@ -167,7 +167,6 @@ pub const Compressor = struct {
     writer: std.Io.Writer,
     output: *std.Io.Writer,
     options: format.CompressOptions,
-    open: bool,
     begun: bool,
     total: u64,
     oldest: usize,
@@ -196,13 +195,12 @@ pub const Compressor = struct {
         if (options.checksum) flags |= 4;
         const sum: u8 = @truncate(Xxh32.hash(&.{ flags, 0x40 }) >> 8);
         try output.writeAll(&(std.mem.toBytes(std.mem.nativeToLittle(u32, MAGIC)) ++ [_]u8{ flags, 0x40, sum }));
-        self.open = true;
         self.writer = .{ .vtable = &vtable, .buffer = &.{}, .end = 0 };
         self.offer();
     }
 
     pub fn finish(self: *Self) format.CompressError!u64 {
-        if (!self.open) return error.WriteFailed;
+        if (self.writer.vtable != &vtable) return error.WriteFailed;
         errdefer self.close();
         while (self.writer.end != 0) try self.codePending(true);
         try self.output.writeInt(u32, 0, .little);
@@ -212,8 +210,7 @@ pub const Compressor = struct {
     }
 
     fn close(self: *Self) void {
-        self.open = false;
-        self.writer = .failing;
+        self.writer = stream_writer.closed;
     }
 
     fn parent(w: *std.Io.Writer) *Self {
@@ -274,7 +271,7 @@ pub const Compressor = struct {
         self.offer();
     }
 
-    fn take(self: *Self, bytes: []const u8) format.CompressError!usize {
+    fn take(self: *Self, bytes: []const u8) format.CompressError!void {
         const w = &self.writer;
         var rest = bytes;
         while (rest.len != 0) {
@@ -291,32 +288,23 @@ pub const Compressor = struct {
                 rest = rest[n..];
             }
         }
-        return bytes.len;
     }
 
     fn drain(w: *std.Io.Writer, data: []const []const u8, splat: usize) format.CompressError!usize {
         const self = parent(w);
-        if (!self.open) return error.WriteFailed;
         errdefer self.close();
-        var taken: usize = 0;
-        for (data[0 .. data.len - 1]) |bytes| taken += try self.take(bytes);
-        var parts: stream_writer.Splat = undefined;
-        parts.init(data[data.len - 1], splat);
-        while (parts.next()) |bytes| taken += try self.take(bytes);
-        self.offer();
-        return taken;
+        defer self.offer();
+        return stream_writer.each(self, take, data, splat);
     }
 
     fn flush(w: *std.Io.Writer) format.CompressError!void {
         const self = parent(w);
-        if (!self.open) return error.WriteFailed;
         errdefer self.close();
         while (w.end != 0) try self.codePending(false);
     }
 
     fn rebase(w: *std.Io.Writer, preserve: usize, capacity: usize) format.CompressError!void {
         const self = parent(w);
-        if (!self.open) return error.WriteFailed;
         if (w.buffer.len - w.end >= capacity) return;
         if (preserve != 0) return error.WriteFailed;
         const first = !self.begun and self.options.preset != .fast;

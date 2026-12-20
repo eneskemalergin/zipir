@@ -321,12 +321,11 @@ pub const Compressor = struct {
     }
 
     pub fn finish(self: *Compressor) std.Io.Writer.Error!Totals {
-        if (self.err != null) return error.WriteFailed;
-        errdefer self.writer = .failing;
+        if (self.writer.vtable != &vtable) return error.WriteFailed;
         try self.endBlock();
         self.out.writeAll(&EOF_MARKER) catch return self.fail(error.WriteFailed);
         self.compressed += EOF_MARKER.len;
-        self.writer = .failing;
+        self.writer = stream_writer.closed;
         return .{ .uncompressed = self.uncompressed, .compressed = self.compressed };
     }
 
@@ -336,7 +335,7 @@ pub const Compressor = struct {
 
     fn fail(self: *Compressor, err: CompressError) error{WriteFailed} {
         self.err = err;
-        self.writer = .failing;
+        self.writer = stream_writer.closed;
         return error.WriteFailed;
     }
 

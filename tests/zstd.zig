@@ -347,7 +347,7 @@ test "[failure] - [zstd round trip]: writing past a pledged size or finishing sh
     try expectSlice(empty, "");
 }
 
-test "[failure] - [zstd round trip]: a contiguous request over 32 KiB fits only where the block has room, else it is WriteFailed and closes the compressor" {
+test "[failure] - [zstd round trip]: a contiguous request over 32 KiB fits only where the block has room, else it is WriteFailed and changes nothing" {
     const allocator = std.testing.allocator;
     const plain = try makePlain(allocator, 300_000);
     defer allocator.free(plain);
@@ -359,8 +359,10 @@ test "[failure] - [zstd round trip]: a contiguous request over 32 KiB fits only 
     const roomy = try encoder.writer.writableSlice(40_000);
     @memcpy(roomy, plain[0..40_000]);
     try encoder.writer.writeAll(plain[40_000..100_000]);
-    try std.testing.expectError(error.WriteFailed, encoder.writer.writableSlice(40_000));
-    try std.testing.expectError(error.WriteFailed, encoder.finish());
+    for ([_]usize{ 40_000, 131_072, 200_000 }) |len| try std.testing.expectError(error.WriteFailed, encoder.writer.writableSlice(len));
+    try encoder.writer.writeAll(plain[100_000..]);
+    _ = try encoder.finish();
+    try expectSlice(out.written(), plain);
     out.clearRetainingCapacity();
     try encoder.init(&out.writer, .{ .preset = .even });
     try encoder.writer.writeAll(plain[0..131_072]);

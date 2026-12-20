@@ -194,7 +194,7 @@ def zstd_frame(t):
 def workspaces(t):
     import math
     rows = [("zstd.Decompressor", 8_939_904), ("zstd.Compressor", 5_013_952), ("bgzf.Compressor", 657_552),
-            ("gzip/zlib/deflate Compressor", 428_632), ("bgzf.BlockEncoder", 428_592),
+            ("gzip/zlib Compressor", 428_632), ("deflate.Compressor", 428_624), ("bgzf.BlockEncoder", 428_592),
             ("snappy.Compressor", 427_776), ("lz4.Compressor", 427_072), ("lz4/snappy BlockEncoder", 262_784),
             ("bgzf.Decompressor", 175_648), ("gzip.Decompressor", 175_296), ("zlib.Decompressor", 175_288),
             ("deflate.Decompressor", 175_280), ("lz4.Decompressor", 174_432), ("snappy.Decompressor", 146_240),
