@@ -1,13 +1,14 @@
-//! Streaming tar (ustar, pax, GNU). `Reader(Visitor)` is a `std.Io.Writer` that calls
-//! `entry(*Visitor, Entry) !Action`, then `data(*Visitor, []const u8) !void` when `entry` returned `.read`, then
-//! `entryEnd(*Visitor) !void`; the archive ends at its first zero block, as in GNU tar. `Writer(Source)` is a
-//! `std.Io.Reader` over `next(*Source) !?Entry` and `data(*Source) *std.Io.Reader`, of which exactly `Entry.size`
-//! bytes are read (`SourceTooShort` otherwise); every header gets `options.mtime`, so the same entries give the same
-//! bytes. After `WriteFailed` or `ReadFailed`, `finish` returns the cause.
-//! `Entry.name` and `link_name` borrow the caller's `Names` until the next entry; over `MAX_NAME` is `NameTooLong`.
-//! `Entry.size` is 0 for kinds that never carry data, whatever the header claims. The reader's writer has no buffer:
-//! feed a plain file from its reader's buffer (`peekGreedy`, then `toss`). `isHeader` accepts a block that is not all
-//! zeros and whose checksum is right; pre-POSIX headers have no magic, so it is not checked.
+//! Streaming tar (ustar, pax, GNU). `Reader(Visitor)` is a `std.Io.Writer` that calls `entry(*Visitor, Entry) !Action`,
+//! then `data(*Visitor, []const u8) !void` when `entry` returned `.read`, then `entryEnd(*Visitor) !void`; the archive
+//! ends at its first zero block, as in GNU tar. `Writer(Source)` is a `std.Io.Reader` over `next(*Source) !?Entry` and
+//! `data(*Source) *std.Io.Reader`, of which exactly `Entry.size` bytes are read (`SourceTooShort` otherwise); every
+//! entry's header gets `options.mtime`, so the same entries give the same bytes. `finish` returns the cause of a
+//! `WriteFailed` or `ReadFailed`. `Entry.name` and `link_name` borrow
+//! the caller's `Names` until the next entry; what they cannot hold is `NameTooLong`, and so is a name over `MAX_NAME`
+//! in a `Writer`. `Entry.size` is 0 for kinds that never carry data, whatever the header claims. The reader's writer
+//! has no buffer, but lends a block's room to whoever asks for it, so that a file's reader can be pumped into it.
+//! `isHeader` accepts a block that is not all zeros and whose checksum is right; pre-POSIX headers have no magic, so it
+//! is not checked.
 
 const std = @import("std");
 
@@ -36,7 +37,8 @@ pub fn Reader(comptime Visitor: type) type {
 
         pub const ReadError = Error || VisitorError(Visitor);
 
-        writer: std.Io.Writer = .{ .vtable = &.{ .drain = drain }, .buffer = &.{} },
+        writer: std.Io.Writer = .{ .vtable = &.{ .drain = drain, .rebase = rebase }, .buffer = &.{} },
+        held: [BLOCK]u8 = undefined,
         visitor: *Visitor,
         names: Names,
         failure: ?ReadError = null,
@@ -59,7 +61,7 @@ pub fn Reader(comptime Visitor: type) type {
         }
 
         pub fn finish(self: *Self) ReadError!Summary {
-            if (self.failure) |err| return err;
+            self.release() catch return self.failure.?;
             switch (self.section) {
                 .header => if (self.block_len != 0 or self.pending) return error.Truncated,
                 .end, .after_end => {},
@@ -70,18 +72,32 @@ pub fn Reader(comptime Visitor: type) type {
 
         fn drain(w: *std.Io.Writer, data: []const []const u8, splat: usize) std.Io.Writer.Error!usize {
             const self: *Self = @alignCast(@fieldParentPtr("writer", w));
-            if (self.failure != null) return error.WriteFailed;
-            var total: usize = 0;
-            for (data, 0..) |bytes, i| {
-                for (0..if (i + 1 == data.len) splat else 1) |_| {
-                    self.feed(bytes) catch |err| {
-                        self.failure = err;
-                        return error.WriteFailed;
-                    };
-                    total += bytes.len;
-                }
-            }
-            return total;
+            try self.release();
+            for (data[0 .. data.len - 1]) |bytes| try self.accept(bytes);
+            for (0..splat) |_| try self.accept(data[data.len - 1]);
+            return std.Io.Writer.countSplat(data, splat);
+        }
+
+        fn rebase(w: *std.Io.Writer, preserve: usize, capacity: usize) std.Io.Writer.Error!void {
+            const self: *Self = @alignCast(@fieldParentPtr("writer", w));
+            try self.release();
+            if (preserve != 0 or capacity > BLOCK) return error.WriteFailed;
+            w.buffer = &self.held;
+        }
+
+        fn release(self: *Self) std.Io.Writer.Error!void {
+            const w = &self.writer;
+            defer w.end = 0;
+            try self.accept(w.buffered());
+        }
+
+        fn accept(self: *Self, bytes: []const u8) std.Io.Writer.Error!void {
+            if (self.failure == null) self.feed(bytes) catch |err| {
+                self.failure = err;
+            };
+            if (self.failure == null) return;
+            self.writer.buffer = &.{};
+            return error.WriteFailed;
         }
 
         fn feed(self: *Self, input: []const u8) ReadError!void {

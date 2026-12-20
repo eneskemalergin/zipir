@@ -136,6 +136,32 @@ test "[integration] - [tar reader]: an archive written through the gzip decoder 
     try std.testing.expectEqualStrings(direct.transcript, visitor.out.buffered());
 }
 
+test "[integration] - [tar reader]: a plain archive is pumped in by its file's own reader, with a buffer of any size" {
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(io, .{ .sub_path = "a.tar", .data = GNU });
+    const file = try tmp.dir.openFile(io, "a.tar", .{});
+    defer file.close(io);
+    var storage: [8192]u8 = undefined;
+    const direct = try transcribe(GNU, GNU.len, &storage);
+    var buffer: [4096]u8 = undefined;
+    for ([_]usize{ 0, 1, 100, 512, 4096 }) |held| {
+        for ([_]bool{ false, true }) |streaming| {
+            var source = if (streaming) file.readerStreaming(io, buffer[0..held]) else file.reader(io, buffer[0..held]);
+            if (streaming and held != 0) continue;
+            var other: [8192]u8 = undefined;
+            var visitor: Transcript = .{ .out = .fixed(&other) };
+            var name: [256]u8 = undefined;
+            var link: [256]u8 = undefined;
+            var reader: tar.Reader(Transcript) = .init(&visitor, .{ .name = &name, .link = &link });
+            _ = try source.interface.streamRemaining(&reader.writer);
+            try std.testing.expectEqual(direct.summary, try reader.finish());
+            try std.testing.expectEqualStrings(direct.transcript, visitor.out.buffered());
+        }
+    }
+}
+
 test "[property] - [tar reader]: every split of the input gives the same visitor calls" {
     var storage: [8192]u8 = undefined;
     var expected_storage: [8192]u8 = undefined;
@@ -324,6 +350,16 @@ test "[failure] - [tar reader]: a visitor's error stops the stream and is return
     try std.testing.expectError(error.WriteFailed, support.decompressAll(decompressor, &source, &reader.writer, .{}));
     try std.testing.expectError(error.Stop, reader.finish());
     try std.testing.expectError(error.WriteFailed, reader.writer.writeAll("more"));
+    visitor.out.end = 0;
+    reader = .init(&visitor, .{ .name = &name, .link = &link });
+    var at: usize = 0;
+    const failed = while (at < GNU.len) : (at += 100) {
+        const room = reader.writer.writableSlice(100) catch |e| break e;
+        @memcpy(room, GNU[at..][0..100]);
+    } else error.Whole;
+    try std.testing.expectEqual(error.WriteFailed, failed);
+    try std.testing.expectError(error.WriteFailed, reader.writer.writeAll("x"));
+    try std.testing.expectError(error.Stop, reader.finish());
 }
 
 test "[property] - [tar reader]: bounded bit flips end in success or a documented error" {
