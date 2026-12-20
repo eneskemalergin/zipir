@@ -288,6 +288,11 @@ test "[failure] - [tar reader]: checksums, numbers, sparse entries, and names th
     try std.testing.expectError(error.BadNumber, transcribe(&archive, 512, &storage));
     header(archive[0..512], "sparse", 'S', "00000000000");
     try std.testing.expectError(error.UnsupportedEntry, transcribe(&archive, 512, &storage));
+    for ([_][]const u8{ "22 GNU.sparse.major=1\n", "9 path=x\n27 GNU.sparse.size=1048576\n" }) |records| {
+        try std.testing.expectError(error.UnsupportedEntry, transcribe(&try paxFile(records), 512, &storage));
+    }
+    const others = try transcribe(&try paxFile("38 LIBARCHIVE.creationtime=1700000000\n19 GNU.sparsely=no\n13 path=long\n"), 512, &storage);
+    try std.testing.expect(std.mem.find(u8, others.transcript, " long|") != null);
     var name: [100]u8 = undefined;
     var link: [100]u8 = undefined;
     for ([_][]const u8{ GNU, PAX, USTAR }) |fixture| {

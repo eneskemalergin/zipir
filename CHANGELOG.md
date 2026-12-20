@@ -37,6 +37,7 @@ Changes by version, newest first. Before 1.0, a minor version may change the API
 - **One index builder for several files** (`bgzf.IndexBuilder`): the compressor's `init` empties it. Before, the second index held the entries of the first.
 - **tar archives that ended early** (`tar.Writer`): a source whose `next` fails with `EndOfStream` or `WriteFailed` is reported. Before, the archive ended there without its end blocks, and nothing said so.
 - **Plain tar files** (`tar.Reader`): the file's own reader can be pumped into it with `streamRemaining`. Before, that hung.
+- **Sparse files in pax archives** (`tar.Reader`, `zipir tar list`): are `UnsupportedEntry`, as those in GNU tar's own format are. Before, the packed pieces were read as if they were the file, with the wrong size and often a wrong name, and nothing said so.
 - **Big-endian CPUs**, such as s390x: building zipir for one stops with an error. Earlier versions built there without a word and wrote damaged files. No released binary is for such a CPU.
 - **BGZF blocks that are too large** (`bgzf.BlockEncoder.compressBlock`): more than `BLOCK_INPUT` (65,280) bytes is the error `BlockTooLarge`. Before, a release build wrote a damaged block when such data did not compress, and said nothing. The call can now fail, so it needs a `try` or a `catch`.
 

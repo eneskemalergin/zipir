@@ -145,7 +145,8 @@ Parquet, Avro, ORC and many key-value stores hold bare blocks, which begin with 
 
 ## tar
 
-- Reads ustar, pax (`path`, `linkpath`, `size`), GNU long names and link targets, GNU base-256 numbers, and pre-POSIX archives, which store directories as regular-file entries ending in `/` and are read back as directories.
+- Reads ustar, pax (`path`, `linkpath`, `size`), GNU long names and link targets, GNU base-256 numbers, and pre-POSIX archives, which store directories as regular-file entries ending in `/` and are read back as directories. Global pax headers are skipped, and so are the pax times: an entry's time is the one in its ustar header.
+- A sparse file, as GNU tar's `--sparse` stores it in its own format or in pax, is `UnsupportedEntry`. A hard link has a target and never data.
 - The archive ends at its first zero block, as GNU tar reads it; later bytes are ignored. A missing end is reported by `Summary.end_marker`.
 - Names and link targets are bounded by the caller's `Names` buffers (`NameTooLong`).
 - Writes ustar, with a GNU long-name header for a name or link target that does not fit ustar's fields and a base-256 size of 8 GiB or more. Names longer than `MAX_NAME` (4095 bytes) are `NameTooLong`.

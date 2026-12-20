@@ -260,6 +260,7 @@ pub fn Reader(comptime Visitor: type) type {
                         m.key_len += 1;
                         return;
                     }
+                    if (m.key_len >= SPARSE.len and std.mem.eql(u8, &m.key, SPARSE)) return error.UnsupportedEntry;
                     m.target = if (m.key_len > m.key.len) .other else paxTarget(m.key[0..m.key_len]);
                     m.len = 0;
                     m.value = 0;
@@ -454,7 +455,7 @@ const Meta = struct {
     length: u64 = 0,
     digits: u8 = 0,
     used: u64 = 0,
-    key: [8]u8 = undefined,
+    key: [SPARSE.len]u8 = undefined,
     key_len: usize = 0,
     target: PaxTarget = .other,
     value: u64 = 0,
@@ -475,6 +476,8 @@ const Meta = struct {
         self.len += 1;
     }
 };
+
+const SPARSE = "GNU.sparse.";
 
 const PaxTarget = enum { path, linkpath, size, other };
 
