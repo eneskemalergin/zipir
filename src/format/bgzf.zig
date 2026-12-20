@@ -1,15 +1,15 @@
-//! BGZF (SAM specification 4.1). `Decompressor` makes a block's bytes readable only after its sizes, CRC-32, and ISIZE
-//! are checked and caps a block at 65536 bytes. Over a `std.Io.File.Reader` it seeks by virtual offset (`seek`; one
-//! that is not a block start, or past its block, is `BadVirtualOffset`) or by `.gzi` entries (`seekUncompressed`; past
-//! the end it stays at the end). `tell` gives the next byte's virtual offset from the input position at `init` or
-//! `seek` (between blocks, the next with data, as `bgzf_tell`); a peek over 16 blocks with data loses earlier ones
-//! (`PositionUnavailable`). `Compressor` stages two blocks plus 32 KiB, so `.lines` ends blocks where `bgzip` 1.24 does
-//! on text; only the bytes and `writer.flush()` decide. Without a flush, `.lines` makes at most two blocks per 65281
-//! bytes and three more (`compressBound`). Both assume they stay in place while in use. `BlockDecoder.decodeBlock`
-//! writes `out` only once the checks pass; `decodeBlockInto` does not. `BlockEncoder.compressBlock` takes at most 65280
-//! bytes (`BlockTooLarge`); `BlockSplitter.next` never returns 0. `Scanner` reads only headers (an input buffer under
-//! 2 bytes with `.leave` is `InputBufferTooSmall`); `IndexBuilder` fills `.gzi` entries as htslib does (one per block
-//! with data, except the first); `IndexReader` takes only entries that increase strictly.
+//! BGZF (SAM specification 4.1). `Decompressor` gives out a block, of at most 65536 bytes, once its sizes, CRC-32, and
+//! ISIZE are checked. Over a `std.Io.File.Reader` it seeks by virtual offset (`seek`; one that is not a block start, or
+//! past its block, is `BadVirtualOffset`) or by `.gzi` entries (`seekUncompressed`; past the end, to the end). `tell`
+//! gives the next byte's virtual offset from the input position at `init` or `seek` (between blocks, the next with data
+//! if decoded, else the one that follows); a peek over 16 blocks with data loses earlier ones (`PositionUnavailable`).
+//! `Compressor` stages two blocks plus 32 KiB, so `.lines` ends blocks where `bgzip` 1.24 does on text; only the bytes
+//! and `writer.flush()` decide. Without a flush, `.lines` makes at most two blocks per 65281 bytes and three more
+//! (`compressBound`). Both must stay in place. `BlockDecoder.decodeBlock` writes `out` only once the checks pass;
+//! `decodeBlockInto` does not. `BlockEncoder.compressBlock` takes at most 65280 bytes (`BlockTooLarge`);
+//! `BlockSplitter.next` never returns 0. `Scanner` reads only headers (an input buffer under 2 bytes with `.leave` is
+//! `InputBufferTooSmall`); `IndexBuilder` fills `.gzi` entries as htslib does (one per block with data, except the
+//! first), and `init` of a compressor empties it; `IndexReader` takes only entries that increase strictly.
 
 const std = @import("std");
 const decode = @import("../engine/decode.zig");
@@ -315,6 +315,7 @@ pub const Compressor = struct {
         self.splitter = .init(options.split);
         self.preset = options.preset;
         self.index = options.index;
+        if (options.index) |index| index.* = .init(index.entries);
         self.out = output;
         self.compressed = 0;
         self.uncompressed = 0;

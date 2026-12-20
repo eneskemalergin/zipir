@@ -768,7 +768,7 @@ test "[failure] - [bgzf compressor]: flush ends a block early and write failures
     try std.testing.expectError(error.WriteFailed, writer.finish());
 }
 
-test "[property] - [bgzf index]: entries built by scan and while writing agree and follow htslib's rule" {
+test "[property] - [bgzf index]: entries built by scan and while writing agree and follow htslib's rule, also when both are used again" {
     const writer = try std.testing.allocator.create(bgzf.Compressor);
     defer std.testing.allocator.destroy(writer);
     const plain = try std.testing.allocator.alloc(u8, 200000);
@@ -779,10 +779,13 @@ test "[property] - [bgzf index]: entries built by scan and while writing agree a
     var written_storage: [8]bgzf.IndexEntry = undefined;
     var written: bgzf.IndexBuilder = .init(&written_storage);
     var sink = std.Io.Writer.fixed(out);
-    try writer.init(&sink, .{ .index = &written });
-    var source = std.Io.Reader.fixed(plain);
-    _ = try source.streamRemaining(&writer.writer);
-    _ = try writer.finish();
+    for (0..2) |_| {
+        sink = std.Io.Writer.fixed(out);
+        try writer.init(&sink, .{ .index = &written });
+        var source = std.Io.Reader.fixed(plain);
+        _ = try source.streamRemaining(&writer.writer);
+        _ = try writer.finish();
+    }
     const expected = [_]bgzf.IndexEntry{ .{ .coffset = 0, .uoffset = 65280 }, .{ .coffset = 0, .uoffset = 130560 }, .{ .coffset = 0, .uoffset = 195840 } };
     try std.testing.expectEqual(expected.len, written.len);
     var scanned_storage: [8]bgzf.IndexEntry = undefined;
