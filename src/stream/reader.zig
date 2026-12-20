@@ -173,7 +173,7 @@ pub fn Decompressor(comptime Framing: type) type {
         }
 
         fn seekTo(self: *Self, source: *std.Io.File.Reader, coffset: u64, skip: u64, in_block: bool) DecompressError!void {
-            std.debug.assert(self.staging.input == &source.interface);
+            if (self.staging.input != &source.interface) @panic("zipir: seek needs the reader that init got");
             const options = self.framing.options;
             source.seekTo(coffset) catch return self.refuse(error.ReadFailed);
             self.init(&source.interface, options);
@@ -341,7 +341,7 @@ pub fn SliceDecoder(comptime Framing: type) type {
         tables: engine.Tables = undefined,
 
         pub fn decode(self: *Self, input: []const u8, output: []u8) Framing.SliceError!usize {
-            std.debug.assert(copy.apart(input, output));
+            copy.requireApart(input, output);
             if (output.len >= SMALL_OUTPUT) return @errorCast(self.decodeInto(input, output, output.len));
             var scratch: [SMALL_OUTPUT + engine.FAST_ROOM]u8 = undefined;
             const n = try @as(Framing.SliceError!usize, @errorCast(self.decodeInto(input, scratch[0 .. output.len + engine.FAST_ROOM], output.len)));

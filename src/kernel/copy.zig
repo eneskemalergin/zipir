@@ -1,6 +1,7 @@
 //! Bounded overlap-safe DEFLATE match copies, and loops that stay vectorized: `fill` and `zero` (`@memset` of a large
 //! buffer becomes compiler_rt's byte loop), and `moveBack`, which follows a window that moves down by `distance` and
-//! leaves 0 for every position that falls out of it. `apart` tells whether two slices share no byte.
+//! leaves 0 for every position that falls out of it. `apart` tells whether two slices share no byte, and
+//! `requireApart` stops the program in every build when they do.
 
 const std = @import("std");
 
@@ -23,6 +24,10 @@ pub inline fn fill(bytes: []u8, value: u8) void {
         const byte: *volatile u8 = &bytes[i];
         byte.* = value;
     }
+}
+
+pub inline fn requireApart(input: []const u8, output: []const u8) void {
+    if (!apart(input, output)) @panic("zipir: input and output overlap");
 }
 
 pub fn apart(a: []const u8, b: []const u8) bool {

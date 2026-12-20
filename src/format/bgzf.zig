@@ -15,6 +15,7 @@ const std = @import("std");
 const decode = @import("../engine/decode.zig");
 const encode = @import("../engine/encode.zig");
 const codes = @import("../engine/codes.zig");
+const copy = @import("../kernel/copy.zig");
 const crc = @import("../kernel/crc32.zig");
 const gzip = @import("gzip.zig");
 const stream_reader = @import("../stream/reader.zig");
@@ -146,6 +147,7 @@ pub const BlockDecoder = struct {
     }
 
     pub fn decodeBlockInto(self: *BlockDecoder, block: []const u8, out: *[MAX_BLOCK]u8) DecompressError!usize {
+        copy.requireApart(block, out);
         if (block.len < EOF_MARKER.len) return error.BadBlockSize;
         var reader = std.Io.Reader.fixed(block);
         var br: decode.BitReader = .{ .reader = &reader };

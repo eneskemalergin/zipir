@@ -93,7 +93,7 @@ fn masked(plain: []const u8) u32 {
 
 pub const SliceDecoder = struct {
     pub fn decode(_: *SliceDecoder, input: []const u8, output: []u8) SliceError!usize {
-        std.debug.assert(copy.apart(input, output));
+        copy.requireApart(input, output);
         var at: usize = 0;
         var made: usize = 0;
         while (at != input.len) {
@@ -321,7 +321,7 @@ pub const BlockEncoder = struct {
         output: []u8,
         preset: Preset,
     ) error{OutputTooSmall}!usize {
-        std.debug.assert(copy.apart(input, output));
+        copy.requireApart(input, output);
         return switch (preset) {
             inline else => |known| self.tables.coder(known).block(input, output),
         };

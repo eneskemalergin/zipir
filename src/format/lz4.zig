@@ -46,7 +46,7 @@ const MIN_INPUT = 4;
 
 pub const SliceDecoder = struct {
     pub fn decode(_: *SliceDecoder, input: []const u8, output: []u8) SliceError!usize {
-        std.debug.assert(copy.apart(input, output));
+        copy.requireApart(input, output);
         var source: std.Io.Reader = .fixed(input);
         var plain: std.Io.Reader = .{ .vtable = source.vtable, .buffer = output, .seek = 0, .end = 0 };
         var frames: Frames = .init(&source, &plain, .{ .max_output_bytes = output.len });
@@ -130,7 +130,7 @@ pub const BlockEncoder = struct {
         output: []u8,
         preset: Preset,
     ) error{OutputTooSmall}!usize {
-        std.debug.assert(copy.apart(input, output));
+        copy.requireApart(input, output);
         if (output.len < blockBound(input.len)) return error.OutputTooSmall;
         var sink: encode.Sequences = .{ .at = output.ptr };
         switch (preset) {

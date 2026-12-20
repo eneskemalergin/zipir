@@ -35,7 +35,7 @@ fn alignedBlock(input: []const u8, output: []u8) align(64) Error!usize {
 }
 
 inline fn wholeBlock(input: []const u8, output: []u8) Error!usize {
-    std.debug.assert(copy.apart(input, output));
+    copy.requireApart(input, output);
     var part: Part = .{
         .history = output.ptr,
         .in = input.ptr,

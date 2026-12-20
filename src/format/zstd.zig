@@ -1,5 +1,5 @@
 //! zstd (RFC 8878). `SliceDecoder.decode` decodes every frame in `input` (skippable ones skipped) into `output`, which
-//! is also the history, takes windows up to 2 GiB, and must not overlap `input` (asserted).
+//! is also the history, takes windows up to 2 GiB, and must not overlap `input` (asserted in every build).
 //! `Decompressor` is a `std.Io.Reader` with an 8 MiB window cap (`WindowTooLarge` past it); its workspace holds the cap
 //! plus four blocks, of which a frame touches two beside its own window, or three after a far look ahead. A `peek` or
 //! `fill` of up to 128 KiB always fits. `Compressor` is a `std.Io.Writer`; `finish` writes the last block and the
@@ -33,7 +33,7 @@ pub const SliceDecoder = struct {
     tables: engine.Tables = .{},
 
     pub fn decode(self: *SliceDecoder, input: []const u8, output: []u8) SliceError!usize {
-        std.debug.assert(copy.apart(input, output));
+        copy.requireApart(input, output);
         return engine.decodeSlice(&self.tables, input, output);
     }
 };
@@ -505,7 +505,7 @@ pub const Compressor = struct {
     }
 
     pub fn pledge(self: *Compressor, size: u64) void {
-        std.debug.assert(self.writer.vtable == &vtable and !self.header_written and self.writer.end == 0);
+        if (self.writer.vtable != &vtable or self.header_written or self.writer.end != 0) @panic("zipir: pledge comes after init and before the first write");
         self.pledged = size;
     }
 

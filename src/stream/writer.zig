@@ -82,7 +82,7 @@ pub fn SliceEncoder(comptime Stream: type) type {
         compressor: Stream,
 
         pub fn encode(self: *Self, input: []const u8, output: []u8, options: Stream.CompressOptions) error{OutputTooSmall}!usize {
-            std.debug.assert(copy.apart(input, output));
+            copy.requireApart(input, output);
             var sink: std.Io.Writer = .fixed(output);
             self.write(&sink, input, options) catch return error.OutputTooSmall;
             return sink.end;

@@ -20,7 +20,7 @@ const LOOP_FROM = 128;
 pub fn block(input: []const u8, output: []u8) Error!usize {
     const header = try readHeader(input);
     if (header.size > output.len) return error.OutputLimitExceeded;
-    std.debug.assert(copy.apart(input, output));
+    copy.requireApart(input, output);
     const body = input[header.len..];
     if (header.size >= LOOP_FROM and loop.run(body, output, header.size)) return header.size;
     try exact(body, output[0..header.size]);
