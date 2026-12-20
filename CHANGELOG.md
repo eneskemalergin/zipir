@@ -17,6 +17,7 @@ Changes by version, newest first. Before 1.0, a minor version may change the API
 - **`Format`** has two new members, `lz4` and `snappy`, so a `switch` that names every format needs both.
 - **`flush` of a zstd compressor** (`zstd.Compressor`): hands its bytes to your output writer and no longer flushes that writer, as in every other format. A program that relied on it calls `flush` on its own writer too.
 - **Lines longer than the buffer** (`bgzf.Decompressor`, `zstd.Decompressor`): `takeDelimiter` and its relatives return `StreamTooLong`, as with gzip and every reader of the standard library, and reading can go on from the start of the line. Before, they returned `ReadFailed` with `PeekTooLarge` in `err`, and the reader was done. A program that caught that case has to catch `StreamTooLong` now.
+- **An archive that is not whole** (`tar.Writer.finish`): returns the new error `Truncated` when the archive was not read to its end, also because its output failed. Before, it gave a number of entries. A `switch` over `tar.WriteError` needs the new name.
 - **A request for too much room** (`writableSlice` over 32 KiB on a `zstd.Compressor`): is `WriteFailed` as before, and no longer closes the compressor.
 - **Trailing data behind zstd** (`trailing_data = .leave`): needs an input reader with a buffer of 8 bytes, before 4.
 - **Workspace sizes**: `zstd.Decompressor` is 131,072 bytes larger, and `deflate.Compressor` 8 bytes smaller.
@@ -34,6 +35,7 @@ Changes by version, newest first. Before 1.0, a minor version may change the API
 - **BGZF seeks that are refused** (`seek`, `seekUncompressed`): the reader has failed, and reads nothing until the next seek. Before, the next read gave bytes from the wrong place.
 - **Writers after a failure**: `flush` after a failed output is `WriteFailed`, and a second `finish` on a BGZF compressor is refused. Before, one succeeded and the other wrote again.
 - **One index builder for several files** (`bgzf.IndexBuilder`): the compressor's `init` empties it. Before, the second index held the entries of the first.
+- **tar archives that ended early** (`tar.Writer`): a source whose `next` fails with `EndOfStream` or `WriteFailed` is reported. Before, the archive ended there without its end blocks, and nothing said so.
 - **Plain tar files** (`tar.Reader`): the file's own reader can be pumped into it with `streamRemaining`. Before, that hung.
 - **Big-endian CPUs**, such as s390x: building zipir for one stops with an error. Earlier versions built there without a word and wrote damaged files. No released binary is for such a CPU.
 - **BGZF blocks that are too large** (`bgzf.BlockEncoder.compressBlock`): more than `BLOCK_INPUT` (65,280) bytes is the error `BlockTooLarge`. Before, a release build wrote a damaged block when such data did not compress, and said nothing. The call can now fail, so it needs a `try` or a `catch`.

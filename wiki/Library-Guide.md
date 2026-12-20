@@ -256,6 +256,6 @@ _ = try gunzip.reader.streamRemaining(&tar_reader.writer);
 const summary = try tar_reader.finish(); // entries, and whether the end blocks were there
 ```
 
-`Source.data` must hand out exactly `Entry.size` bytes; fewer is `SourceTooShort`. The visitor's `entry` returns `.read` to receive the entry's bytes through `data`, or `.skip`. Entry names borrow the `Names` buffers until the next entry. After a failed write or read, `finish` returns the cause.
+`Source.data` must hand out exactly `Entry.size` bytes; fewer is `SourceTooShort`. The visitor's `entry` returns `.read` to receive the entry's bytes through `data`, or `.skip`. Entry names borrow the `Names` buffers until the next entry. Both `finish` calls return the cause of a failure, and `Truncated` when the archive is not complete.
 
 The [API reference](API) lists every name, option, and error.

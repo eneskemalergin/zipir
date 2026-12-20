@@ -589,7 +589,42 @@ test "[failure] - [tar writer]: a short source, a long name, an unsupported kind
     try std.testing.expectError(error.SourceBroke, broken_writer.finish());
 }
 
+test "[failure] - [tar writer]: a list of entries that ends in an error, a full output and an unread rest are no whole archive" {
+    const List = struct {
+        end: anyerror,
+        given: bool = false,
+        nothing: std.Io.Reader = .fixed(""),
+
+        pub fn next(self: *@This()) anyerror!?tar.Entry {
+            if (self.given) return self.end;
+            self.given = true;
+            return entry("one", .file, 0, "");
+        }
+
+        pub fn data(self: *@This()) *std.Io.Reader {
+            return &self.nothing;
+        }
+    };
+    var out: [4096]u8 = undefined;
+    for ([_]anyerror{ error.EndOfStream, error.WriteFailed, error.ReadFailed }) |end| {
+        var list: List = .{ .end = end };
+        var writer: tar.Writer(List) = .init(&list, &.{}, .{});
+        var sink: std.Io.Writer = .fixed(&out);
+        try std.testing.expectError(error.ReadFailed, writer.reader.streamRemaining(&sink));
+        try std.testing.expectError(end, writer.finish());
+    }
+    const files = sampleFiles();
+    for (0..3) |room| {
+        var source: Files = .{ .files = files[0..1] };
+        var writer: tar.Writer(Files) = .init(&source, &.{}, .{});
+        try std.testing.expectError(error.Truncated, writer.finish());
+        var sink: std.Io.Writer = .fixed(out[0 .. 512 * room]);
+        try std.testing.expectError(error.WriteFailed, writer.reader.streamRemaining(&sink));
+        try std.testing.expectError(error.Truncated, writer.finish());
+    }
+}
+
 test "[unit] - [tar]: the public error sets name exactly the documented errors" {
     try support.expectErrorNames(tar.Error, &.{ "BadHeaderChecksum", "BadNumber", "BadPax", "NameTooLong", "Truncated", "UnsupportedEntry" });
-    try support.expectErrorNames(tar.WriteError, &.{ "NameTooLong", "SourceTooShort", "UnsupportedEntry" });
+    try support.expectErrorNames(tar.WriteError, &.{ "NameTooLong", "SourceTooShort", "Truncated", "UnsupportedEntry" });
 }

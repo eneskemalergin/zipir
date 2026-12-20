@@ -3,7 +3,7 @@
 //! ends at its first zero block, as in GNU tar. `Writer(Source)` is a `std.Io.Reader` over `next(*Source) !?Entry` and
 //! `data(*Source) *std.Io.Reader`, of which exactly `Entry.size` bytes are read (`SourceTooShort` otherwise); every
 //! entry's header gets `options.mtime`, so the same entries give the same bytes. `finish` returns the cause of a
-//! `WriteFailed` or `ReadFailed`. `Entry.name` and `link_name` borrow
+//! `WriteFailed` or `ReadFailed`, and `Truncated` for an archive that is not whole. `Entry.name` and `link_name` borrow
 //! the caller's `Names` until the next entry; what they cannot hold is `NameTooLong`, and so is a name over `MAX_NAME`
 //! in a `Writer`. `Entry.size` is 0 for kinds that never carry data, whatever the header claims. The reader's writer
 //! has no buffer, but lends a block's room to whoever asks for it, so that a file's reader can be pumped into it.
@@ -303,7 +303,7 @@ pub fn isHeader(block: *const [512]u8) bool {
 
 pub const WriterOptions = struct { mtime: i64 = 0 };
 
-pub const WriteError = error{ NameTooLong, UnsupportedEntry, SourceTooShort };
+pub const WriteError = error{ NameTooLong, UnsupportedEntry, SourceTooShort, Truncated };
 
 pub const MAX_NAME = 4095;
 
@@ -335,7 +335,7 @@ pub fn Writer(comptime Source: type) type {
 
         pub fn finish(self: *Self) CreateError!u64 {
             if (self.failure) |err| return err;
-            return self.entries;
+            return if (self.state == .done) self.entries else error.Truncated;
         }
 
         fn stream(r: *std.Io.Reader, w: *std.Io.Writer, limit: std.Io.Limit) std.Io.Reader.StreamError!usize {
@@ -345,7 +345,7 @@ pub fn Writer(comptime Source: type) type {
                 error.EndOfStream => error.EndOfStream,
                 error.WriteFailed => error.WriteFailed,
                 else => |e| {
-                    self.failure = e;
+                    if (self.failure == null) self.failure = e;
                     return error.ReadFailed;
                 },
             };
@@ -354,7 +354,11 @@ pub fn Writer(comptime Source: type) type {
         fn produce(self: *Self, w: *std.Io.Writer, limit: std.Io.Limit) (CreateError || std.Io.Reader.StreamError)!usize {
             switch (self.state) {
                 .next => {
-                    const entry = try self.source.next() orelse {
+                    const next = self.source.next() catch |e| {
+                        self.failure = e;
+                        return error.ReadFailed;
+                    };
+                    const entry = next orelse {
                         self.padding = 2 * BLOCK;
                         self.state = .end;
                         return 0;

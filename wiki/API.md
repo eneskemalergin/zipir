@@ -138,7 +138,7 @@ Every workspace has a fixed size, checked at compile time, on the supported 64-b
 
 - `Entry`: `name`, `link_name`, `kind: Kind`, `size: u64`, `mode: u32`, `mtime: i64`. `Kind`: `file`, `directory`, `symlink`, `hardlink`, `char_device`, `block_device`, `fifo`, `other`.
 - `Reader(Visitor)`: `init(visitor: *Visitor, names: Names)`; field `writer: std.Io.Writer`; `finish(self) ReadError!Summary`. `Names`: the caller's `name` and `link` buffers. `Summary`: `entries: u64`, `end_marker: bool`. `Action`: `read`, `skip`.
-- `Writer(Source)`: `init(source: *Source, buffer: []u8, options: WriterOptions)`; field `reader: std.Io.Reader`; `finish(self) CreateError!u64` returns the number of entries. `WriterOptions`: `mtime: i64 = 0`.
+- `Writer(Source)`: `init(source: *Source, buffer: []u8, options: WriterOptions)`; field `reader: std.Io.Reader`; `finish(self) CreateError!u64` returns the number of entries once the whole archive has been read, and before that `Truncated` or the reason why it cannot be. `WriterOptions`: `mtime: i64 = 0`.
 - `isHeader(block: *const [512]u8) bool`: a block that is not all zeros and has a valid checksum.
 - `MAX_NAME = 4095`.
-- `Error`: `BadHeaderChecksum`, `BadNumber`, `BadPax`, `NameTooLong`, `UnsupportedEntry`, `Truncated`. `WriteError`: `NameTooLong`, `UnsupportedEntry`, `SourceTooShort`.
+- `Error`: `BadHeaderChecksum`, `BadNumber`, `BadPax`, `NameTooLong`, `UnsupportedEntry`, `Truncated`. `WriteError`: `NameTooLong`, `UnsupportedEntry`, `SourceTooShort`, `Truncated`. `CreateError` adds the errors of `Source.next` and `ReadFailed`.
