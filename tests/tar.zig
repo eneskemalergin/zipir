@@ -284,6 +284,9 @@ test "[failure] - [tar reader]: checksums, numbers, sparse entries, and names th
     bad[0] ^= 1;
     try std.testing.expectError(error.BadHeaderChecksum, transcribe(&bad, 512, &storage));
     var archive: [1024]u8 = @splat(0);
+    header(archive[0..512], "a", '0', "00000000000");
+    archive[150] = 'x';
+    try std.testing.expectError(error.BadHeaderChecksum, transcribe(&archive, 512, &storage));
     header(archive[0..512], "a", '0', "0000000012a");
     try std.testing.expectError(error.BadNumber, transcribe(&archive, 512, &storage));
     header(archive[0..512], "sparse", 'S', "00000000000");

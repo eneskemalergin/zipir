@@ -608,7 +608,7 @@ fn ustarName(h: *const [BLOCK]u8, out: []u8) Error!usize {
 }
 
 fn checkChecksum(h: *const [BLOCK]u8, sum: u32) Error!void {
-    const stored = try unsignedNumber(h[148..156]);
+    const stored = unsignedNumber(h[148..156]) catch return error.BadHeaderChecksum;
     var field: u32 = 0;
     for (h[148..156]) |b| field += b;
     if (stored == sum - field + 8 * ' ') return;
