@@ -605,6 +605,7 @@ pub const Compressor = struct {
 
     fn denseSmall(self: *Compressor, h: *const match.History, n: u32) ?[]const u8 {
         const half = self.block.len / 2;
+        @memset(self.ring[n..][0..4], 0);
         var store: match.Store = .{ .seqs = &self.seqs, .lits = &self.lits, .rep = self.rep };
         const quick = self.compressSmall(.even, h, n, &store);
         const first = self.codeSmall(h, n, quick, &store, self.block[0..half]);

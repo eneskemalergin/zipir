@@ -1297,3 +1297,34 @@ test "[unit] - [zstd]: the error sets are the documented ones" {
     try support.expectErrorNames(zstd.SliceError, &slice);
     try support.expectErrorNames(zstd.DecompressError, &(slice ++ [_][]const u8{ "InputBufferTooSmall", "PeekTooLarge", "ReadFailed" }));
 }
+
+test "[property] - [zstd encode]: a dense frame does not depend on what the workspace held behind its input" {
+    const allocator = std.testing.allocator;
+    const encoder = try allocator.create(zstd.Compressor);
+    defer allocator.destroy(encoder);
+    for ([_]u64{ 634_129, 2_916_914, 4_375_127, 10_416_788 }) |seed| {
+        var plain: [400]u8 = undefined;
+        var x = seed *% 0x9E3779B97F4A7C15;
+        for (&plain) |*b| {
+            x = x *% 6364136223846793005 +% 1442695040888963407;
+            b.* = 'a' + @as(u8, @intCast((x >> 33) % 20));
+        }
+        const from: usize = @intCast((x >> 40) % (plain.len - 12));
+        @memcpy(plain[plain.len - 4 ..], plain[from..][0..4]);
+        var frames: [2][1024]u8 = undefined;
+        var sizes: [2]usize = undefined;
+        for ([_]u8{ plain[from + 4], plain[from + 4] ^ 0x80 }, &frames, &sizes) |held, *out, *size| {
+            var output: std.Io.Writer = .fixed(out);
+            const before: [plain.len + 64]u8 = @splat(held);
+            try encoder.init(&output, .{ .preset = .fast });
+            try encoder.writer.writeAll(&before);
+            _ = try encoder.finish();
+            output = .fixed(out);
+            try encoder.init(&output, .{ .preset = .dense });
+            try encoder.writer.writeAll(&plain);
+            _ = try encoder.finish();
+            size.* = output.end;
+        }
+        try support.expectBytes(frames[0][0..sizes[0]], frames[1][0..sizes[1]]);
+    }
+}
