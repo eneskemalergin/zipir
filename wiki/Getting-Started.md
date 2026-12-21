@@ -47,11 +47,11 @@ Cut the compressed file short and test it again:
 ```console
 $ head -c 30 notes.txt.gz > cut.gz
 $ zipir test cut.gz
-zipir: Truncated
+zipir: cut.gz: Truncated
 $ echo $?
 1
 $ zipir decompress notes.txt
-zipir: unknown input format; use --format
+zipir: notes.txt: unknown input format; use --format
 $ echo $?
 2
 ```

@@ -64,7 +64,7 @@ zstd and LZ4 share their skippable frames. When skippable frames of more than 32
 ```console
 $ zipir compress --format deflate notes.txt > notes.deflate
 $ zipir decompress notes.deflate
-zipir: unknown input format; use --format
+zipir: notes.deflate: unknown input format; use --format
 $ echo $?
 2
 $ zipir decompress --format deflate notes.deflate
@@ -81,7 +81,7 @@ gzip, zlib, BGZF and zstd all start with bytes that say what they are.
 $ seq 1 100000 > count.txt
 $ zipir compress count.txt > count.txt.gz
 $ zipir decompress --max-output-bytes 300000 count.txt.gz > part.txt
-zipir: OutputLimitExceeded
+zipir: count.txt.gz: OutputLimitExceeded
 $ echo $?
 1
 $ wc -c part.txt
@@ -97,10 +97,10 @@ $ seq 1 1000 > numbers.txt
 $ zipir compress --format bgzf numbers.txt > numbers.txt.gz
 $ head -c -28 numbers.txt.gz > cut.txt.gz
 $ zipir decompress cut.txt.gz | tail -n 1
-zipir: warning: EOF marker is absent. The input may be truncated
+zipir: cut.txt.gz: warning: EOF marker is absent. The input may be truncated
 1000
 $ zipir test cut.txt.gz
-zipir: MissingEofMarker
+zipir: cut.txt.gz: MissingEofMarker
 $ echo $?
 1
 ```
@@ -112,7 +112,7 @@ $ echo $?
 ```console
 $ zipir bgzf index numbers.txt.gz
 $ zipir bgzf index numbers.txt.gz
-zipir: PathAlreadyExists
+zipir: numbers.txt.gz.gzi: PathAlreadyExists
 $ echo $?
 1
 ```
@@ -135,9 +135,9 @@ $ zipir tar list no-end.tar
 drwxr-xr-x 0 1970-01-01 00:00:00 docs/
 -rw-r--r-- 127 1970-01-01 00:00:00 docs/notes.txt
 -rw-r--r-- 3893 1970-01-01 00:00:00 docs/numbers.txt
-zipir: warning: end-of-archive blocks are absent. The archive may be truncated
+zipir: no-end.tar: warning: end-of-archive blocks are absent. The archive may be truncated
 $ zipir tar test no-end.tar
-zipir: MissingEndMarker
+zipir: no-end.tar: MissingEndMarker
 $ echo $?
 1
 $ head -c 2048 docs.tar > cut.tar
@@ -145,7 +145,7 @@ $ zipir tar list cut.tar
 drwxr-xr-x 0 1970-01-01 00:00:00 docs/
 -rw-r--r-- 127 1970-01-01 00:00:00 docs/notes.txt
 -rw-r--r-- 3893 1970-01-01 00:00:00 docs/numbers.txt
-zipir: Truncated
+zipir: cut.tar: Truncated
 $ echo $?
 1
 ```
@@ -155,10 +155,10 @@ zipir does not extract archives.
 ## Exit status
 
 - `0`: success, including the warnings above.
-- `1`: the input or a file failed. Standard error names the reason, for example `zipir: CrcMismatch`:
+- `1`: the input or a file failed. Standard error names the file and the reason, for example `zipir: notes.txt.gz: CrcMismatch`, and only the reason for standard input:
   - the input is corrupt, truncated, or has trailing data;
   - a file could not be read or written;
   - a file of 128 KiB or more changed size while it was compressed to zstd (`InputSizeChanged`);
   - a `tar create` path is absolute or has a `..` component (`UnsafePath`);
   - the input has 0 or 1 bytes, which is read as gzip and is `Truncated`.
-- `2`: the arguments are wrong, or `--format auto` could not recognize the input. An x86-64 release binary also exits with `2`, and says so, on a CPU without the x86-64-v3 instruction set.
+- `2`: an argument is wrong or missing, or `--format auto` could not recognize the input. Standard error names the wrong argument, or shows the help when one is missing. An x86-64 release binary also exits with `2`, and says so, on a CPU without the x86-64-v3 instruction set.
