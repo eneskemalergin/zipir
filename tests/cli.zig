@@ -671,3 +671,35 @@ test "[cli] - [tar]: list prints special mode bits as GNU tar does, times in UTC
         try std.testing.expectEqual(std.process.Child.Term{ .exited = 0 }, result.term);
     }
 }
+
+test "[cli] - [tar]: list prints names and link targets as GNU tar does: control characters, the backslash, and bytes that are no UTF-8 as escapes" {
+    const io = std.testing.io;
+    const allocator = std.testing.allocator;
+    const executable = try std.Io.Dir.cwd().realPathFileAlloc(io, COMMAND, allocator);
+    defer allocator.free(executable);
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const names = [_][2][]const u8{
+        .{ "\x01\x07\x08\t\n\x0b\x0c\r\x1b[2J\\\x7f ~", "\\001\\a\\b\\t\\n\\v\\f\\r\\033[2J\\\\\\177 ~" },
+        .{ "\xc3\xa9\xc2\xa0a\xe2\x82\xac\xf0\x9f\xa7\xac", "\xc3\xa9\xc2\xa0a\xe2\x82\xac\xf0\x9f\xa7\xac" },
+        .{ "\xc2\x9b31m", "\\302\\23331m" },
+        .{ "\x9b31m \xe4\xf6 \xff\xc3", "\\23331m \\344\\366 \\377\\303" },
+        .{ "\xe2\x82\xc3\xa9\xed\xa0\x80", "\\342\\202\xc3\xa9\\355\\240\\200" },
+    };
+    var archive: std.Io.Writer.Allocating = .init(allocator);
+    defer archive.deinit();
+    var expected: std.Io.Writer.Allocating = .init(allocator);
+    defer expected.deinit();
+    for (names) |name| {
+        try archive.writer.writeAll(&try tarHeader(name[0], "", '0', 0o644, 0));
+        try archive.writer.writeAll(&try tarHeader("s", name[0], '2', 0o777, 0));
+        try expected.writer.print("-rw-r--r-- 0 1970-01-01 00:00:00 {s}\nlrwxrwxrwx 0 1970-01-01 00:00:00 s -> {s}\n", .{ name[1], name[1] });
+    }
+    try archive.writer.splatByteAll(0, 1024);
+    try tmp.dir.writeFile(io, .{ .sub_path = "names.tar", .data = archive.written() });
+    const listed = try std.process.run(allocator, io, .{ .argv = &.{ executable, "tar", "list", "names.tar" }, .cwd = .{ .dir = tmp.dir } });
+    defer allocator.free(listed.stdout);
+    defer allocator.free(listed.stderr);
+    try std.testing.expectEqualStrings("", listed.stderr);
+    try std.testing.expectEqualStrings(expected.written(), listed.stdout);
+}

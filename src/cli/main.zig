@@ -6,9 +6,10 @@
 //! 128 KiB or more reports; the compressor counts shorter input itself, so a small wrong report does no harm. A
 //! compressor that fails while standard output has no error was given another number of bytes than the file reported,
 //! which is `InputSizeChanged`. Standard output and error are written at the position they share with other commands.
-//! `tar list` prints GNU `tar -tv --full-time`'s line without the owner column, in UTC. `tar create` never follows
-//! symlinks, refuses absolute and `..` names, writes directory contents in byte order of names, detects no hardlinks
-//! (`std.Io.File.Stat` has no device number), and copies file data itself: the kernel's copy refuses appended output.
+//! `tar list` prints GNU `tar -tv --full-time`'s line without the owner column, in UTC, with its escapes in names.
+//! `tar create` never follows symlinks, refuses absolute and `..` names, writes directory contents in byte order of
+//! names, detects no hardlinks (`std.Io.File.Stat` has no device number), and copies file data itself: the kernel's
+//! copy refuses appended output.
 
 const std = @import("std");
 const zipir = @import("zipir");
@@ -67,6 +68,37 @@ fn report(io: std.Io, comptime format: []const u8, args: anytype) !void {
     try stderr.interface.print(format, args);
     try stderr.interface.flush();
 }
+
+const Name = struct {
+    bytes: []const u8,
+
+    pub fn format(self: Name, out: *std.Io.Writer) !void {
+        var written: usize = 0;
+        var i: usize = 0;
+        while (i < self.bytes.len) {
+            const plain = printable(self.bytes[i..]);
+            i += plain;
+            if (plain != 0) continue;
+            const byte = self.bytes[i];
+            try out.writeAll(self.bytes[written..i]);
+            i += 1;
+            written = i;
+            switch (byte) {
+                '\\' => try out.writeAll("\\\\"),
+                7...13 => try out.writeAll(&.{ '\\', "abtnvfr"[byte - 7] }),
+                else => try out.print("\\{o:0>3}", .{byte}),
+            }
+        }
+        try out.writeAll(self.bytes[written..]);
+    }
+
+    fn printable(bytes: []const u8) usize {
+        if (bytes[0] < 128) return @intFromBool(bytes[0] >= ' ' and bytes[0] != '\\' and bytes[0] != 127);
+        const len = std.unicode.utf8ByteSequenceLength(bytes[0]) catch return 0;
+        if (len > bytes.len or !std.unicode.utf8ValidateSlice(bytes[0..len])) return 0;
+        return if (bytes[0] == 0xc2 and bytes[1] < 0xa0) 0 else len;
+    }
+};
 
 const Verb = enum { compress, decompress, @"test", list, create };
 
@@ -392,10 +424,10 @@ const Lister = struct {
         const time = civil(e.mtime);
         try out.print("{s} {d} ", .{ &mode, e.size });
         if (time.year >= 0) try out.print("{d:0>4}", .{@as(u64, @intCast(time.year))}) else try out.print("{d}", .{time.year});
-        try out.print("-{d:0>2}-{d:0>2} {d:0>2}:{d:0>2}:{d:0>2} {s}", .{ time.month, time.day, time.hour, time.minute, time.second, e.name });
+        try out.print("-{d:0>2}-{d:0>2} {d:0>2}:{d:0>2}:{d:0>2} {f}", .{ time.month, time.day, time.hour, time.minute, time.second, Name{ .bytes = e.name } });
         switch (e.kind) {
-            .symlink => try out.print(" -> {s}", .{e.link_name}),
-            .hardlink => try out.print(" link to {s}", .{e.link_name}),
+            .symlink => try out.print(" -> {f}", .{Name{ .bytes = e.link_name }}),
+            .hardlink => try out.print(" link to {f}", .{Name{ .bytes = e.link_name }}),
             else => {},
         }
         try out.writeByte('\n');

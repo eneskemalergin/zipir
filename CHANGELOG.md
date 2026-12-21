@@ -40,6 +40,7 @@ Changes by version, newest first. Before 1.0, a minor version may change the API
 - **Plain tar files** (`tar.Reader`): the file's own reader can be pumped into it with `streamRemaining`. Before, that hung.
 - **Sparse files in pax archives** (`tar.Reader`, `zipir tar list`): are `UnsupportedEntry`, as those in GNU tar's own format are. Before, the packed pieces were read as if they were the file, with the wrong size and often a wrong name, and nothing said so.
 - **A damaged checksum in a tar header** (`tar.Reader`): is always `BadHeaderChecksum`.
+- **Names in `zipir tar list`**: control characters are printed as GNU tar prints them. Before, a name could change the terminal or forge a line of the listing.
 - **Big-endian CPUs**, such as s390x: building zipir for one stops with an error. Earlier versions built there without a word and wrote damaged files. No released binary is for such a CPU.
 - **BGZF blocks that are too large** (`bgzf.BlockEncoder.compressBlock`): more than `BLOCK_INPUT` (65,280) bytes is the error `BlockTooLarge`. Before, a release build wrote a damaged block when such data did not compress, and said nothing. The call can now fail, so it needs a `try` or a `catch`.
 
