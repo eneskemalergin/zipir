@@ -49,6 +49,8 @@ const ZSTD_PLEDGE_MIN = 1 << 17;
 
 var zstd_window_refused = false;
 
+const NO_EOF_MARKER = "zipir: warning: EOF marker is absent. The input may be truncated\n";
+
 const WINDOW_HINT = "zipir: the frame needs a window over 8 MiB, as zstd --long and --ultra write; " ++
     "decompress it with zstd -d, or in a program with zipir.zstd.SliceDecoder, which takes any window\n";
 
@@ -272,7 +274,7 @@ fn unpack(io: std.Io, allocator: std.mem.Allocator, input: *std.Io.Reader, forma
             decompressAll(decoder, input, out, .{ .max_output_bytes = max_output_bytes, .require_eof_marker = true }) catch |err| {
                 if (verify or err != error.MissingEofMarker) return err;
                 try out.flush();
-                try report(io, "zipir: warning: EOF marker is absent. The input may be truncated\n", .{});
+                try report(io, NO_EOF_MARKER, .{});
             };
         },
         .plain => _ = try input.streamRemaining(out),
@@ -356,21 +358,19 @@ fn bgzfIndex(io: std.Io, allocator: std.mem.Allocator, args: []const [:0]const u
     const cwd = std.Io.Dir.cwd();
     const file = try cwd.openFile(io, path, .{});
     defer file.close(io);
-    var buffer: [65536]u8 = undefined;
-    var count: usize = 0;
-    {
-        var reader = file.reader(io, &buffer);
-        var scanner = zipir.bgzf.scan(&reader.interface, .{});
-        while (try scanner.next()) |block| count += @intFromBool(block.data_size != 0);
-    }
-    const entries = try allocator.alloc(zipir.bgzf.IndexEntry, count);
-    defer allocator.free(entries);
-    var builder: zipir.bgzf.IndexBuilder = .init(entries);
-    var reader = file.reader(io, &buffer);
-    var scanner = zipir.bgzf.scan(&reader.interface, .{});
-    while (try scanner.next()) |block| try builder.add(block.coffset, block.data_size);
     const name = try std.fmt.allocPrint(allocator, "{s}.gzi", .{path});
     defer allocator.free(name);
+    if (cwd.access(io, name, .{})) |_| return error.PathAlreadyExists else |_| {}
+    var buffer: [65536]u8 = undefined;
+    var reader = file.reader(io, &buffer);
+    var scanner = zipir.bgzf.scan(&reader.interface, .{});
+    var builder: zipir.bgzf.IndexBuilder = .init(&.{});
+    defer allocator.free(builder.entries);
+    while (try scanner.next()) |block| {
+        if (builder.len == builder.entries.len) builder.entries = try allocator.realloc(builder.entries, @max(4096, 2 * builder.len));
+        try builder.add(block.coffset, block.data_size);
+    }
+    if (!scanner.eof_marker) try report(io, NO_EOF_MARKER, .{});
     const out = try cwd.createFile(io, name, .{ .exclusive = true });
     errdefer cwd.deleteFile(io, name) catch {};
     defer out.close(io);

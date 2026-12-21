@@ -371,6 +371,7 @@ test "[cli] - [bgzf]: compress, EOF policy, and index follow bgzip's behavior" {
         .{ &.{ executable, "decompress", "--format", "gzip", "cut.gz" }, @as(u8, 0), text, "" },
         .{ &.{ executable, "bgzf", "index", "t.gz" }, @as(u8, 0), "", "" },
         .{ &.{ executable, "bgzf", "index", "--", "t.gz" }, @as(u8, 1), "", "zipir: PathAlreadyExists\n" },
+        .{ &.{ executable, "bgzf", "index", "cut.gz" }, @as(u8, 0), "", warning },
         .{ &.{ executable, "bgzf", "index", "plain.gz" }, @as(u8, 1), "", "zipir: NotBgzf\n" },
     };
     inline for (cases) |case| {
@@ -392,7 +393,42 @@ test "[cli] - [bgzf]: compress, EOF policy, and index follow bgzip's behavior" {
     try std.testing.expectEqual(first_block, std.mem.readInt(u64, index[8..16], .little));
     try std.testing.expectEqual(@as(u64, 65280), std.mem.readInt(u64, index[16..24], .little));
     try std.testing.expectEqual(@as(u64, 130560), std.mem.readInt(u64, index[32..40], .little));
+    var cut_index: [index.len + 1]u8 = undefined;
+    try std.testing.expectEqualSlices(u8, &index, try tmp.dir.readFile(io, "cut.gz.gzi", &cut_index));
     try std.testing.expectError(error.FileNotFound, tmp.dir.openFile(io, "plain.gz.gzi", .{}));
+    try tmp.dir.writeFile(io, .{ .sub_path = "one", .data = "A" });
+    const one = try Run.run(&.{ executable, "compress", "--format", "bgzf", "one" }, tmp.dir);
+    defer allocator.free(one.stdout);
+    defer allocator.free(one.stderr);
+    const block = one.stdout[0 .. one.stdout.len - 28];
+    const foreign = try std.mem.concat(allocator, u8, &.{ block[0..10], "\x0c\x00XY\x02\x00\x01\x02", block[12..16], &.{ @intCast(block.len + 5), 0 }, block[18..] });
+    defer allocator.free(foreign);
+    try tmp.dir.writeFile(io, .{ .sub_path = "foreign.gz", .data = foreign });
+    try tmp.dir.writeFile(io, .{ .sub_path = "link.gz", .data = one.stdout });
+    try tmp.dir.symLink(io, "elsewhere", "link.gz.gzi", .{});
+    for ([_][]const []const u8{ &.{ executable, "test", "foreign.gz" }, &.{ executable, "bgzf", "index", "link.gz" } }, [_][]const u8{ "zipir: MissingEofMarker\n", "zipir: PathAlreadyExists\n" }) |argv, message| {
+        const result = try Run.run(argv, tmp.dir);
+        defer allocator.free(result.stdout);
+        defer allocator.free(result.stderr);
+        try std.testing.expectEqualStrings(message, result.stderr);
+    }
+    try std.testing.expectError(error.FileNotFound, tmp.dir.access(io, "elsewhere", .{}));
+    const blocks = 9000;
+    const many = try std.mem.concat(allocator, u8, &(@as([blocks][]const u8, @splat(block)) ++ .{one.stdout[block.len..]}));
+    defer allocator.free(many);
+    try tmp.dir.writeFile(io, .{ .sub_path = "many.gz", .data = many });
+    const indexed = try Run.run(&.{ executable, "bgzf", "index", "many.gz" }, tmp.dir);
+    defer allocator.free(indexed.stdout);
+    defer allocator.free(indexed.stderr);
+    try std.testing.expectEqualStrings("", indexed.stderr);
+    const many_index = try tmp.dir.readFileAlloc(io, "many.gz.gzi", allocator, .unlimited);
+    defer allocator.free(many_index);
+    try std.testing.expectEqual(16 * blocks - 8, many_index.len);
+    try std.testing.expectEqual(blocks - 1, std.mem.readInt(u64, many_index[0..8], .little));
+    for (1..blocks) |i| {
+        try std.testing.expectEqual(i * block.len, std.mem.readInt(u64, many_index[16 * i - 8 ..][0..8], .little));
+        try std.testing.expectEqual(i, std.mem.readInt(u64, many_index[16 * i ..][0..8], .little));
+    }
     const help = try std.process.run(allocator, io, .{ .argv = &.{ executable, "--help" } });
     defer allocator.free(help.stdout);
     defer allocator.free(help.stderr);

@@ -107,7 +107,7 @@ $ echo $?
 
 ## bgzf index
 
-`zipir bgzf index FILE` writes `FILE.gzi`, the index `bgzip -r` writes: one entry per block that holds data, except the first. It refuses to replace an existing index:
+`zipir bgzf index FILE` writes `FILE.gzi`, the index `bgzip -r` writes: one entry per block that holds data, except the first. A file without its EOF marker gets its index and a warning. The command refuses to replace an existing index:
 
 ```console
 $ zipir bgzf index numbers.txt.gz
