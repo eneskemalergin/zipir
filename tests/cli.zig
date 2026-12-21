@@ -1,5 +1,6 @@
-//! Checks command output, also into files that several runs share, failures, format selection, recorded input
-//! sizes, and file preservation. The build runs this program in the folder that holds the `zipir` it just built.
+//! Checks command output, also into files that several runs share, failures, format and preset selection, standard
+//! input, recorded input sizes, and file preservation. The build runs this program in the folder that holds the `zipir`
+//! it just built.
 
 const std = @import("std");
 const builtin = @import("builtin");
@@ -16,6 +17,8 @@ test "[cli] - [gzip]: command status and byte streams preserve source files" {
     const seed = @embedFile("data/synthetic/repeat-zero.gz");
     try tmp.dir.writeFile(io, .{ .sub_path = "-input with spaces.gz", .data = seed });
     try tmp.dir.writeFile(io, .{ .sub_path = "truncated.gz", .data = seed[0 .. seed.len - 1] });
+    try tmp.dir.writeFile(io, .{ .sub_path = "two.gz", .data = seed ++ seed });
+    try tmp.dir.writeFile(io, .{ .sub_path = "junk.gz", .data = seed ++ "junk" });
     try tmp.dir.writeFile(io, .{ .sub_path = "-plain with spaces", .data = "A" });
     const compressed = "\x1f\x8b\x08\x00\x00\x00\x00\x00\x00\xff\x73\x04\x00\x8b\x9e\xd9\xd3\x01\x00\x00\x00";
     const cases = .{
@@ -24,6 +27,9 @@ test "[cli] - [gzip]: command status and byte streams preserve source files" {
         .{ &.{ executable, "decompress", "--", "-input with spaces.gz" }, @as(u8, 0), "A", "" },
         .{ &.{ executable, "test", "--", "-input with spaces.gz" }, @as(u8, 0), "", "" },
         .{ &.{ executable, "decompress", "--max-output-bytes", "0", "--", "-input with spaces.gz" }, @as(u8, 1), "", "zipir: OutputLimitExceeded\n" },
+        .{ &.{ executable, "decompress", "--max-output-bytes", "1", "two.gz" }, @as(u8, 1), "A", "zipir: OutputLimitExceeded\n" },
+        .{ &.{ executable, "decompress", "--max-output-bytes", "2", "two.gz" }, @as(u8, 0), "AA", "" },
+        .{ &.{ executable, "decompress", "junk.gz" }, @as(u8, 1), "A", "zipir: TrailingData\n" },
         .{ &.{ executable, "decompress", "truncated.gz" }, @as(u8, 1), "A", "zipir: Truncated\n" },
         .{ &.{ executable, "decompress", "missing.gz" }, @as(u8, 1), "", "zipir: FileNotFound\n" },
         .{ &.{ executable, "compress", "--", "-plain with spaces" }, @as(u8, 0), compressed, "" },
@@ -94,6 +100,7 @@ test "[cli] - [format]: --format selects the codec and auto detects every format
     const unknown = "zipir: unknown input format; use --format\n";
     try tmp.dir.writeFile(io, .{ .sub_path = "plain", .data = "A" });
     try tmp.dir.writeFile(io, .{ .sub_path = "a.gz", .data = gzip });
+    try tmp.dir.writeFile(io, .{ .sub_path = "extra.gz", .data = gzip[0..3] ++ "\x04" ++ gzip[4..10] ++ "\x06\x00XY\x02\x00\x01\x02" ++ gzip[10..] });
     try tmp.dir.writeFile(io, .{ .sub_path = "a.zlib", .data = zlib });
     try tmp.dir.writeFile(io, .{ .sub_path = "a.raw", .data = raw });
     try tmp.dir.writeFile(io, .{ .sub_path = "a.zst", .data = zstd });
@@ -123,6 +130,7 @@ test "[cli] - [format]: --format selects the codec and auto detects every format
         .{ &.{ executable, "decompress", "wide.zst" }, @as(u8, 1), "", "zipir: WindowTooLarge\nzipir: the frame needs a window over 8 MiB, as zstd --long and --ultra write; decompress it with zstd -d, or in a program with zipir.zstd.SliceDecoder, which takes any window\n" },
         .{ &.{ executable, "decompress", "--format", "gzip", "a.zst" }, @as(u8, 1), "", "zipir: BadHeader\n" },
         .{ &.{ executable, "decompress", "a.gz" }, @as(u8, 0), "A", "" },
+        .{ &.{ executable, "decompress", "extra.gz" }, @as(u8, 0), "A", "" },
         .{ &.{ executable, "decompress", "a.zlib" }, @as(u8, 0), "A", "" },
         .{ &.{ executable, "decompress", "--format", "auto", "a.zlib" }, @as(u8, 0), "A", "" },
         .{ &.{ executable, "decompress", "--format", "deflate", "a.raw" }, @as(u8, 0), "A", "" },
@@ -154,6 +162,79 @@ test "[cli] - [format]: --format selects the codec and auto detects every format
         try std.testing.expectEqual(std.process.Child.Term{ .exited = 2 }, bad.term);
         try std.testing.expectEqualStrings("", bad.stdout);
         try std.testing.expectEqualStrings(help.stdout, bad.stderr);
+    }
+}
+
+test "[cli] - [input]: standard input is read by default and as -, and only a file's frame holds the size" {
+    const io = std.testing.io;
+    const allocator = std.testing.allocator;
+    const executable = try std.Io.Dir.cwd().realPathFileAlloc(io, COMMAND, allocator);
+    defer allocator.free(executable);
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var plain: [131_073]u8 = undefined;
+    for (&plain, 0..) |*byte, i| byte.* = @truncate(i ^ i >> 8);
+    try tmp.dir.writeFile(io, .{ .sub_path = "plain", .data = &plain });
+    const runs = [_]struct { []const []const u8, []const u8, []const u8 }{
+        .{ &.{ executable, "compress", "--format", "zstd" }, "plain", "read.zst" },
+        .{ &.{ executable, "compress", "--format", "zstd", "-" }, "plain", "dash.zst" },
+        .{ &.{ executable, "compress", "--format", "zstd", "plain" }, "dash.zst", "named.zst" },
+        .{ &.{ executable, "decompress" }, "read.zst", "back" },
+        .{ &.{ executable, "decompress", "-" }, "read.zst", "dashed back" },
+        .{ &.{ executable, "test" }, "read.zst", "nothing" },
+    };
+    for (runs) |run| {
+        const from = try tmp.dir.openFile(io, run[1], .{});
+        defer from.close(io);
+        const to = try tmp.dir.createFile(io, run[2], .{});
+        defer to.close(io);
+        var child = try std.process.spawn(io, .{ .argv = run[0], .cwd = .{ .dir = tmp.dir }, .stdin = .{ .file = from }, .stdout = .{ .file = to }, .stderr = .ignore });
+        defer child.kill(io);
+        try std.testing.expectEqual(std.process.Child.Term{ .exited = 0 }, try child.wait(io));
+    }
+    var held: [plain.len + 100]u8 = undefined;
+    for ([_][]const u8{ "back", "dashed back" }) |name| try std.testing.expectEqualSlices(u8, &plain, try tmp.dir.readFile(io, name, &held));
+    try std.testing.expectEqual(0, (try tmp.dir.readFile(io, "nothing", &held)).len);
+    for ([_][]const u8{ "read.zst", "dash.zst" }) |name| try std.testing.expectEqual(0, (try tmp.dir.readFile(io, name, &held))[4] & 0xE0);
+    const named = try tmp.dir.readFile(io, "named.zst", &held);
+    try std.testing.expectEqual(0x80, named[4] & 0xC0);
+    try std.testing.expectEqual(plain.len, std.mem.readInt(u32, named[if (named[4] & 0x20 != 0) 5 else 6..][0..4], .little));
+}
+
+test "[cli] - [presets]: each has its name and its older number, even is the default, and each is smaller than the last" {
+    const io = std.testing.io;
+    const allocator = std.testing.allocator;
+    const executable = try std.Io.Dir.cwd().realPathFileAlloc(io, COMMAND, allocator);
+    defer allocator.free(executable);
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var plain: [30_000]u8 = undefined;
+    var random = std.Random.DefaultPrng.init(0);
+    var at: usize = 0;
+    while (at < plain.len) {
+        const words = "every preset reads the same words and finds more or fewer of them again ";
+        const n = @min(plain.len - at, random.random().intRangeAtMost(usize, 3, 12));
+        @memcpy(plain[at..][0..n], words[random.random().uintLessThan(usize, words.len - 12)..][0..n]);
+        at += n;
+    }
+    try tmp.dir.writeFile(io, .{ .sub_path = "plain", .data = &plain });
+    var before: usize = plain.len;
+    for ([_][]const []const []const u8{ &.{ &.{"--fast"}, &.{ "--level", "1" } }, &.{ &.{"--even"}, &.{ "--level", "5" }, &.{} }, &.{ &.{"--dense"}, &.{ "--level", "9" } } }) |spellings| {
+        var first: ?[]u8 = null;
+        defer if (first) |bytes| allocator.free(bytes);
+        for (spellings) |spelling| {
+            const argv = try std.mem.concat(allocator, []const u8, &.{ &.{ executable, "compress" }, spelling, &.{"plain"} });
+            defer allocator.free(argv);
+            const result = try std.process.run(allocator, io, .{ .argv = argv, .cwd = .{ .dir = tmp.dir } });
+            defer allocator.free(result.stderr);
+            try std.testing.expectEqualStrings("", result.stderr);
+            if (first) |bytes| {
+                defer allocator.free(result.stdout);
+                try std.testing.expectEqualSlices(u8, bytes, result.stdout);
+            } else first = result.stdout;
+        }
+        try std.testing.expect(first.?.len < before);
+        before = first.?.len;
     }
 }
 
@@ -260,7 +341,20 @@ test "[cli] - [bgzf]: compress, EOF policy, and index follow bgzip's behavior" {
     const line_sizes = bgzfBlockSizes(lines.stdout, &sizes);
     try std.testing.expectEqual(@as(u32, 8), line_sizes[0]);
     try std.testing.expectEqual(@as(u32, 0), line_sizes[line_sizes.len - 1]);
-    for (line_sizes[1 .. line_sizes.len - 1]) |size| try std.testing.expect(size <= 65280);
+    var end: usize = 0;
+    for (line_sizes[0 .. line_sizes.len - 1]) |size| {
+        end += size;
+        try std.testing.expect(size <= 65280 and (end == text.len or text[end - 1] == '\n'));
+    }
+    for ([_]usize{ 65_000, 66_000 }, [_]u32{ 65280, 8 }) |zero, first| {
+        var holds_zero = text[0..70_000].*;
+        holds_zero[zero] = 0;
+        try tmp.dir.writeFile(io, .{ .sub_path = "zero", .data = &holds_zero });
+        const cut = try Run.run(&.{ executable, "compress", "--format", "bgzf", "zero" }, tmp.dir);
+        defer allocator.free(cut.stdout);
+        defer allocator.free(cut.stderr);
+        try std.testing.expectEqual(first, bgzfBlockSizes(cut.stdout, &sizes)[0]);
+    }
     const binary = try Run.run(&.{ executable, "compress", "--format", "bgzf", "--binary", "text" }, tmp.dir);
     defer allocator.free(binary.stdout);
     defer allocator.free(binary.stderr);
@@ -270,7 +364,8 @@ test "[cli] - [bgzf]: compress, EOF policy, and index follow bgzip's behavior" {
     const warning = "zipir: warning: EOF marker is absent. The input may be truncated\n";
     const cases = .{
         .{ &.{ executable, "decompress", "t.gz" }, @as(u8, 0), text, "" },
-        .{ &.{ executable, "test", "t.gz" }, @as(u8, 0), "", "" },
+        .{ &.{ executable, "test", "--max-output-bytes", "150000", "t.gz" }, @as(u8, 0), "", "" },
+        .{ &.{ executable, "test", "--max-output-bytes", "149999", "t.gz" }, @as(u8, 1), "", "zipir: OutputLimitExceeded\n" },
         .{ &.{ executable, "decompress", "cut.gz" }, @as(u8, 0), text, warning },
         .{ &.{ executable, "test", "cut.gz" }, @as(u8, 1), "", "zipir: MissingEofMarker\n" },
         .{ &.{ executable, "decompress", "--format", "gzip", "cut.gz" }, @as(u8, 0), text, "" },
@@ -468,6 +563,12 @@ test "[cli] - [tar]: create, list, and test agree in every format, with the end-
         try std.testing.expectEqual(std.process.Child.Term{ .exited = 0 }, listed.term);
         try std.testing.expectEqualStrings(expected, listed.stdout);
         try std.testing.expectEqualStrings("", listed.stderr);
+        const tested = try Run.run(&.{ executable, "tar", "test", "d." ++ format }, tmp.dir);
+        defer allocator.free(tested.stdout);
+        defer allocator.free(tested.stderr);
+        try std.testing.expectEqual(std.process.Child.Term{ .exited = 0 }, tested.term);
+        try std.testing.expectEqualStrings("", tested.stdout);
+        try std.testing.expectEqualStrings("", tested.stderr);
     }
     const archive = plain.?;
     try tmp.dir.writeFile(io, .{ .sub_path = "cut.tar", .data = archive[0 .. archive.len - 1024] });
@@ -475,7 +576,6 @@ test "[cli] - [tar]: create, list, and test agree in every format, with the end-
     corrupt[0] ^= 1;
     try tmp.dir.writeFile(io, .{ .sub_path = "corrupt.tar", .data = &corrupt });
     const cases = .{
-        .{ &.{ executable, "tar", "test", "d.gzip" }, @as(u8, 0), "", "" },
         .{ &.{ executable, "tar", "test", "--format", "none", "--", "d.none" }, @as(u8, 0), "", "" },
         .{ &.{ executable, "tar", "list", "cut.tar" }, @as(u8, 0), expected, "zipir: warning: end-of-archive blocks are absent. The archive may be truncated\n" },
         .{ &.{ executable, "tar", "test", "cut.tar" }, @as(u8, 1), "", "zipir: MissingEndMarker\n" },
@@ -506,5 +606,68 @@ test "[cli] - [tar]: create, list, and test agree in every format, with the end-
         defer allocator.free(bad.stderr);
         try std.testing.expectEqual(std.process.Child.Term{ .exited = 2 }, bad.term);
         try std.testing.expectEqualStrings(help.stdout, bad.stderr);
+    }
+}
+
+fn tarHeader(name: []const u8, link: []const u8, kind: u8, mode: u32, mtime: u64) ![512]u8 {
+    var header: [512]u8 = @splat(0);
+    @memcpy(header[0..name.len], name);
+    @memcpy(header[157..][0..link.len], link);
+    header[156] = kind;
+    _ = try std.fmt.bufPrint(header[100..107], "{o:0>7}", .{mode});
+    _ = try std.fmt.bufPrint(header[124..135], "{o:0>11}", .{0});
+    _ = try std.fmt.bufPrint(header[136..147], "{o:0>11}", .{mtime});
+    @memset(header[148..156], ' ');
+    var sum: u32 = 0;
+    for (header) |byte| sum += byte;
+    _ = try std.fmt.bufPrint(header[148..155], "{o:0>6}\x00", .{sum});
+    return header;
+}
+
+test "[cli] - [tar]: list prints special mode bits as GNU tar does, times in UTC, and nothing for an empty archive" {
+    const io = std.testing.io;
+    const allocator = std.testing.allocator;
+    const executable = try std.Io.Dir.cwd().realPathFileAlloc(io, COMMAND, allocator);
+    defer allocator.free(executable);
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const entries = [_]struct { u32, u64, []const u8 }{
+        .{ 0o4755, 951_782_399, "-rwsr-xr-x 0 2000-02-28 23:59:59 x\n" },
+        .{ 0o2640, 951_782_400, "-rw-r-S--- 0 2000-02-29 00:00:00 x\n" },
+        .{ 0o1777, 1_709_251_199, "-rwxrwxrwt 0 2024-02-29 23:59:59 x\n" },
+        .{ 0o1776, 1_709_251_200, "-rwxrwxrwT 0 2024-03-01 00:00:00 x\n" },
+        .{ 0o4644, 1_735_689_599, "-rwSr--r-- 0 2024-12-31 23:59:59 x\n" },
+        .{ 0o7000, 4_102_444_800, "---S--S--T 0 2100-01-01 00:00:00 x\n" },
+    };
+    var archive: [512 * (entries.len + 2)]u8 = @splat(0);
+    for (entries, 0..) |entry, i| archive[512 * i ..][0..512].* = try tarHeader("x", "", '0', entry[0], entry[1]);
+    var expected: std.Io.Writer.Allocating = .init(allocator);
+    defer expected.deinit();
+    var random = std.Random.DefaultPrng.init(9);
+    var times: std.Io.Writer.Allocating = .init(allocator);
+    defer times.deinit();
+    for (0..1000) |_| {
+        const seconds = random.random().uintLessThan(u64, 1 << 33);
+        const instant: std.time.epoch.EpochSeconds = .{ .secs = seconds };
+        const day = instant.getEpochDay().calculateYearDay();
+        const month = day.calculateMonthDay();
+        const clock = instant.getDaySeconds();
+        try times.writer.writeAll(&try tarHeader("x", "", '0', 0o644, seconds));
+        try expected.writer.print("-rw-r--r-- 0 {d:0>4}-{d:0>2}-{d:0>2} {d:0>2}:{d:0>2}:{d:0>2} x\n", .{ day.year, month.month.numeric(), month.day_index + 1, clock.getHoursIntoDay(), clock.getMinutesIntoHour(), clock.getSecondsIntoMinute() });
+    }
+    try times.writer.writeAll(&archive);
+    for (entries) |entry| try expected.writer.writeAll(entry[2]);
+    try tmp.dir.writeFile(io, .{ .sub_path = "times.tar", .data = times.written() });
+    try tmp.dir.writeFile(io, .{ .sub_path = "empty.tar", .data = &@as([1024]u8, @splat(0)) });
+    for ([_]struct { []const u8, []const u8 }{
+        .{ "times.tar", expected.written() },
+        .{ "empty.tar", "" },
+    }) |case| {
+        const result = try std.process.run(allocator, io, .{ .argv = &.{ executable, "tar", "list", case[0] }, .cwd = .{ .dir = tmp.dir } });
+        defer allocator.free(result.stdout);
+        defer allocator.free(result.stderr);
+        try std.testing.expectEqualStrings("", result.stderr);
+        try std.testing.expectEqualStrings(case[1], result.stdout);
+        try std.testing.expectEqual(std.process.Child.Term{ .exited = 0 }, result.term);
     }
 }

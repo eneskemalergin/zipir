@@ -68,137 +68,183 @@ fn report(io: std.Io, comptime format: []const u8, args: anytype) !void {
     try stderr.interface.flush();
 }
 
+const Verb = enum { compress, decompress, @"test", list, create };
+
 fn run(io: std.Io, process_args: std.process.Args) !u8 {
     const allocator = std.heap.page_allocator;
     const args = try process_args.toSlice(allocator);
     defer allocator.free(args);
     var output_buffer: [4096]u8 = undefined;
     var stdout = std.Io.File.stdout().writerStreaming(io, &output_buffer);
-    errdefer stdout.interface.flush() catch {};
-    if (args.len <= 1 or (args.len == 2 and std.mem.eql(u8, args[1], "--version"))) {
-        try stdout.interface.print("zipir {d}.{d}.{d}\n", .{
-            zipir.version.major, zipir.version.minor, zipir.version.patch,
-        });
-        try stdout.interface.flush();
+    const out = &stdout.interface;
+    errdefer out.flush() catch {};
+    const command = if (args.len > 1) args[1] else "--version";
+    if (args.len <= 2 and std.mem.eql(u8, command, "--version")) {
+        const version = zipir.version;
+        try out.print("zipir {d}.{d}.{d}\n", .{ version.major, version.minor, version.patch });
+        try out.flush();
         return 0;
     }
-    if (args.len == 2 and std.mem.eql(u8, args[1], "--help")) {
-        try stdout.interface.writeAll(USAGE);
-        try stdout.interface.flush();
+    if (args.len == 2 and std.mem.eql(u8, command, "--help")) {
+        try out.writeAll(USAGE);
+        try out.flush();
         return 0;
     }
-    if (std.mem.eql(u8, args[1], "bgzf")) return bgzfIndex(io, allocator, args[2..]);
-    if (std.mem.eql(u8, args[1], "tar")) return tarCommand(io, allocator, args[2..], &stdout.interface);
-    const verify = std.mem.eql(u8, args[1], "test");
-    const compress = std.mem.eql(u8, args[1], "compress");
-    if (!compress and !verify and !std.mem.eql(u8, args[1], "decompress")) return usage(io);
-    var path: ?[]const u8 = null;
-    var format: ?zipir.Format = null;
-    var max_output_bytes: u64 = std.math.maxInt(u64);
-    var preset: zipir.Preset = .even;
-    var literal = false;
-    var bgzf_output = false;
-    var binary = false;
-    var has_format = false;
-    var has_limit = false;
-    var has_preset = false;
-    var i: usize = 2;
-    while (i < args.len) : (i += 1) {
-        const arg = args[i];
-        if (!literal and std.mem.eql(u8, arg, "--")) {
-            literal = true;
-            continue;
-        }
-        if (!literal and std.mem.eql(u8, arg, "--format")) {
-            if (has_format or i + 1 == args.len) return usage(io);
-            i += 1;
-            if (std.mem.eql(u8, args[i], "auto")) {
-                if (compress) return usage(io);
-            } else if (std.mem.eql(u8, args[i], "bgzf")) {
-                if (!compress) return usage(io);
-                bgzf_output = true;
-            } else format = std.meta.stringToEnum(zipir.Format, args[i]) orelse return usage(io);
-            has_format = true;
-            continue;
-        }
-        if (!literal and std.mem.eql(u8, arg, "--max-output-bytes")) {
-            if (compress or has_limit or i + 1 == args.len) return usage(io);
-            i += 1;
-            max_output_bytes = std.fmt.parseInt(u64, args[i], 10) catch return usage(io);
-            has_limit = true;
-            continue;
-        }
-        if (!literal and presetFlag(arg) != null) {
-            if (!compress or has_preset) return usage(io);
-            preset = presetFlag(arg).?;
-            has_preset = true;
-            continue;
-        }
-        if (!literal and std.mem.eql(u8, arg, "--level")) {
-            if (!compress or has_preset or i + 1 == args.len) return usage(io);
-            i += 1;
-            const number = std.fmt.parseInt(u8, args[i], 10) catch return usage(io);
-            preset = std.enums.fromInt(zipir.Preset, number) orelse return usage(io);
-            has_preset = true;
-            continue;
-        }
-        if (!literal and std.mem.eql(u8, arg, "--binary")) {
-            if (!compress or binary) return usage(io);
-            binary = true;
-            continue;
-        }
-        if (path != null or (!literal and arg.len > 1 and arg[0] == '-')) return usage(io);
-        path = arg;
+    if (std.mem.eql(u8, command, "bgzf")) return bgzfIndex(io, allocator, args[2..]);
+    const tar = std.mem.eql(u8, command, "tar");
+    if (tar and args.len == 2) return usage(io);
+    const verb = std.meta.stringToEnum(Verb, if (tar) args[2] else command) orelse return usage(io);
+    if (verb != .@"test" and tar != (verb == .list or verb == .create)) return usage(io);
+    var options = try Options.parse(allocator, args[if (tar) 3 else 2..], verb, tar) orelse return usage(io);
+    defer options.paths.deinit(allocator);
+    const paths = options.paths.items;
+    if (verb == .create) {
+        if (paths.len == 0) return usage(io);
+        try createArchive(io, allocator, paths, options, out);
+        try out.flush();
+        return 0;
     }
-    if (binary and !bgzf_output) return usage(io);
-    const input_path = path orelse "-";
-    const stdin = std.mem.eql(u8, input_path, "-");
-    const file = if (stdin) std.Io.File.stdin() else try std.Io.Dir.cwd().openFile(io, input_path, .{});
+    if (paths.len > 1) return usage(io);
+    const stdin = paths.len == 0 or std.mem.eql(u8, paths[0], "-");
+    const file = if (stdin) std.Io.File.stdin() else try std.Io.Dir.cwd().openFile(io, paths[0], .{});
     defer if (!stdin) file.close(io);
-    var input_buffer: [32768]u8 = undefined;
-    var reader = file.readerStreaming(io, &input_buffer);
-    if (bgzf_output) {
-        try compressBgzf(io, allocator, file, &stdout.interface, preset, binary);
-        try stdout.interface.flush();
+    var input_buffer: [65536]u8 = undefined;
+    const looks_for_lines = verb == .compress and std.meta.eql(options.format, .bgzf);
+    var reader = file.readerStreaming(io, input_buffer[0..if (looks_for_lines) input_buffer.len else input_buffer.len / 2]);
+    const input = &reader.interface;
+    if (verb == .compress) {
+        const size = if (stdin) 0 else try regularSize(io, file);
+        pack(allocator, input, options, size, out) catch |err| {
+            return if (err == error.WriteFailed and stdout.err == null) error.InputSizeChanged else err;
+        };
+        try out.flush();
         return 0;
     }
-    if (compress) {
-        switch (format orelse .gzip) {
-            inline else => |selected| {
-                const encoder = try createWorkspace(zipir.Compressor(selected));
-                defer destroyWorkspace(encoder);
-                try encoder.init(&stdout.interface, .{ .preset = preset });
-                if (comptime selected == .zstd) {
-                    if (!stdin) {
-                        const info = try file.stat(io);
-                        if (info.kind == .file and info.size >= ZSTD_PLEDGE_MIN) encoder.pledge(info.size);
-                    }
-                }
-                compressAll(encoder, &reader.interface) catch |err| {
-                    return if (err == error.WriteFailed and stdout.err == null) error.InputSizeChanged else err;
-                };
-            },
-        }
-        try stdout.interface.flush();
-        return 0;
-    }
-    const input: Input = if (format) |known| .{ .codec = known } else try detect(&reader.interface, false) orelse return unknownFormat(io);
+    const format = options.format orelse try detect(input, tar) orelse return unknownFormat(io);
+    const verify = verb == .@"test";
+    if (tar) return readArchive(io, allocator, input, format, verify, out);
     var discard: std.Io.Writer.Discarding = .init(&.{});
-    const writer = if (verify) &discard.writer else &stdout.interface;
-    if (input == .plain) return unknownFormat(io);
-    if (input == .codec) {
-        switch (input.codec) {
+    const writer = if (verify) &discard.writer else out;
+    try unpack(io, allocator, input, format, options.max_output_bytes orelse std.math.maxInt(u64), verify, writer);
+    try writer.flush();
+    return 0;
+}
+
+const Options = struct {
+    format: ?Kind = null,
+    preset: ?zipir.Preset = null,
+    max_output_bytes: ?u64 = null,
+    binary: bool = false,
+    paths: std.ArrayList([]const u8) = .empty,
+
+    fn parse(allocator: std.mem.Allocator, args: []const [:0]const u8, verb: Verb, tar: bool) !?Options {
+        const writes = verb == .compress or verb == .create;
+        var options: Options = .{};
+        var has_format = false;
+        var i: usize = 0;
+        while (i < args.len) : (i += 1) {
+            const arg = args[i];
+            if (std.mem.eql(u8, arg, "--")) {
+                for (args[i + 1 ..]) |path| try options.paths.append(allocator, path);
+                break;
+            }
+            if (arg.len < 2 or arg[0] != '-') {
+                try options.paths.append(allocator, arg);
+                continue;
+            }
+            if (std.mem.eql(u8, arg, "--binary")) {
+                if (verb != .compress or options.binary) return null;
+                options.binary = true;
+                continue;
+            }
+            const preset = if (std.mem.startsWith(u8, arg, "--")) std.meta.stringToEnum(zipir.Preset, arg[2..]) else null;
+            if (preset != null) {
+                if (!writes or options.preset != null) return null;
+                options.preset = preset;
+                continue;
+            }
+            i += 1;
+            if (i == args.len) return null;
+            const value = args[i];
+            if (std.mem.eql(u8, arg, "--format")) {
+                if (has_format) return null;
+                has_format = true;
+                if (!writes and std.mem.eql(u8, value, "auto")) continue;
+                options.format = formatNamed(value, writes, tar) orelse return null;
+            } else if (std.mem.eql(u8, arg, "--level")) {
+                if (!writes or options.preset != null) return null;
+                options.preset = std.enums.fromInt(zipir.Preset, std.fmt.parseInt(u8, value, 10) catch return null) orelse return null;
+            } else if (std.mem.eql(u8, arg, "--max-output-bytes")) {
+                if (writes or tar or options.max_output_bytes != null) return null;
+                options.max_output_bytes = std.fmt.parseInt(u64, value, 10) catch return null;
+            } else return null;
+        }
+        if (options.binary and !std.meta.eql(options.format, .bgzf)) return null;
+        return options;
+    }
+
+    fn formatNamed(name: []const u8, writes: bool, tar: bool) ?Kind {
+        if (std.mem.eql(u8, name, "none")) return if (tar) .plain else null;
+        if (std.mem.eql(u8, name, "bgzf")) return if (tar or writes) .bgzf else null;
+        const codec = std.meta.stringToEnum(zipir.Format, name) orelse return null;
+        return if (tar and codec == .deflate) null else .{ .codec = codec };
+    }
+};
+
+fn regularSize(io: std.Io, file: std.Io.File) !u64 {
+    const info = try file.stat(io);
+    return if (info.kind == .file) info.size else 0;
+}
+
+fn pack(allocator: std.mem.Allocator, input: *std.Io.Reader, options: Options, size: u64, out: *std.Io.Writer) !void {
+    const preset = options.preset orelse .even;
+    switch (options.format orelse Kind{ .codec = .gzip }) {
+        .codec => |codec| switch (codec) {
+            inline else => |known| {
+                const encoder = try createWorkspace(zipir.Compressor(known));
+                defer destroyWorkspace(encoder);
+                try encoder.init(out, .{ .preset = preset });
+                if (known == .zstd and size >= ZSTD_PLEDGE_MIN) encoder.pledge(size);
+                try compressAll(encoder, input);
+            },
+        },
+        .bgzf => {
+            const head = input.peekGreedy(input.buffer.len) catch |err| switch (err) {
+                error.EndOfStream => input.buffered(),
+                error.ReadFailed => return err,
+            };
+            const encoder = try allocator.create(zipir.bgzf.Compressor);
+            defer allocator.destroy(encoder);
+            try encoder.init(out, .{ .preset = preset, .split = if (options.binary or std.mem.findScalar(u8, head, 0) != null) .fill else .lines });
+            compressAll(encoder, input) catch |err| return encoder.err orelse err;
+        },
+        .plain => _ = try input.streamRemaining(out),
+    }
+}
+
+fn unpack(io: std.Io, allocator: std.mem.Allocator, input: *std.Io.Reader, format: Kind, max_output_bytes: u64, verify: bool, out: *std.Io.Writer) !void {
+    switch (format) {
+        .codec => |codec| switch (codec) {
             inline else => |known| {
                 const decoder = try createWorkspace(zipir.Decompressor(known));
                 defer destroyWorkspace(decoder);
-                try decodeAll(known, decoder, &reader.interface, writer, .{ .max_output_bytes = max_output_bytes });
+                decompressAll(decoder, input, out, .{ .max_output_bytes = max_output_bytes }) catch |err| {
+                    if (known == .zstd and err == error.WindowTooLarge) zstd_window_refused = true;
+                    return err;
+                };
             },
-        }
-        try writer.flush();
-        return 0;
+        },
+        .bgzf => {
+            const decoder = try allocator.create(zipir.bgzf.Decompressor);
+            defer allocator.destroy(decoder);
+            decompressAll(decoder, input, out, .{ .max_output_bytes = max_output_bytes, .require_eof_marker = true }) catch |err| {
+                if (verify or err != error.MissingEofMarker) return err;
+                try out.flush();
+                try report(io, "zipir: warning: EOF marker is absent. The input may be truncated\n", .{});
+            };
+        },
+        .plain => _ = try input.streamRemaining(out),
     }
-    try decompressBgzf(io, allocator, &reader.interface, writer, max_output_bytes, verify);
-    return 0;
 }
 
 fn createWorkspace(comptime T: type) !*T {
@@ -224,9 +270,9 @@ fn compressAll(encoder: anytype, input: *std.Io.Reader) !void {
     _ = try encoder.finish();
 }
 
-const Input = union(enum) { codec: zipir.Format, bgzf, plain };
+const Kind = union(enum) { codec: zipir.Format, bgzf, plain };
 
-fn detect(reader: *std.Io.Reader, archive: bool) !?Input {
+fn detect(reader: *std.Io.Reader, archive: bool) !?Kind {
     if (archive) {
         if (reader.peek(512)) |block| {
             if (zipir.tar.isHeader(block[0..512]) or std.mem.allEqual(u8, block, 0)) return .plain;
@@ -253,7 +299,7 @@ fn isBgzf(reader: *std.Io.Reader) !bool {
         error.EndOfStream => return false,
         error.ReadFailed => return err,
     };
-    if (fixed[0] != 0x1f or fixed[1] != 0x8b or fixed[3] & 4 == 0) return false;
+    if (fixed[3] & 4 == 0) return false;
     const header_len = 12 + @as(usize, std.mem.readInt(u16, fixed[10..12], .little));
     if (header_len > reader.buffer.len) return false;
     const header = reader.peek(header_len) catch |err| switch (err) {
@@ -267,20 +313,6 @@ fn isBgzf(reader: *std.Io.Reader) !bool {
         i += 4 + len;
     }
     return false;
-}
-
-fn compressBgzf(io: std.Io, allocator: std.mem.Allocator, file: std.Io.File, out: *std.Io.Writer, preset: zipir.Preset, binary: bool) !void {
-    var buffer: [65536]u8 = undefined;
-    var reader = file.readerStreaming(io, &buffer);
-    const head = reader.interface.peekGreedy(buffer.len) catch |err| switch (err) {
-        error.EndOfStream => reader.interface.buffered(),
-        error.ReadFailed => return err,
-    };
-    const split: zipir.bgzf.Split = if (binary or std.mem.findScalar(u8, head, 0) != null) .fill else .lines;
-    const encoder = try allocator.create(zipir.bgzf.Compressor);
-    defer allocator.destroy(encoder);
-    try encoder.init(out, .{ .preset = preset, .split = split });
-    compressAll(encoder, &reader.interface) catch |err| return encoder.err orelse err;
 }
 
 fn bgzfIndex(io: std.Io, allocator: std.mem.Allocator, args: []const [:0]const u8) !u8 {
@@ -317,78 +349,12 @@ fn bgzfIndex(io: std.Io, allocator: std.mem.Allocator, args: []const [:0]const u
     return 0;
 }
 
-fn decompressBgzf(io: std.Io, allocator: std.mem.Allocator, reader: *std.Io.Reader, writer: *std.Io.Writer, max_output_bytes: u64, verify: bool) !void {
-    const decoder = try allocator.create(zipir.bgzf.Decompressor);
-    defer allocator.destroy(decoder);
-    try decompressAll(decoder, reader, writer, .{ .max_output_bytes = max_output_bytes, .require_eof_marker = verify });
-    try writer.flush();
-    if (decoder.framing.eof_marker) return;
-    try report(io, "zipir: warning: EOF marker is absent. The input may be truncated\n", .{});
-}
-
-fn tarCommand(io: std.Io, allocator: std.mem.Allocator, args: []const [:0]const u8, stdout: *std.Io.Writer) !u8 {
-    if (args.len == 0) return usage(io);
-    const create = std.mem.eql(u8, args[0], "create");
-    const verify = std.mem.eql(u8, args[0], "test");
-    if (!create and !verify and !std.mem.eql(u8, args[0], "list")) return usage(io);
-    var input: ?Input = null;
-    var preset: zipir.Preset = .even;
-    var has_format = false;
-    var has_preset = false;
-    var literal = false;
-    var paths: std.ArrayList([]const u8) = .empty;
-    defer paths.deinit(allocator);
-    var i: usize = 1;
-    while (i < args.len) : (i += 1) {
-        const arg = args[i];
-        if (!literal and std.mem.eql(u8, arg, "--")) {
-            literal = true;
-            continue;
-        }
-        if (!literal and std.mem.eql(u8, arg, "--format")) {
-            if (has_format or i + 1 == args.len) return usage(io);
-            i += 1;
-            input = if (std.mem.eql(u8, args[i], "none")) .plain else if (std.mem.eql(u8, args[i], "bgzf")) .bgzf else if (!create and std.mem.eql(u8, args[i], "auto")) null else .{ .codec = std.meta.stringToEnum(zipir.Format, args[i]) orelse return usage(io) };
-            if (std.meta.eql(input, Input{ .codec = .deflate })) return usage(io);
-            has_format = true;
-            continue;
-        }
-        if (!literal and presetFlag(arg) != null) {
-            if (!create or has_preset) return usage(io);
-            preset = presetFlag(arg).?;
-            has_preset = true;
-            continue;
-        }
-        if (!literal and std.mem.eql(u8, arg, "--level")) {
-            if (!create or has_preset or i + 1 == args.len) return usage(io);
-            i += 1;
-            const value = std.fmt.parseInt(u8, args[i], 10) catch return usage(io);
-            preset = std.enums.fromInt(@TypeOf(preset), value) orelse return usage(io);
-            has_preset = true;
-            continue;
-        }
-        if (!literal and arg.len > 1 and arg[0] == '-') return usage(io);
-        try paths.append(allocator, arg);
-    }
-    if (create) {
-        if (paths.items.len == 0) return usage(io);
-        try createArchive(io, allocator, paths.items, input orelse .{ .codec = .gzip }, preset, stdout);
-        try stdout.flush();
-        return 0;
-    }
-    if (paths.items.len > 1) return usage(io);
-    const input_path = if (paths.items.len == 1) paths.items[0] else "-";
-    const stdin = std.mem.eql(u8, input_path, "-");
-    const file = if (stdin) std.Io.File.stdin() else try std.Io.Dir.cwd().openFile(io, input_path, .{});
-    defer if (!stdin) file.close(io);
-    var input_buffer: [32768]u8 = undefined;
-    var reader = file.readerStreaming(io, &input_buffer);
-    const selected = input orelse try detect(&reader.interface, true) orelse return unknownFormat(io);
+fn readArchive(io: std.Io, allocator: std.mem.Allocator, input: *std.Io.Reader, format: Kind, verify: bool, stdout: *std.Io.Writer) !u8 {
     var name: [zipir.tar.MAX_NAME + 1]u8 = undefined;
     var link: [zipir.tar.MAX_NAME + 1]u8 = undefined;
     var lister: Lister = .{ .out = if (verify) null else stdout };
     var archive: zipir.tar.Reader(Lister) = .init(&lister, .{ .name = &name, .link = &link });
-    readArchive(io, allocator, &reader.interface, selected, &archive.writer, verify) catch |err| {
+    unpack(io, allocator, input, format, std.math.maxInt(u64), verify, &archive.writer) catch |err| {
         if (err == error.WriteFailed) _ = try archive.finish();
         return err;
     };
@@ -398,34 +364,6 @@ fn tarCommand(io: std.Io, allocator: std.mem.Allocator, args: []const [:0]const 
     if (verify) return error.MissingEndMarker;
     try report(io, "zipir: warning: end-of-archive blocks are absent. The archive may be truncated\n", .{});
     return 0;
-}
-
-fn decodeAll(comptime format: zipir.Format, decoder: anytype, reader: *std.Io.Reader, writer: *std.Io.Writer, options: std.meta.Child(@TypeOf(decoder)).DecompressOptions) !void {
-    decompressAll(decoder, reader, writer, options) catch |err| {
-        if (format == .zstd and err == error.WindowTooLarge) zstd_window_refused = true;
-        return err;
-    };
-}
-
-fn readArchive(io: std.Io, allocator: std.mem.Allocator, reader: *std.Io.Reader, input: Input, archive: *std.Io.Writer, verify: bool) !void {
-    switch (input) {
-        .codec => |codec| switch (codec) {
-            inline else => |known| {
-                const decoder = try createWorkspace(zipir.Decompressor(known));
-                defer destroyWorkspace(decoder);
-                try decodeAll(known, decoder, reader, archive, .{});
-            },
-        },
-        .bgzf => try decompressBgzf(io, allocator, reader, archive, std.math.maxInt(u64), verify),
-        .plain => while (true) {
-            const bytes = reader.peekGreedy(1) catch |err| switch (err) {
-                error.EndOfStream => return,
-                error.ReadFailed => return err,
-            };
-            try archive.writeAll(bytes);
-            reader.toss(bytes.len);
-        },
-    }
 }
 
 const Lister = struct {
@@ -497,41 +435,16 @@ fn civil(seconds: i64) Civil {
     };
 }
 
-fn presetFlag(arg: []const u8) ?zipir.Preset {
-    if (!std.mem.startsWith(u8, arg, "--")) return null;
-    return std.meta.stringToEnum(zipir.Preset, arg[2..]);
-}
-
-fn createArchive(io: std.Io, allocator: std.mem.Allocator, paths: []const []const u8, output: Input, preset: zipir.Preset, stdout: *std.Io.Writer) !void {
+fn createArchive(io: std.Io, allocator: std.mem.Allocator, paths: []const []const u8, options: Options, stdout: *std.Io.Writer) !void {
     for (paths) |path| if (!safePath(path)) return error.UnsafePath;
     var tree: Tree = .{ .io = io, .allocator = allocator, .roots = paths };
     defer tree.deinit();
     var buffer: [65536]u8 = undefined;
     var archive: zipir.tar.Writer(Tree) = .init(&tree, &buffer, .{});
-    writeArchive(allocator, &archive.reader, output, preset, stdout) catch |err| {
+    pack(allocator, &archive.reader, options, 0, stdout) catch |err| {
         if (err == error.ReadFailed) _ = try archive.finish();
         return err;
     };
-}
-
-fn writeArchive(allocator: std.mem.Allocator, archive: *std.Io.Reader, output: Input, preset: zipir.Preset, stdout: *std.Io.Writer) !void {
-    switch (output) {
-        .codec => |codec| switch (codec) {
-            inline else => |known| {
-                const encoder = try createWorkspace(zipir.Compressor(known));
-                defer destroyWorkspace(encoder);
-                try encoder.init(stdout, .{ .preset = preset });
-                try compressAll(encoder, archive);
-            },
-        },
-        .bgzf => {
-            const encoder = try allocator.create(zipir.bgzf.Compressor);
-            defer allocator.destroy(encoder);
-            try encoder.init(stdout, .{ .preset = preset });
-            compressAll(encoder, archive) catch |err| return encoder.err orelse err;
-        },
-        .plain => _ = try archive.streamRemaining(stdout),
-    }
 }
 
 fn safePath(path: []const u8) bool {
