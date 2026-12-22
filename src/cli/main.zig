@@ -508,7 +508,8 @@ fn createArchive(io: std.Io, allocator: std.mem.Allocator, paths: []const []cons
         messages.about = path;
         return error.UnsafePath;
     };
-    var tree: Tree = .{ .io = io, .messages = messages, .allocator = allocator, .roots = paths };
+    const output = std.Io.File.stdout().stat(io) catch null;
+    var tree: Tree = .{ .io = io, .messages = messages, .output = if (output) |file| file.inode else null, .allocator = allocator, .roots = paths };
     defer tree.deinit();
     var buffer: [65536]u8 = undefined;
     var archive: zipir.tar.Writer(Tree) = .init(&tree, &buffer, .{});
@@ -532,6 +533,7 @@ fn safePath(path: []const u8) bool {
 const Tree = struct {
     io: std.Io,
     messages: *Messages,
+    output: ?std.Io.File.INode,
     allocator: std.mem.Allocator,
     roots: []const []const u8,
     root_index: usize = 0,
@@ -622,6 +624,10 @@ const Tree = struct {
                 return .{ .name = path, .link_name = self.link[0..n], .kind = .symlink, .size = 0, .mode = mode, .mtime = 0 };
             },
             .file => {
+                if (self.isOutput(stat)) {
+                    try self.warn("skipped, it is the archive itself");
+                    return null;
+                }
                 const file = try cwd.openFile(self.io, path, .{});
                 self.file = file;
                 self.file_reader = file.readerStreaming(self.io, &self.read_buffer);
@@ -639,6 +645,13 @@ const Tree = struct {
         self.messages.about = self.path.items;
         defer self.messages.about = null;
         try self.messages.say("warning: {s}", .{what});
+    }
+
+    fn isOutput(self: *Tree, stat: std.Io.File.Stat) bool {
+        if (self.output != stat.inode) return false;
+        const output = std.Io.File.stdout().stat(self.io) catch return false;
+        return output.kind == .file and output.size == stat.size and
+            output.mtime.nanoseconds == stat.mtime.nanoseconds and output.ctime.nanoseconds == stat.ctime.nanoseconds;
     }
 
     fn freeFrame(self: *Tree, frame: Frame) void {

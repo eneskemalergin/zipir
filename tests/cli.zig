@@ -818,3 +818,38 @@ test "[cli] - [failure]: a file that cannot be read is named, with the reason, a
         try std.testing.expectEqualStrings(case[1], result.stderr);
     }
 }
+
+test "[cli] - [tar]: an archive written into the folder it packs, or named as a path, leaves itself out with a warning" {
+    const io = std.testing.io;
+    const allocator = std.testing.allocator;
+    const executable = try std.Io.Dir.cwd().realPathFileAlloc(io, COMMAND, allocator);
+    defer allocator.free(executable);
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(io, "d/sub");
+    var noise: [300_000]u8 = undefined;
+    var random = std.Random.DefaultPrng.init(3);
+    random.random().bytes(&noise);
+    for ([_][]const u8{ "d/a", "d/z" }) |path| try tmp.dir.writeFile(io, .{ .sub_path = path, .data = &noise });
+    const warning = "zipir: d/sub/self.tar: warning: skipped, it is the archive itself\n";
+    for ([_][]const []const u8{ &.{"d"}, &.{ "d/a", "d/sub/self.tar", "d/z" } }, [_]usize{ 4, 2 }) |paths, entries| {
+        for ([_][]const u8{ "none", "gzip", "zstd" }) |format| {
+            const archive = try tmp.dir.createFile(io, "d/sub/self.tar", .{});
+            defer archive.close(io);
+            const argv = try std.mem.concat(allocator, []const u8, &.{ &.{ executable, "tar", "create", "--format", format }, paths });
+            defer allocator.free(argv);
+            var child = try std.process.spawn(io, .{ .argv = argv, .cwd = .{ .dir = tmp.dir }, .stdin = .ignore, .stdout = .{ .file = archive }, .stderr = .pipe });
+            defer child.kill(io);
+            var buffer: [256]u8 = undefined;
+            var stderr = child.stderr.?.readerStreaming(io, &.{});
+            try std.testing.expectEqualStrings(warning, buffer[0..try stderr.interface.readSliceShort(&buffer)]);
+            try std.testing.expectEqual(std.process.Child.Term{ .exited = 0 }, try child.wait(io));
+            const listed = try std.process.run(allocator, io, .{ .argv = &.{ executable, "tar", "list", "d/sub/self.tar" }, .cwd = .{ .dir = tmp.dir } });
+            defer allocator.free(listed.stdout);
+            defer allocator.free(listed.stderr);
+            try std.testing.expectEqualStrings("", listed.stderr);
+            try std.testing.expectEqual(entries, std.mem.count(u8, listed.stdout, "\n"));
+            try std.testing.expectEqual(null, std.mem.find(u8, listed.stdout, "self.tar"));
+        }
+    }
+}
