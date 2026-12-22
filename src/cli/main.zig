@@ -24,8 +24,7 @@ const USAGE =
     \\       zipir --version
     \\       zipir --help
     \\
-    \\FORMAT is gzip, zlib, deflate, zstd, lz4, or snappy (framed, as in .sz files). compress and tar take
-    \\bgzf as well, and tar does not take deflate.
+    \\FORMAT is gzip, zlib, deflate, zstd, lz4, snappy (framed, as in .sz files), or bgzf. tar does not take deflate.
     \\compress writes gzip to stdout unless --format says otherwise; --even is the default preset,
     \\--fast trades size for speed, and --dense speed for size.
     \\BGZF blocks end at text lines, as bgzip's do, unless the first 64 KiB hold a NUL byte or --binary is given.
@@ -236,7 +235,7 @@ const Options = struct {
                 if (has_format) return arg;
                 has_format = true;
                 if (!writes and std.mem.eql(u8, value, "auto")) continue;
-                options.format = formatNamed(value, writes, tar) orelse return value;
+                options.format = formatNamed(value, tar) orelse return value;
             } else if (std.mem.eql(u8, arg, "--level")) {
                 if (!writes or options.preset != null) return arg;
                 options.preset = std.enums.fromInt(zipir.Preset, std.fmt.parseInt(u8, value, 10) catch return value) orelse return value;
@@ -249,9 +248,9 @@ const Options = struct {
         return null;
     }
 
-    fn formatNamed(name: []const u8, writes: bool, tar: bool) ?Kind {
+    fn formatNamed(name: []const u8, tar: bool) ?Kind {
         if (std.mem.eql(u8, name, "none")) return if (tar) .plain else null;
-        if (std.mem.eql(u8, name, "bgzf")) return if (tar or writes) .bgzf else null;
+        if (std.mem.eql(u8, name, "bgzf")) return .bgzf;
         const codec = std.meta.stringToEnum(zipir.Format, name) orelse return null;
         return if (tar and codec == .deflate) null else .{ .codec = codec };
     }

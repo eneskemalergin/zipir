@@ -11,6 +11,7 @@ Changes by version, newest first. Before 1.0, a minor version may change the API
 - **Bare LZ4 and Snappy blocks** (`BlockDecoder` and `BlockEncoder` of `zipir.lz4` and `zipir.snappy`): the blocks that databases, Parquet, Avro and other formats store inside their own files, read and written in memory.
 - **Slices into slices** (`SliceEncoder` in `gzip`, `zlib`, `deflate`, `zstd`, `lz4`, and `snappy`): compresses a slice straight into a buffer of your own, and says `OutputTooSmall` when the stream does not fit.
 - **Which format is it?** (`zipir.detect`): names the format that a reader's next bytes announce, without consuming any, as `--format auto` does in the command.
+- **`--format bgzf` for `decompress` and `test`**: refuses gzip that is not BGZF, with `NotBgzf`.
 
 ### Changed
 

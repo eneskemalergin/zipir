@@ -13,7 +13,7 @@ zipir --version
 zipir --help
 ```
 
-`FORMAT` is `gzip`, `zlib`, `deflate`, `zstd`, `lz4`, or `snappy`. `compress` and `tar` take `bgzf` as well, and `tar` does not take `deflate`. `FILE` defaults to standard input, and `-` names it explicitly, except for `bgzf index`, which needs a file. Output goes to standard output, except the `.gzi` that `bgzf index` writes beside its input, and input files are never changed. The examples on this page share one file, `notes.txt`:
+`FORMAT` is `gzip`, `zlib`, `deflate`, `zstd`, `lz4`, `snappy`, or `bgzf`, and `tar` does not take `deflate`. `FILE` defaults to standard input, and `-` names it explicitly, except for `bgzf index`, which needs a file. Output goes to standard output, except the `.gzi` that `bgzf index` writes beside its input, and input files are never changed. The examples on this page share one file, `notes.txt`:
 
 <!-- file: notes.txt -->
 ```text
@@ -72,7 +72,7 @@ Raw DEFLATE has no header, so nothing can recognize it.
 gzip, zlib, BGZF and zstd all start with bytes that say what they are.
 ```
 
-- `--format gzip` reads BGZF as ordinary gzip, since every BGZF block is a gzip member.
+- `--format gzip` reads BGZF as ordinary gzip, since every BGZF block is a gzip member. `--format bgzf` refuses gzip that is not BGZF, with `NotBgzf`.
 - Concatenated gzip members decode as one stream, and so do concatenated Snappy streams, and zstd or LZ4 frames, with any skippable frames between them skipped.
 - A zstd frame whose window is over 8 MiB, which `zstd --long` and the `--ultra` levels write on large inputs, is `WindowTooLarge` ([Formats and limits](Formats-and-Limits#zstd)). The command adds a line saying so and naming `zstd -d`, or `zstd.SliceDecoder` in a program, which take any window.
 - `--max-output-bytes N` fails once the decoded output would pass `N` bytes, so a small file cannot expand without bound. What was decoded up to the limit has already been written:
