@@ -902,3 +902,40 @@ test "[cli] - [tar]: folders deeper than the soft limit of open files are packed
     try std.testing.expectEqual(std.process.Child.Term{ .exited = 0 }, created.term);
     try std.testing.expect(created.stdout.len > 512 * levels);
 }
+
+test "[cli] - [tar]: a file that changes while it is packed is a warning, and one that shrinks an error" {
+    const io = std.testing.io;
+    const allocator = std.testing.allocator;
+    const executable = try std.Io.Dir.cwd().realPathFileAlloc(io, COMMAND, allocator);
+    defer allocator.free(executable);
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(io, "d");
+    const large = try allocator.alloc(u8, 1 << 20);
+    defer allocator.free(large);
+    @memset(large, 'a');
+    for ([_]enum { grown, rewritten, shrunk }{ .grown, .rewritten, .shrunk }) |change| {
+        try tmp.dir.writeFile(io, .{ .sub_path = "d/log", .data = large });
+        const file = try tmp.dir.openFile(io, "d/log", .{ .mode = .read_write });
+        defer file.close(io);
+        try file.setTimestamps(io, .{ .modify_timestamp = .{ .new = .fromNanoseconds(0) } });
+        var child = try std.process.spawn(io, .{ .argv = &.{ executable, "tar", "create", "--format", "none", "d" }, .cwd = .{ .dir = tmp.dir }, .stdin = .ignore, .stdout = .pipe, .stderr = .pipe });
+        defer child.kill(io);
+        var stdout = child.stdout.?.readerStreaming(io, &.{});
+        var archive: std.Io.Writer.Allocating = .init(allocator);
+        defer archive.deinit();
+        try stdout.interface.streamExact(&archive.writer, 1);
+        switch (change) {
+            .grown => try file.setLength(io, large.len + 1),
+            .rewritten => try file.writePositionalAll(io, "b", large.len - 1),
+            .shrunk => try file.setLength(io, large.len / 2),
+        }
+        _ = try stdout.interface.streamRemaining(&archive.writer);
+        var stderr = child.stderr.?.readerStreaming(io, &.{});
+        var buffer: [256]u8 = undefined;
+        const message = buffer[0..try stderr.interface.readSliceShort(&buffer)];
+        try std.testing.expectEqualStrings(if (change == .shrunk) "zipir: d/log: SourceTooShort\n" else "zipir: d/log: warning: changed while it was read\n", message);
+        try std.testing.expectEqual(std.process.Child.Term{ .exited = @intFromBool(change == .shrunk) }, try child.wait(io));
+        if (change != .shrunk) try std.testing.expectEqual(512 + 512 + large.len + 1024, archive.written().len);
+    }
+}

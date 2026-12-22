@@ -542,6 +542,7 @@ const Tree = struct {
     path: std.ArrayList(u8) = .empty,
     link: [zipir.tar.MAX_NAME + 1]u8 = undefined,
     file: ?std.Io.File = null,
+    stat: std.Io.File.Stat = undefined,
     file_reader: std.Io.File.Reader = undefined,
     read_buffer: [65536]u8 = undefined,
 
@@ -557,6 +558,8 @@ const Tree = struct {
 
     pub fn next(self: *Tree) !?zipir.tar.Entry {
         if (self.file) |f| {
+            const now = try f.stat(self.io);
+            if (now.size != self.stat.size or now.mtime.nanoseconds != self.stat.mtime.nanoseconds) try self.warn("changed while it was read");
             f.close(self.io);
             self.file = null;
         }
@@ -629,6 +632,7 @@ const Tree = struct {
                 }
                 const file = try parent.openFile(self.io, name, .{ .follow_symlinks = false });
                 self.file = file;
+                self.stat = stat;
                 self.file_reader = file.readerStreaming(self.io, &self.read_buffer);
                 self.file_reader.mode = .streaming_simple;
                 return .{ .name = path, .link_name = "", .kind = .file, .size = stat.size, .mode = mode, .mtime = 0 };
