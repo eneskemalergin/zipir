@@ -7,9 +7,9 @@
 //! compressor that fails while standard output has no error was given another number of bytes than the file reported,
 //! which is `InputSizeChanged`. Standard output and error are written at the position they share with other commands.
 //! `tar list` prints GNU `tar -tv --full-time`'s line without the owner column, in UTC, with its escapes in names.
-//! `tar create` never follows symlinks, refuses absolute and `..` names, writes directory contents in byte order of
-//! names, detects no hardlinks (`std.Io.File.Stat` has no device number), and copies file data itself: the kernel's
-//! copy refuses appended output.
+//! `tar create` opens entries through the handle of their folder, one for each level, so it follows no symlink on the
+//! way; it refuses absolute and `..` names, writes contents in byte order of names, detects no hardlinks (`File.Stat`
+//! has no device number), and copies file data itself: the kernel's copy refuses appended output.
 
 const std = @import("std");
 const zipir = @import("zipir");
@@ -508,6 +508,7 @@ fn createArchive(io: std.Io, allocator: std.mem.Allocator, paths: []const []cons
         messages.about = path;
         return error.UnsafePath;
     };
+    std.process.raiseFileDescriptorLimit();
     const output = std.Io.File.stdout().stat(io) catch null;
     var tree: Tree = .{ .io = io, .messages = messages, .output = if (output) |file| file.inode else null, .allocator = allocator, .roots = paths };
     defer tree.deinit();
@@ -544,7 +545,7 @@ const Tree = struct {
     file_reader: std.Io.File.Reader = undefined,
     read_buffer: [65536]u8 = undefined,
 
-    const Frame = struct { prefix_len: usize, bytes: []u8, spans: []Span, next: usize };
+    const Frame = struct { dir: std.Io.Dir, prefix_len: usize, bytes: []u8, spans: []Span, next: usize };
     const Span = struct { start: usize, len: usize };
 
     fn deinit(self: *Tree) void {
@@ -560,6 +561,8 @@ const Tree = struct {
             self.file = null;
         }
         while (true) {
+            var parent: std.Io.Dir = .cwd();
+            var name: []const u8 = undefined;
             if (self.stack.items.len != 0) {
                 const top = &self.stack.items[self.stack.items.len - 1];
                 if (top.next == top.spans.len) {
@@ -569,7 +572,8 @@ const Tree = struct {
                     continue;
                 }
                 const span = top.spans[top.next];
-                const name = top.bytes[span.start..][0..span.len];
+                parent = top.dir;
+                name = top.bytes[span.start..][0..span.len];
                 top.next += 1;
                 self.path.shrinkRetainingCapacity(top.prefix_len);
                 try self.path.append(self.allocator, '/');
@@ -579,8 +583,9 @@ const Tree = struct {
                 self.path.clearRetainingCapacity();
                 try self.path.appendSlice(self.allocator, std.mem.trimEnd(u8, self.roots[self.root_index], "/"));
                 self.root_index += 1;
+                name = self.path.items;
             }
-            if (try self.visit()) |entry| return entry;
+            if (try self.visit(parent, name)) |entry| return entry;
         }
     }
 
@@ -588,15 +593,14 @@ const Tree = struct {
         return &self.file_reader.interface;
     }
 
-    fn visit(self: *Tree) !?zipir.tar.Entry {
-        const cwd = std.Io.Dir.cwd();
+    fn visit(self: *Tree, parent: std.Io.Dir, name: []const u8) !?zipir.tar.Entry {
         const path = self.path.items;
-        const stat = try cwd.statFile(self.io, path, .{ .follow_symlinks = false });
+        const stat = try parent.statFile(self.io, name, .{ .follow_symlinks = false });
         const mode: u32 = @intCast(@intFromEnum(stat.permissions) & 0o7777);
         switch (stat.kind) {
             .directory => {
-                var dir = try cwd.openDir(self.io, path, .{ .iterate = true });
-                defer dir.close(self.io);
+                const dir = try parent.openDir(self.io, name, .{ .iterate = true, .follow_symlinks = false });
+                errdefer dir.close(self.io);
                 var bytes: std.ArrayList(u8) = .empty;
                 defer bytes.deinit(self.allocator);
                 var spans: std.ArrayList(Span) = .empty;
@@ -607,20 +611,15 @@ const Tree = struct {
                     try bytes.appendSlice(self.allocator, e.name);
                 }
                 std.sort.heap(Span, spans.items, bytes.items, lessThan);
-                var frame: Frame = .{ .prefix_len = path.len, .bytes = try bytes.toOwnedSlice(self.allocator), .spans = &.{}, .next = 0 };
-                frame.spans = spans.toOwnedSlice(self.allocator) catch |err| {
-                    self.allocator.free(frame.bytes);
-                    return err;
-                };
-                self.stack.append(self.allocator, frame) catch |err| {
-                    self.freeFrame(frame);
-                    return err;
-                };
                 try self.path.append(self.allocator, '/');
+                try self.stack.ensureUnusedCapacity(self.allocator, 1);
+                const names = try bytes.toOwnedSlice(self.allocator);
+                errdefer self.allocator.free(names);
+                self.stack.appendAssumeCapacity(.{ .dir = dir, .prefix_len = path.len, .bytes = names, .spans = try spans.toOwnedSlice(self.allocator), .next = 0 });
                 return .{ .name = self.path.items, .link_name = "", .kind = .directory, .size = 0, .mode = mode, .mtime = 0 };
             },
             .sym_link => {
-                const n = try cwd.readLink(self.io, path, &self.link);
+                const n = try parent.readLink(self.io, name, &self.link);
                 return .{ .name = path, .link_name = self.link[0..n], .kind = .symlink, .size = 0, .mode = mode, .mtime = 0 };
             },
             .file => {
@@ -628,7 +627,7 @@ const Tree = struct {
                     try self.warn("skipped, it is the archive itself");
                     return null;
                 }
-                const file = try cwd.openFile(self.io, path, .{});
+                const file = try parent.openFile(self.io, name, .{ .follow_symlinks = false });
                 self.file = file;
                 self.file_reader = file.readerStreaming(self.io, &self.read_buffer);
                 self.file_reader.mode = .streaming_simple;
@@ -655,6 +654,7 @@ const Tree = struct {
     }
 
     fn freeFrame(self: *Tree, frame: Frame) void {
+        frame.dir.close(self.io);
         self.allocator.free(frame.bytes);
         self.allocator.free(frame.spans);
     }

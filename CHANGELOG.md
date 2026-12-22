@@ -43,6 +43,7 @@ Changes by version, newest first. Before 1.0, a minor version may change the API
 - **A damaged checksum in a tar header** (`tar.Reader`): is always `BadHeaderChecksum`.
 - **`zipir tar create`**:
   - An archive written into the folder that it packs leaves itself out. Before, it held a cut copy of itself, and unpacking it in the same folder replaced the archive by that copy.
+  - A symbolic link that takes the place of a file or a folder during the run is not followed: the folder is packed as it was, and for a file the command stops. Before, files from outside the folder could get into the archive.
 - **`zipir bgzf index`**: warns about a file without its EOF marker, and reads the file once instead of twice.
 - **Names in `zipir tar list`**: control characters are printed as GNU tar prints them. Before, a name could change the terminal or forge a line of the listing.
 - **Big-endian CPUs**, such as s390x: building zipir for one stops with an error. Earlier versions built there without a word and wrote damaged files. No released binary is for such a CPU.

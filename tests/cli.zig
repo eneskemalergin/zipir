@@ -853,3 +853,52 @@ test "[cli] - [tar]: an archive written into the folder it packs, or named as a 
         }
     }
 }
+
+test "[cli] - [tar]: a folder that a link replaces while it is packed is read on, and the link is not followed" {
+    const io = std.testing.io;
+    const allocator = std.testing.allocator;
+    const executable = try std.Io.Dir.cwd().realPathFileAlloc(io, COMMAND, allocator);
+    defer allocator.free(executable);
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(io, "d/sub/deep");
+    try tmp.dir.createDirPath(io, "outside/deep");
+    const large = try allocator.alloc(u8, 1 << 20);
+    defer allocator.free(large);
+    @memset(large, 'a');
+    try tmp.dir.writeFile(io, .{ .sub_path = "d/sub/a", .data = large });
+    for ([_][]const u8{ "d/sub/deep/b", "d/sub/f" }) |path| try tmp.dir.writeFile(io, .{ .sub_path = path, .data = "inside" });
+    for ([_][]const u8{ "outside/deep/b", "outside/f" }) |path| try tmp.dir.writeFile(io, .{ .sub_path = path, .data = "secret" });
+    var child = try std.process.spawn(io, .{ .argv = &.{ executable, "tar", "create", "--format", "none", "d" }, .cwd = .{ .dir = tmp.dir }, .stdin = .ignore, .stdout = .pipe, .stderr = .pipe });
+    defer child.kill(io);
+    var stdout = child.stdout.?.readerStreaming(io, &.{});
+    var archive: std.Io.Writer.Allocating = .init(allocator);
+    defer archive.deinit();
+    try stdout.interface.streamExact(&archive.writer, 1);
+    try tmp.dir.rename("d/sub", tmp.dir, "kept", io);
+    try tmp.dir.symLink(io, "../outside", "d/sub", .{});
+    _ = try stdout.interface.streamRemaining(&archive.writer);
+    var stderr = child.stderr.?.readerStreaming(io, &.{});
+    var buffer: [256]u8 = undefined;
+    try std.testing.expectEqualStrings("", buffer[0..try stderr.interface.readSliceShort(&buffer)]);
+    try std.testing.expectEqual(std.process.Child.Term{ .exited = 0 }, try child.wait(io));
+    try std.testing.expectEqual(0, std.mem.count(u8, archive.written(), "secret"));
+    try std.testing.expectEqual(2, std.mem.count(u8, archive.written(), "inside"));
+}
+
+test "[cli] - [tar]: folders deeper than the soft limit of open files are packed" {
+    const io = std.testing.io;
+    const allocator = std.testing.allocator;
+    const executable = try std.Io.Dir.cwd().realPathFileAlloc(io, COMMAND, allocator);
+    defer allocator.free(executable);
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const levels = 100;
+    try tmp.dir.createDirPath(io, &@as([2 * levels]u8, @bitCast(@as([levels][2]u8, @splat("d/".*)))));
+    const created = try std.process.run(allocator, io, .{ .argv = &.{ "/bin/sh", "-c", "ulimit -Sn 32 && exec \"$0\" tar create --format none d", executable }, .cwd = .{ .dir = tmp.dir }, .stdout_limit = .limited(1 << 20) });
+    defer allocator.free(created.stdout);
+    defer allocator.free(created.stderr);
+    try std.testing.expectEqualStrings("", created.stderr);
+    try std.testing.expectEqual(std.process.Child.Term{ .exited = 0 }, created.term);
+    try std.testing.expect(created.stdout.len > 512 * levels);
+}
