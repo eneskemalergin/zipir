@@ -1,4 +1,4 @@
-//! Public raw DEFLATE contracts: no wrapper, no checksum, engine errors only.
+//! Public raw DEFLATE contracts: a DEFLATE stream with no framing around it and no check.
 
 const std = @import("std");
 const support = @import("support.zig");
@@ -127,7 +127,7 @@ test "[failure] - [raw deflate decompressor]: every prefix is truncated, and lim
     try decode(decoder, stream, &plain, 5, .{ .max_output_bytes = plain.len });
 }
 
-test "[property] - [raw deflate decompressor]: bounded bit flips end in success or a documented error within the limit" {
+test "[fuzz] - [raw deflate decompressor]: bounded bit flips end in success or a documented error within the limit" {
     const decoder = try std.testing.allocator.create(Decompressor);
     defer std.testing.allocator.destroy(decoder);
     const copies = @embedFile("data/synthetic/copy-boundaries.gz");

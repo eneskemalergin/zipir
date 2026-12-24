@@ -12,6 +12,7 @@
 const std = @import("std");
 const encode = @import("encode.zig");
 const match = @import("match.zig");
+const read32 = @import("../search/compare.zig").read32;
 
 pub const MAX = 1 << 12;
 
@@ -151,10 +152,10 @@ pub const Parser = struct {
     inline fn tryMatches(self: *Parser, here: [*]const u8, at: u32, size: u32, base: u32, state: u64) Found {
         var found: Found = .{};
         const tries = repeatsOf(state);
-        const word = match.read32(here);
+        const word = read32(here);
         inline for (0..3) |k| {
             const distance: u32 = @truncate(tries >> 16 * k & 0xFFFF);
-            if (distance -% 1 < at and (match.read32(here - distance) ^ word) << 8 == 0) {
+            if (distance -% 1 < at and (read32(here - distance) ^ word) << 8 == 0) {
                 const len: u32 = @intCast(match.count(here, here - distance, size - at));
                 const price = base + self.prices[encode.OF_AT + @as(usize, @intFromBool(k > 0))];
                 self.offer(at, REPEAT_MIN, len, distance, price, &found);
@@ -171,7 +172,7 @@ pub const Parser = struct {
             while (hits != 0) : (hits &= hits - 1) {
                 const place: u32 = row.places[(row.tags[0] +% @ctz(hits)) & (ROW - 1)];
                 const from = here - (at - place);
-                if (match.read32(from + longest - 3) != match.read32(here + longest - 3)) continue;
+                if (read32(from + longest - 3) != read32(here + longest - 3)) continue;
                 const len: u32 = @intCast(match.count(here, from, size - at));
                 if (len <= longest) continue;
                 const distance = at - place;
@@ -206,7 +207,7 @@ pub const Parser = struct {
     }
 
     inline fn key(self: *const Parser, here: [*]const u8) u32 {
-        return (match.read32(here) *% HASH_PRIME) >> self.shift;
+        return (read32(here) *% HASH_PRIME) >> self.shift;
     }
 
     inline fn enter(self: *Parser, v: u32, at: u32, fifth: u8) void {
@@ -280,7 +281,7 @@ fn repeatsSoon(here: [*]const u8, at: u32, size: u32, longest: u32, state: u64) 
     for (0..3) |k| {
         const distance: u32 = @truncate(state >> @intCast(16 * k) & 0xFFFF);
         if (distance -% 1 >= at) continue;
-        if (match.read32(here + longest - 4 - distance) != match.read32(here + longest - 4)) continue;
+        if (read32(here + longest - 4 - distance) != read32(here + longest - 4)) continue;
         if (match.count(here + 1, here + 1 - distance, size - at - 1) + 1 >= longest) return true;
     }
     return false;

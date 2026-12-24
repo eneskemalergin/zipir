@@ -231,6 +231,22 @@ test "[property] - [bgzf scan]: blocks, sizes, the EOF marker, and trailing data
     }
 }
 
+test "[property] - [bgzf]: blockSize gives a block's size from its first bytes, null while they are too few, and NotBgzf for gzip" {
+    var bytes: [200]u8 = undefined;
+    for ([_][]const u8{ "", "XY\x01\x00z", "AB\x00\x00" }) |extra| {
+        const whole = try block(&bytes, "blocks begin with their size", extra, 0);
+        const known = 12 + extra.len + 6;
+        for (0..whole.len + 1) |len| {
+            try std.testing.expectEqual(if (len < known) null else @as(?u32, @intCast(whole.len)), try bgzf.blockSize(whole[0..len]));
+        }
+        whole[12 + extra.len] = 'b';
+        try std.testing.expectError(error.NotBgzf, bgzf.blockSize(whole));
+        whole[3] = 0;
+        try std.testing.expectError(error.NotBgzf, bgzf.blockSize(whole));
+    }
+    try std.testing.expectEqual(@as(?u32, 28), try bgzf.blockSize(&bgzf.EOF_MARKER));
+}
+
 test "[failure] - [bgzf block decoder]: a block that fails its checks leaves the caller's output untouched" {
     const f = try standard();
     defer std.testing.allocator.destroy(f);
@@ -508,7 +524,7 @@ test "[failure] - [bgzf decompressor]: a read stops after its range, so damage i
     try std.testing.expectError(error.CrcMismatch, readAt(reader, &source, .{ .coffset = 0, .uoffset = 59990 }, out[0..11]));
 }
 
-test "[property] - [bgzf decompressor]: bounded bit flips and truncations end in success or a documented error" {
+test "[fuzz] - [bgzf decompressor]: bounded bit flips and truncations end in success or a documented error" {
     const f = try standard();
     defer std.testing.allocator.destroy(f);
     const reader = try std.testing.allocator.create(bgzf.Decompressor);

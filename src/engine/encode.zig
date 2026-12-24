@@ -81,11 +81,6 @@ const BitWriter = struct {
         self.count &= 7;
     }
 
-    inline fn add(self: *BitWriter, entry: u64) void {
-        self.value |= (entry & 0xffffffff) << @intCast(self.count);
-        self.count += @intCast(entry >> 32);
-    }
-
     fn symbol(self: *BitWriter, tree: *const EncodeTree, s: usize) EncodeError!void {
         try self.put(tree.codes[s], @intCast(tree.lens[s]));
     }
@@ -101,7 +96,7 @@ const EncodeTree = struct {
     lens: [288]u4 = @splat(0),
     codes: [288]u16 = undefined,
 
-    fn build(self: *EncodeTree, freq: []const u32, max_bits: u4) bool {
+    fn build(self: *EncodeTree, freq: []const u32, max_bits: u4) void {
         var keys: [288]u64 = undefined;
         var n: usize = 0;
         copy.zero(std.mem.sliceAsBytes(self.lens[0..freq.len]));
@@ -109,13 +104,13 @@ const EncodeTree = struct {
             keys[n] = @as(u64, f) << 9 | i;
             n += @intFromBool(f != 0);
         }
-        if (n == 0) return false;
+        std.debug.assert(n != 0);
         if (n == 1) {
             self.lens[@intCast(keys[0] & 511)] = 1;
             var one: [16]u32 = @splat(0);
             one[1] = 1;
             self.assignCodes(freq.len, &one);
-            return true;
+            return;
         }
         sortKeys(keys[0..n]);
         var a: [288]u32 = undefined;
@@ -188,7 +183,6 @@ const EncodeTree = struct {
             }
         }
         self.assignCodes(freq.len, count[0..16]);
-        return true;
     }
 
     fn assignCodes(self: *EncodeTree, symbols: usize, count: *const [16]u32) void {
@@ -209,7 +203,7 @@ const EncodeTree = struct {
         var top: u64 = 0;
         for (keys) |k| top |= k;
         const freq_bits = 64 - @clz(top >> 9);
-        if (freq_bits > 18) return std.sort.pdq(u64, keys, {}, std.sort.asc(u64));
+        std.debug.assert(freq_bits <= 18);
         const passes = (freq_bits + 5) / 6;
         var other: [288]u64 = undefined;
         var from = keys;
@@ -239,7 +233,7 @@ const EncodeTree = struct {
     }
 
     fn canonical(self: *EncodeTree, count: usize) bool {
-        buildCodes(self.lens[0..count], self.codes[0..count], .symbols) catch return false;
+        buildCodes(self.lens[0..count], self.codes[0..count]) catch return false;
         for (self.lens[0..count], self.codes[0..count]) |n, *code| code.* = bitReverse(code.*, n);
         return true;
     }
@@ -323,10 +317,24 @@ pub const Preset = enum(u4) { fast = 1, even = 5, dense = 9 };
 
 const ICF_NONE: u32 = 30;
 const ICF_LITERAL: u32 = 31;
+const Token = struct {
+    inline fn literal(byte: u8) u32 {
+        return @as(u32, byte) | ICF_NONE << 10;
+    }
+
+    inline fn literals(first: u8, second: u8) u32 {
+        return @as(u32, first) | (ICF_LITERAL + @as(u32, second)) << 10;
+    }
+
+    inline fn match(len: usize, distance: usize, code: usize) u32 {
+        return @as(u32, @intCast(254 + len)) | @as(u32, @intCast(code)) << 10 | @as(u32, @intCast(distance - DIST_BASE[code])) << 19;
+    }
+};
+
 const ICF_CAP = WINDOW + 4;
 const ICF_DIRECT = 256;
-const BLOCK_BUDGET = 16;
-const BLOCK_LAZY = 8;
+const BGZF_BUDGET = 16;
+const BGZF_LAZY = 8;
 
 const FAST_HASH = 32768;
 const SPARSE_CLEAR = 2048;
@@ -384,40 +392,38 @@ pub const Encoder = struct {
     size: u64 = 0,
     skip_search: bool = false,
     pending: bool = false,
-    clear_due: bool = false,
     wide: bool = false,
     first_lit: [286]u32 = undefined,
     first_dist: [30]u32 = undefined,
     first_tokens: usize = 0,
 
-    pub fn encodeBlock(self: *Encoder, comptime Check: type, input: []const u8, writer: *std.Io.Writer, check: *Check, preset: Preset) EncodeError!void {
+    pub fn encodeBgzfBlock(self: *Encoder, comptime Check: type, input: []const u8, writer: *std.Io.Writer, check: *Check, preset: Preset) EncodeError!void {
         std.debug.assert(input.len <= 2 * WINDOW);
         return self.encodeSlice(Check, input, writer, check, preset, true);
     }
 
-    pub fn encodeSlice(self: *Encoder, comptime Check: type, input: []const u8, writer: *std.Io.Writer, check: *Check, preset: Preset, comptime block: bool) EncodeError!void {
-        self.begin(writer, preset, block);
+    pub fn encodeSlice(self: *Encoder, comptime Check: type, input: []const u8, writer: *std.Io.Writer, check: *Check, preset: Preset, comptime bgzf: bool) EncodeError!void {
+        self.begin(writer, preset, bgzf);
         var at: usize = 0;
         while (true) {
             const n = @min(input.len - at, WINDOW + 1);
             @memcpy(self.window[self.history..][0..n], input[at..][0..n]);
             const last = n <= WINDOW;
-            try self.codeWindow(Check, check, if (last) n else WINDOW, if (last) 0 else 1, last, last, block);
+            try self.codeWindow(Check, check, if (last) n else WINDOW, if (last) 0 else 1, last, last, bgzf);
             if (last) break;
             at += WINDOW;
         }
         try self.finish();
     }
 
-    pub fn begin(self: *Encoder, writer: *std.Io.Writer, preset: Preset, comptime block: bool) void {
-        self.clear_due = true;
+    pub fn begin(self: *Encoder, writer: *std.Io.Writer, preset: Preset, comptime bgzf: bool) void {
         self.out = writer;
         self.bit_value = 0;
         self.bit_count = 0;
         self.preset = preset;
         self.history = 0;
         self.size = 0;
-        self.skip_search = block;
+        self.skip_search = bgzf;
         self.pending = false;
     }
 
@@ -425,7 +431,7 @@ pub const Encoder = struct {
         return self.window[self.history..][0 .. 2 * WINDOW];
     }
 
-    pub fn codeWindow(self: *Encoder, comptime Check: type, check: *Check, n: usize, carried: usize, last: bool, final: bool, comptime block: bool) EncodeError!void {
+    pub fn codeWindow(self: *Encoder, comptime Check: type, check: *Check, n: usize, carried: usize, last: bool, final: bool, comptime bgzf: bool) EncodeError!void {
         std.debug.assert(n <= WINDOW and (last or n == WINDOW) and carried <= WINDOW and (last or !final));
         var bits: BitWriter = .{ .writer = self.out, .value = self.bit_value, .count = self.bit_count };
         defer {
@@ -435,7 +441,7 @@ pub const Encoder = struct {
         const preset = self.preset;
         const history = self.history;
         const end = history + n;
-        if (self.clear_due) @call(.never_inline, clear, .{ self, n, last, preset, block });
+        if (history == 0) @call(.never_inline, clear, .{ self, n, last, preset, bgzf });
         check.update(self.window[history..end]);
         self.size +%= n;
         if (history != 0) {
@@ -443,7 +449,7 @@ pub const Encoder = struct {
                 var p = history - 8;
                 while (p < history and p + 4 <= end) : (p += 1) {
                     const h = fastHash(std.mem.readInt(u32, self.window[p..][0..4], .little));
-                    if (block) self.previous[h] = self.head[h];
+                    if (bgzf) self.previous[h] = self.head[h];
                     self.head[h] = @intCast(p);
                 }
             } else {
@@ -451,7 +457,7 @@ pub const Encoder = struct {
                 while (p < history and p + 3 <= end) : (p += 1) self.insert(p, if (preset == .dense and self.wide) self.hash(p, end, 4) else self.hash(p, end, 5));
             }
         }
-        if (preset == .fast and !block) {
+        if (preset == .fast and !bgzf) {
             self.parseFast(history, end, !self.pending);
             if (!last and !self.pending) {
                 self.pending = true;
@@ -460,7 +466,7 @@ pub const Encoder = struct {
                 self.pending = false;
             }
         } else if (preset == .fast) {
-            self.parseFastBlock(history, end, !self.pending);
+            self.parseFastBgzf(history, end, !self.pending);
             if (!last and !self.pending) {
                 self.first_lit = self.lit_freq;
                 self.first_dist = self.dist_freq;
@@ -473,7 +479,11 @@ pub const Encoder = struct {
                 _ = try self.emit(&bits, self.window[history..end], final);
             }
         } else {
-            if (preset == .even) self.parse(history, end, preset, self.skip_search, !self.pending, 5, false, block) else if (self.wide) self.parse(history, end, preset, self.skip_search, !self.pending, 4, true, block) else self.parse(history, end, preset, self.skip_search, !self.pending, 5, true, block);
+            if (preset == .even) {
+                self.parse(history, end, 5, false, bgzf);
+            } else if (self.wide) {
+                self.parse(history, end, 4, true, bgzf);
+            } else self.parse(history, end, 5, true, bgzf);
             if (!last and !self.pending) {
                 self.first_lit = self.lit_freq;
                 self.first_dist = self.dist_freq;
@@ -490,7 +500,7 @@ pub const Encoder = struct {
         if (history != 0) {
             @memcpy(self.window[0..WINDOW], self.window[WINDOW..][0..WINDOW]);
             copy.moveBack(self.headsFor(preset), WINDOW);
-            if (preset != .fast) copy.moveBack(&self.previous, WINDOW) else if (block) copy.moveBack(self.previous[0..FAST_HASH], WINDOW);
+            if (preset != .fast) copy.moveBack(&self.previous, WINDOW) else if (bgzf) copy.moveBack(self.previous[0..FAST_HASH], WINDOW);
             @memcpy(self.window[WINDOW..][0..carried], self.window[2 * WINDOW ..][0..carried]);
         }
         self.history = WINDOW;
@@ -515,25 +525,24 @@ pub const Encoder = struct {
         self.size = size;
     }
 
-    fn clear(self: *Encoder, n: usize, last: bool, preset: Preset, comptime block: bool) void {
+    fn clear(self: *Encoder, n: usize, last: bool, preset: Preset, comptime bgzf: bool) void {
         std.debug.assert(self.history == 0);
-        self.clear_due = false;
         if (preset == .dense) self.wide = n < 4096 or sampledDistinct(self.window[0..n], 4) >= 100;
-        if (last and n <= SPARSE_CLEAR) self.clearHashed(n, preset, block) else self.clearTables(preset, block);
+        if (last and n <= SPARSE_CLEAR) self.clearHashed(n, preset, bgzf) else self.clearTables(preset, bgzf);
     }
 
-    fn clearTables(self: *Encoder, preset: Preset, comptime block: bool) void {
+    fn clearTables(self: *Encoder, preset: Preset, comptime bgzf: bool) void {
         copy.zero(std.mem.sliceAsBytes(self.headsFor(preset)));
-        if (block and preset == .fast) copy.zero(std.mem.asBytes(self.previous[0..FAST_HASH]));
+        if (bgzf and preset == .fast) copy.zero(std.mem.asBytes(self.previous[0..FAST_HASH]));
     }
 
-    fn clearHashed(self: *Encoder, end: usize, preset: Preset, comptime block: bool) void {
+    fn clearHashed(self: *Encoder, end: usize, preset: Preset, comptime bgzf: bool) void {
         var p: usize = 0;
         switch (preset) {
             .fast => while (p + 4 <= end) : (p += 1) {
                 const h = fastHash(std.mem.readInt(u32, self.window[p..][0..4], .little));
                 self.head[h] = 0;
-                if (block) self.previous[h] = 0;
+                if (bgzf) self.previous[h] = 0;
             },
             .even => while (p + 3 <= end) : (p += 1) {
                 self.head[self.hash(p, end, 5)] = 0;
@@ -664,7 +673,7 @@ pub const Encoder = struct {
                     p += extra;
                     continue;
                 }
-                self.icf[n] = @as(u32, lit0) | ICF_NONE << 10;
+                self.icf[n] = Token.literal(lit0);
                 n += 1;
                 self.lit_freq[lit0] += 1;
                 m = p + 1;
@@ -674,7 +683,7 @@ pub const Encoder = struct {
             const limit = @min(258, end - m);
             const len: usize = if (x != 0) @ctz(x) / 8 else 8 + matchLength(self.window[m + 8 ..][0 .. limit - 8], self.window[m - d + 8 ..][0 .. limit - 8]);
             const dc = distCode(d);
-            self.icf[n] = @as(u32, @intCast(254 + len)) | @as(u32, @intCast(dc)) << 10 | @as(u32, @intCast(d - DIST_BASE[dc])) << 19;
+            self.icf[n] = Token.match(len, d, dc);
             n += 1;
             self.lit_freq[257 + @as(usize, LEN_CODE[len - 3])] += 1;
             self.dist_freq[dc] += 1;
@@ -687,7 +696,7 @@ pub const Encoder = struct {
         n = self.literalPairs(n, p, tail);
         p += tail;
         if (p < end) {
-            self.icf[n] = @as(u32, self.window[p]) | ICF_NONE << 10;
+            self.icf[n] = Token.literal(self.window[p]);
             n += 1;
             self.lit_freq[self.window[p]] += 1;
         }
@@ -695,7 +704,7 @@ pub const Encoder = struct {
         self.icf_count = n;
     }
 
-    fn parseFastBlock(self: *Encoder, start: usize, end: usize, fresh: bool) void {
+    fn parseFastBgzf(self: *Encoder, start: usize, end: usize, fresh: bool) void {
         if (fresh) self.startCounts();
         var n = self.icf_count;
         var p = start;
@@ -722,7 +731,7 @@ pub const Encoder = struct {
                 const byte: u8 = @truncate(v);
                 self.lit_freq[byte] += 1;
                 if (held) |first| {
-                    self.icf[n] = @as(u32, first) | (ICF_LITERAL + @as(u32, byte)) << 10;
+                    self.icf[n] = Token.literals(first, byte);
                     n += 1;
                     held = null;
                 } else held = byte;
@@ -733,7 +742,7 @@ pub const Encoder = struct {
                     for (self.window[p..][0..extra]) |b| {
                         self.lit_freq[b] += 1;
                         if (held) |first| {
-                            self.icf[n] = @as(u32, first) | (ICF_LITERAL + @as(u32, b)) << 10;
+                            self.icf[n] = Token.literals(first, b);
                             n += 1;
                             held = null;
                         } else held = b;
@@ -743,7 +752,7 @@ pub const Encoder = struct {
                 continue;
             }
             if (held) |first| {
-                self.icf[n] = @as(u32, first) | ICF_NONE << 10;
+                self.icf[n] = Token.literal(first);
                 n += 1;
                 held = null;
             }
@@ -760,7 +769,7 @@ pub const Encoder = struct {
                 }
             }
             const dc = distCode(d);
-            self.icf[n] = @as(u32, @intCast(254 + len)) | @as(u32, @intCast(dc)) << 10 | @as(u32, @intCast(d - DIST_BASE[dc])) << 19;
+            self.icf[n] = Token.match(len, d, dc);
             n += 1;
             self.lit_freq[257 + @as(usize, LEN_CODE[len - 3])] += 1;
             self.dist_freq[dc] += 1;
@@ -778,13 +787,13 @@ pub const Encoder = struct {
             const byte = self.window[p];
             self.lit_freq[byte] += 1;
             if (held) |first| {
-                self.icf[n] = @as(u32, first) | (ICF_LITERAL + @as(u32, byte)) << 10;
+                self.icf[n] = Token.literals(first, byte);
                 n += 1;
                 held = null;
             } else held = byte;
         }
         if (held) |byte| {
-            self.icf[n] = @as(u32, byte) | ICF_NONE << 10;
+            self.icf[n] = Token.literal(byte);
             n += 1;
         }
         std.debug.assert(n <= ICF_CAP);
@@ -796,22 +805,21 @@ pub const Encoder = struct {
         while (k < count) : (k += 2) {
             const a = self.window[p + k];
             const b = self.window[p + k + 1];
-            self.icf[n + k / 2] = @as(u32, a) | (ICF_LITERAL + @as(u32, b)) << 10;
+            self.icf[n + k / 2] = Token.literals(a, b);
             self.lit_freq[a] += 1;
             self.lit_freq[b] += 1;
         }
         return n + count / 2;
     }
 
-    noinline fn parse(self: *Encoder, start: usize, end: usize, preset: Preset, skip_search: bool, fresh: bool, comptime key: u4, comptime dense: bool, comptime block: bool) void {
-        if (fresh) self.startCounts();
-        std.debug.assert(preset != .fast);
-        const budget: usize = if (dense) 100 else if (block) BLOCK_BUDGET else 12;
-        const nice: usize = if (dense) 130 else if (block) 258 else 96;
+    noinline fn parse(self: *Encoder, start: usize, end: usize, comptime key: u4, comptime dense: bool, comptime bgzf: bool) void {
+        if (!self.pending) self.startCounts();
+        const budget: usize = if (dense) 100 else if (bgzf) BGZF_BUDGET else 12;
+        const nice: usize = if (dense) 130 else if (bgzf) 258 else 96;
         var p = start;
         var n = self.icf_count;
         var held: ?u8 = null;
-        if (skip_search and !self.hasEarlyMatch(start, end, key)) search_off: {
+        if (self.skip_search and !self.hasEarlyMatch(start, end, key)) search_off: {
             var counts: [4][256]u32 = @splat(@splat(0));
             var q = start;
             while (q + 4 <= end) : (q += 4) {
@@ -833,22 +841,22 @@ pub const Encoder = struct {
             q = start;
             while (q + 8 <= end) : (q += 8) {
                 inline for (0..4) |k| {
-                    self.icf[n + k] = @as(u32, self.window[q + 2 * k]) | (ICF_LITERAL + @as(u32, self.window[q + 2 * k + 1])) << 10;
+                    self.icf[n + k] = Token.literals(self.window[q + 2 * k], self.window[q + 2 * k + 1]);
                 }
                 n += 4;
             }
             while (q + 2 <= end) : (q += 2) {
-                self.icf[n] = @as(u32, self.window[q]) | (ICF_LITERAL + @as(u32, self.window[q + 1])) << 10;
+                self.icf[n] = Token.literals(self.window[q], self.window[q + 1]);
                 n += 1;
             }
             if (q < end) {
-                self.icf[n] = @as(u32, self.window[q]) | ICF_NONE << 10;
+                self.icf[n] = Token.literal(self.window[q]);
                 n += 1;
             }
             self.icf_count = n;
             return;
         }
-        const lazy_budget: usize = if (dense) 50 else if (block) BLOCK_LAZY else 8;
+        const lazy_budget: usize = if (dense) 50 else if (bgzf) BGZF_LAZY else 8;
         var min_len: usize = if (dense and end - start >= 4096 and std.mem.allEqual(u32, self.lit_freq[0..256], 0)) minMatchForData(self.window[start..@min(end, start + 4096)]) else minLenFor(dense, &self.lit_freq);
         var next_check = p + 4096;
         var h: usize = if (p + 4 <= end) self.hash(p, end, key) else 0;
@@ -870,7 +878,7 @@ pub const Encoder = struct {
             }
             p += 1;
             while (true) {
-                if (cur.len >= (if (dense) nice else if (block) 32 else 16) or p + 4 > end) {
+                if (cur.len >= (if (dense) nice else if (bgzf) 32 else 16) or p + 4 > end) {
                     n = self.pushMatch(n, &held, cur);
                     self.insertRun(p, end, cur.len - 1, cur.dist, &h, key);
                     p += cur.len - 1;
@@ -891,7 +899,7 @@ pub const Encoder = struct {
             }
         }
         if (held) |byte| {
-            self.icf[n] = @as(u32, byte) | ICF_NONE << 10;
+            self.icf[n] = Token.literal(byte);
             n += 1;
         }
         std.debug.assert(n <= ICF_CAP);
@@ -901,7 +909,7 @@ pub const Encoder = struct {
     inline fn pushLiteral(self: *Encoder, n: usize, held: *?u8, byte: u8) usize {
         self.lit_freq[byte] += 1;
         if (held.*) |first| {
-            self.icf[n] = @as(u32, first) | (ICF_LITERAL + @as(u32, byte)) << 10;
+            self.icf[n] = Token.literals(first, byte);
             held.* = null;
             return n + 1;
         }
@@ -912,12 +920,12 @@ pub const Encoder = struct {
     inline fn pushMatch(self: *Encoder, n_in: usize, held: *?u8, m: Match) usize {
         var n = n_in;
         if (held.*) |byte| {
-            self.icf[n] = @as(u32, byte) | ICF_NONE << 10;
+            self.icf[n] = Token.literal(byte);
             n += 1;
             held.* = null;
         }
         const dc = distCode(m.dist);
-        self.icf[n] = @as(u32, @intCast(254 + m.len)) | @as(u32, @intCast(dc)) << 10 | @as(u32, @intCast(m.dist - DIST_BASE[dc])) << 19;
+        self.icf[n] = Token.match(m.len, m.dist, dc);
         self.lit_freq[257 + @as(usize, LEN_CODE[m.len - 3])] += 1;
         self.dist_freq[dc] += 1;
         return n + 1;
@@ -948,7 +956,7 @@ pub const Encoder = struct {
         h: *usize,
         beat: usize,
         comptime key: u4,
-        comptime hold: bool,
+        comptime dense: bool,
     ) Match {
         const slot = h.*;
         var entry: usize = self.head[slot];
@@ -989,12 +997,12 @@ pub const Encoder = struct {
         }
         var held_at = best.len - 3;
         var held: u32 = 0;
-        if (hold) held = std.mem.readInt(u32, self.window[p + held_at ..][0..4], .little);
+        if (dense) held = std.mem.readInt(u32, self.window[p + held_at ..][0..4], .little);
         while (entry > lower and attempts != 0) : (attempts -= 1) {
             const q = entry - 1;
             std.debug.assert(q < p);
-            const at = if (hold) held_at else best.len - 3;
-            const tail = if (hold) held else std.mem.readInt(u32, self.window[p + at ..][0..4], .little);
+            const at = if (dense) held_at else best.len - 3;
+            const tail = if (dense) held else std.mem.readInt(u32, self.window[p + at ..][0..4], .little);
             if (std.mem.readInt(u32, self.window[q + at ..][0..4], .little) == tail and
                 std.mem.readInt(u32, self.window[q..][0..4], .little) == seq4)
             {
@@ -1002,7 +1010,7 @@ pub const Encoder = struct {
                 if (len > best.len) {
                     best = .{ .len = len, .dist = p - q };
                     if (len >= nice or len == limit) break;
-                    if (hold) {
+                    if (dense) {
                         held_at = len - 3;
                         held = std.mem.readInt(u32, self.window[p + held_at ..][0..4], .little);
                     }
@@ -1013,13 +1021,6 @@ pub const Encoder = struct {
             entry = next;
         }
         return best;
-    }
-
-    fn cost(lit_freq: *const [286]u32, dist_freq: *const [30]u32, lit: *const EncodeTree, dist: *const EncodeTree) u64 {
-        var n: u64 = 0;
-        for (lit_freq, 0..) |f, i| n += @as(u64, f) * (lit.lens[i] + @as(u8, if (i >= 257) LEN_EXTRA[i - 257] else 0));
-        for (dist_freq, 0..) |f, i| n += @as(u64, f) * (dist.lens[i] + @as(u8, DIST_EXTRA[i]));
-        return n;
     }
 
     fn costs(lit_freq: *const [286]u32, dist_freq: *const [30]u32, lit: *const EncodeTree, dist: *const EncodeTree) [2]u64 {
@@ -1065,34 +1066,27 @@ pub const Encoder = struct {
             var sum: u32 = 0;
             for (dist_freq) |f| sum += f;
             if (sum == 0) dist_freq[0] = 1;
-            if (plan.lit.build(lit_freq, 15) and plan.dist.build(&dist_freq, 15)) {
-                while (plan.nl > 257 and plan.lit.lens[plan.nl - 1] == 0) plan.nl -= 1;
-                while (plan.nd > 1 and plan.dist.lens[plan.nd - 1] == 0) plan.nd -= 1;
-                var lengths: [316]u4 = undefined;
-                @memcpy(lengths[0..plan.nl], plan.lit.lens[0..plan.nl]);
-                @memcpy(lengths[plan.nl..][0..plan.nd], plan.dist.lens[0..plan.nd]);
-                plan.run.encode(lengths[0 .. plan.nl + plan.nd]);
-                if (plan.code.build(&plan.run.freq, 7)) {
-                    while (plan.nc > 4 and plan.code.lens[CLEN_ORDER[plan.nc - 1]] == 0) plan.nc -= 1;
-                    const both = costs(lit_freq, dist_freq_in, &plan.lit, &plan.dist);
-                    plan.dynamic = 3 + 5 + 5 + 4 + 3 * plan.nc + both[0];
-                    for (plan.run.symbols[0..plan.run.count], plan.run.widths[0..plan.run.count]) |sym, w| plan.dynamic += plan.code.lens[sym] + @as(u8, w);
-                    plan.fixed = 3 + both[1];
-                    return;
-                }
-            }
-            plan.fixed = 3 + cost(lit_freq, dist_freq_in, &FIXED_LIT, &FIXED_DIST);
-        }
-
-        fn bits(plan: *const Plan) u64 {
-            return @min(plan.dynamic, plan.fixed);
+            plan.lit.build(lit_freq, 15);
+            plan.dist.build(&dist_freq, 15);
+            while (plan.nl > 257 and plan.lit.lens[plan.nl - 1] == 0) plan.nl -= 1;
+            while (plan.nd > 1 and plan.dist.lens[plan.nd - 1] == 0) plan.nd -= 1;
+            var lengths: [316]u4 = undefined;
+            @memcpy(lengths[0..plan.nl], plan.lit.lens[0..plan.nl]);
+            @memcpy(lengths[plan.nl..][0..plan.nd], plan.dist.lens[0..plan.nd]);
+            plan.run.encode(lengths[0 .. plan.nl + plan.nd]);
+            plan.code.build(&plan.run.freq, 7);
+            while (plan.nc > 4 and plan.code.lens[CLEN_ORDER[plan.nc - 1]] == 0) plan.nc -= 1;
+            const both = costs(lit_freq, dist_freq_in, &plan.lit, &plan.dist);
+            plan.dynamic = 3 + 5 + 5 + 4 + 3 * plan.nc + both[0];
+            for (plan.run.symbols[0..plan.run.count], plan.run.widths[0..plan.run.count]) |sym, w| plan.dynamic += plan.code.lens[sym] + @as(u8, w);
+            plan.fixed = 3 + both[1];
         }
     };
 
     fn emit(self: *const Encoder, bits: *BitWriter, raw: []const u8, last: bool) EncodeError!bool {
         var plan: Plan = undefined;
         plan.init(&self.lit_freq, &self.dist_freq);
-        return self.emitPlanned(bits, &plan, raw, self.icf[0..self.icf_count], last);
+        return emitPlanned(bits, &plan, raw, self.icf[0..self.icf_count], last);
     }
 
     fn emitPair(self: *const Encoder, bits: *BitWriter, end: usize, last: bool, first_lit: *const [286]u32, first_dist: *const [30]u32, first_tokens: usize) EncodeError!bool {
@@ -1126,18 +1120,17 @@ pub const Encoder = struct {
         if (estimate(&self.lit_freq, &self.dist_freq, end) <= estimate(first_lit, first_dist, WINDOW) + estimate(&second_lit, &second_dist, end - WINDOW)) {
             var merged: Plan = undefined;
             merged.init(&self.lit_freq, &self.dist_freq);
-            return self.emitPlanned(bits, &merged, self.window[0..end], self.icf[0..self.icf_count], last);
+            return emitPlanned(bits, &merged, self.window[0..end], self.icf[0..self.icf_count], last);
         }
         var first: Plan = undefined;
         first.init(first_lit, first_dist);
         var second: Plan = undefined;
         second.init(&second_lit, &second_dist);
-        _ = try self.emitPlanned(bits, &first, self.window[0..WINDOW], self.icf[0..first_tokens], false);
-        return self.emitPlanned(bits, &second, self.window[WINDOW..end], self.icf[first_tokens..self.icf_count], last);
+        _ = try emitPlanned(bits, &first, self.window[0..WINDOW], self.icf[0..first_tokens], false);
+        return emitPlanned(bits, &second, self.window[WINDOW..end], self.icf[first_tokens..self.icf_count], last);
     }
 
-    fn emitPlanned(self: *const Encoder, bits: *BitWriter, plan: *const Plan, raw: []const u8, tokens: []const u32, last: bool) EncodeError!bool {
-        _ = self;
+    fn emitPlanned(bits: *BitWriter, plan: *const Plan, raw: []const u8, tokens: []const u32, last: bool) EncodeError!bool {
         const stored = 3 + ((8 - ((@as(usize, bits.count) + 3) & 7)) & 7) + 32 + raw.len * 8;
         if (stored < plan.fixed and stored <= plan.dynamic) {
             var rest = raw;
@@ -1179,7 +1172,6 @@ pub const Encoder = struct {
         var tables: IcfTables = undefined;
         if (tokens.len <= ICF_DIRECT) return writeIcf(true, tokens, bits, lit, dist, &tables);
         for (tables.first[0..256], 0..) |*e, s| e.* = lit.codes[s] | (@as(u64, lit.lens[s]) << 32);
-        tables.first[256] = 0;
         for (tables.first[257..], 3..) |*e, len| {
             const l = LEN_CODE[len - 3];
             const code_len: u6 = lit.lens[257 + @as(usize, l)];
@@ -1293,12 +1285,8 @@ pub const Encoder = struct {
 };
 
 comptime {
-    std.debug.assert(@sizeOf(Encoder) == 428592);
+    std.debug.assert(@sizeOf(Encoder) == 428584);
 }
-
-const TestCheck = struct {
-    pub fn update(_: *TestCheck, _: []const u8) void {}
-};
 
 test "[edge] - [deflate encoder]: over-depth encoding trees are shortened to complete limited codes" {
     var fib: [25]u32 = @splat(1);
@@ -1306,7 +1294,7 @@ test "[edge] - [deflate encoder]: over-depth encoding trees are shortened to com
     for ([_]struct { symbols: usize, limit: u4 }{ .{ .symbols = 25, .limit = 15 }, .{ .symbols = 19, .limit = 7 } }) |case| {
         var tree: EncodeTree = .{};
         const freq = fib[0..case.symbols];
-        try std.testing.expect(tree.build(freq, case.limit));
+        tree.build(freq, case.limit);
         var kraft: u32 = 0;
         for (freq, 0..) |f, i| {
             const len = tree.lens[i];
@@ -1322,7 +1310,7 @@ test "[edge] - [deflate encoder]: over-depth encoding trees are shortened to com
     var tree: EncodeTree = .{};
     var freq: [25]u32 = @splat(0);
     freq[9] = 1;
-    try std.testing.expect(tree.build(&freq, 15));
+    tree.build(&freq, 15);
     try std.testing.expectEqual(@as(u4, 1), tree.lens[9]);
     try std.testing.expectEqual(@as(u16, 0), tree.codes[9]);
 }
@@ -1352,10 +1340,10 @@ test "[property] - [deflate encoder]: BGZF block output does not depend on stale
             @memset(&clean.window, 0);
             var want_writer = std.Io.Writer.fixed(&expected);
             var want_check: NoCheck = .{};
-            try clean.encodeBlock(NoCheck, input[0..len], &want_writer, &want_check, preset);
+            try clean.encodeBgzfBlock(NoCheck, input[0..len], &want_writer, &want_check, preset);
             var got_writer = std.Io.Writer.fixed(&actual);
             var got_check: NoCheck = .{};
-            try stale.encodeBlock(NoCheck, input[0..len], &got_writer, &got_check, preset);
+            try stale.encodeBgzfBlock(NoCheck, input[0..len], &got_writer, &got_check, preset);
             try std.testing.expectEqualSlices(u8, want_writer.buffered(), got_writer.buffered());
         }
     }
@@ -1436,8 +1424,6 @@ test "[property] - [deflate encoder]: bit output matches scalar packing at write
 }
 
 test "[edge] - [deflate encoder]: a stored block starts at the next byte after any number of bits" {
-    const encoder = try std.testing.allocator.create(Encoder);
-    defer std.testing.allocator.destroy(encoder);
     var plan: Encoder.Plan = undefined;
     plan.dynamic = std.math.maxInt(u64);
     plan.fixed = std.math.maxInt(u64);
@@ -1446,7 +1432,7 @@ test "[edge] - [deflate encoder]: a stored block starts at the next byte after a
         var writer = std.Io.Writer.fixed(&out);
         var bits: BitWriter = .{ .writer = &writer };
         try bits.put(0, @intCast(before));
-        try std.testing.expect(try encoder.emitPlanned(&bits, &plan, "abc", &.{}, true));
+        try std.testing.expect(try Encoder.emitPlanned(&bits, &plan, "abc", &.{}, true));
         const header = [2]u8{ @as(u8, 1) << @intCast(before), 0 };
         const got = writer.buffered();
         try std.testing.expectEqualSlices(u8, header[0..if (before > 5) 2 else 1], got[0 .. got.len - 7]);
@@ -1460,12 +1446,7 @@ test "[property] - [deflate encoder]: tree key sorting matches the comparison so
     var expected: [288]u64 = undefined;
     for (0..400) |round| {
         const n = 1 + random.random().uintLessThan(usize, 288);
-        const top: u64 = switch (round % 4) {
-            0 => 4,
-            1 => 300,
-            2 => (1 << 18) - 1,
-            else => 1 << 20,
-        };
+        const top = ([_]u64{ 4, 300, (1 << 18) - 1 })[round % 3];
         for (keys[0..n], 0..) |*k, symbol| k.* = random.random().uintAtMost(u64, top) << 9 | symbol;
         random.random().shuffle(u64, keys[0..n]);
         std.sort.pdq(u64, keys[0..n], {}, struct {

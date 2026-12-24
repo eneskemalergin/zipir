@@ -32,7 +32,7 @@ pub const SliceEncoder = stream_writer.SliceEncoder(Compressor);
 pub const compressBound = encode.streamBound;
 
 comptime {
-    std.debug.assert(@sizeOf(Compressor) == 428624);
+    std.debug.assert(@sizeOf(Compressor) == 428616);
     std.debug.assert(@sizeOf(Decompressor) == 175280);
     std.debug.assert(@sizeOf(SliceDecoder) == 10980);
 }

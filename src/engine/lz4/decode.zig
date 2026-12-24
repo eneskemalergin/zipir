@@ -6,13 +6,12 @@
 //! that goes byte by byte meets it: `Truncated` when the input ends inside a sequence or right after a match, or is
 //! empty; `BadOffset` for a distance of 0 or one that reaches too far; `OutputLimitExceeded` when `output` is full and
 //! a byte follows. If literals are longer than both, the end that comes first counts, and the input if they come
-//! together. After an error `output` is unspecified, but `out` stands behind the last good byte. A match may start and
-//! end anywhere, also nearer the end than the format allows a writer. `quick` takes whole sequences and `careful` goes
-//! on inside one. The `word` in `quick` is four bytes that end with the token at hand, so one load brings a distance
-//! and the next count. Hot code starts at a multiple of 64 bytes where the target allows: its speed depends on that.
+//! together. After an error `output` is unspecified, but `out` stands behind the last good byte. A match may end nearer
+//! the end than a writer is allowed. `quick` takes whole sequences and `careful` goes on inside one; `len` holds the
+//! token's low four bits up to the distance, then the match's length. The `word` in `quick` is four bytes that end with
+//! the token at hand, so one load brings a distance and the next count. The speed of hot code depends on its alignment.
 
 const std = @import("std");
-const builtin = @import("builtin");
 const copy = @import("../../kernel/copy.zig");
 const shuffle = @import("../../kernel/shuffle.zig").shuffle;
 
@@ -24,17 +23,8 @@ const Bytes32 = @Vector(32, u8);
 const INPUT_ROOM = 19;
 const OUTPUT_ROOM = 14 + 24;
 const LONG_ROOM = 64;
-const LONGEST = std.math.maxInt(usize) - 1024;
 
-const ALIGNED = !builtin.cpu.arch.isWasm();
-
-pub const block = if (ALIGNED) alignedBlock else wholeBlock;
-
-fn alignedBlock(input: []const u8, output: []u8) align(64) Error!usize {
-    return wholeBlock(input, output);
-}
-
-inline fn wholeBlock(input: []const u8, output: []u8) Error!usize {
+pub fn block(input: []const u8, output: []u8) align(64) Error!usize {
     copy.requireApart(input, output);
     var part: Part = .{
         .history = output.ptr,
@@ -64,7 +54,7 @@ pub const Part = struct {
     out: [*]u8,
     out_end: [*]u8,
 
-    pub const Step = enum {
+    const Step = enum {
         token,
         literal_length,
         literals,
@@ -86,9 +76,7 @@ pub const Part = struct {
 
     const Way = enum { token, wide, literals, match };
 
-    const loop = if (ALIGNED) alignedLoop else quick;
-
-    noinline fn alignedLoop(self: *Part) align(64) void {
+    noinline fn loop(self: *Part) align(64) void {
         self.quick();
     }
 
@@ -231,7 +219,7 @@ pub const Part = struct {
                 }
                 const more = in[0];
                 in += 1;
-                count = longer(count, more);
+                count += more;
                 if (more != 255) continue :step .literals;
             },
             .literals => {
@@ -283,7 +271,7 @@ pub const Part = struct {
                 }
                 const more = in[0];
                 in += 1;
-                len = longer(len, more);
+                len += more;
                 if (more != 255) continue :step .match;
             },
             .match => {
@@ -316,13 +304,9 @@ inline fn length(in: [*]const u8, in_end: [*]const u8) ?More {
         if (in + bytes == in_end) return null;
         const more = in[bytes];
         bytes += 1;
-        sum = longer(sum, more);
+        sum += more;
         if (more != 255) return .{ .sum = sum, .bytes = bytes };
     }
-}
-
-inline fn longer(sum: usize, more: u8) usize {
-    return if (@bitSizeOf(usize) < 64) @min(sum + more, LONGEST) else sum + more;
 }
 
 inline fn left(from: [*]const u8, to: [*]const u8) usize {
@@ -650,21 +634,4 @@ test "[edge] - [lz4 block]: lengths around each further byte are read whole, nea
             }
         }
     }
-}
-
-test "[edge] - [lz4 block]: a length past the largest usize of a 32-bit system is too long and not short again" {
-    if (@bitSizeOf(usize) > 32) return error.SkipZigTest;
-    const wraps_to_zero = std.math.maxInt(u32) / 255;
-    const input = try std.testing.allocator.alloc(u8, 4 + wraps_to_zero + 1 + 20);
-    defer std.testing.allocator.free(input);
-    var output: [256]u8 = undefined;
-
-    @memset(input, 0xFF);
-    input[1 + wraps_to_zero] = 1;
-    try std.testing.expectError(error.Truncated, block(input[0 .. 1 + wraps_to_zero + 1 + 20], &output));
-
-    @memset(input, 0xFF);
-    @memcpy(input[0..4], "\x1Fa\x01\x00");
-    input[4 + wraps_to_zero] = 1;
-    try std.testing.expectError(error.OutputLimitExceeded, block(input, &output));
 }

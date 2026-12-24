@@ -8,7 +8,7 @@
 //! itself, and nothing trusts an entry before its bytes are compared. Without a match the step from place to place
 //! grows. From `NOISE` on it grows by a quarter and the base keeps less behind it, and with every move it starts there
 //! again, so that data after noise is found. The last places of the input go on with the step reached, up to `START`.
-//! The output needs room for the format's worst case.
+//! Place 0 is never looked up, as it would find itself. The output needs room for the format's worst case.
 
 const std = @import("std");
 const compare = @import("search/compare.zig");
@@ -172,112 +172,21 @@ inline fn hash(comptime log: u32, word: u64) usize {
 const Sequences = @import("lz4/encode.zig").Sequences;
 const blockBound = @import("lz4/encode.zig").blockBound;
 
-const Sample = enum { text, numbers, zeros, pattern, noise };
-
-fn sample(kind: Sample, bytes: []u8) void {
-    var random = std.Random.DefaultPrng.init(83);
-    const r = random.random();
-    const words = "the search finds matches where bytes repeat and hands out literals where they do not ";
-    var at: usize = 0;
-    switch (kind) {
-        .noise => r.bytes(bytes),
-        .zeros => @memset(bytes, 0),
-        .pattern => for (bytes, 0..) |*byte, i| {
-            byte.* = "abc"[i % 3];
-        },
-        .numbers => for (bytes, 0..) |*byte, i| {
-            byte.* = if (i % 8 < 2) r.int(u8) & 15 else 0;
-        },
-        .text => while (at < bytes.len) {
-            const from = r.uintLessThan(usize, words.len - 12);
-            const n = @min(4 + r.uintLessThan(usize, 9), bytes.len - at);
-            @memcpy(bytes[at..][0..n], words[from..][0..n]);
-            at += n;
-        },
-    }
-}
-
-fn decoded(coded: []const u8, output: []u8) !usize {
-    var in: usize = 0;
-    var out: usize = 0;
-    var matched: ?usize = null;
-    while (true) {
-        const token = coded[in];
-        in += 1;
-        const count = extended(token >> 4, coded, &in);
-        @memcpy(output[out..][0..count], coded[in..][0..count]);
-        in += count;
-        out += count;
-        if (in == coded.len) {
-            if (matched) |at| try std.testing.expect(count >= Sequences.LAST and out - at >= Sequences.START);
-            return out;
-        }
-        matched = out;
-        const distance = std.mem.readInt(u16, coded[in..][0..2], .little);
-        in += 2;
-        try std.testing.expect(distance != 0 and distance <= out);
-        for (0..4 + extended(token & 15, coded, &in)) |_| {
-            output[out] = output[out - distance];
-            out += 1;
-        }
-    }
-}
-
-fn extended(held: usize, coded: []const u8, in: *usize) usize {
-    var sum = held;
-    if (held == 15) while (true) {
-        const more = coded[in.*];
-        in.* += 1;
-        sum += more;
-        if (more != 255) break;
-    };
-    return sum;
-}
-
-const Room = struct {
-    pages: []align(std.heap.page_size_max) u8,
-    len: usize,
-
-    fn init(len: usize) !Room {
-        const inner = std.mem.alignForward(usize, len, std.heap.page_size_max);
-        const pages = try std.heap.page_allocator.alignedAlloc(u8, .fromByteUnits(std.heap.page_size_max), inner + 2 * std.heap.page_size_max);
-        const room: Room = .{ .pages = pages, .len = inner };
-        for (room.barriers()) |barrier| try std.process.protectMemory(barrier, .{});
-        return room;
-    }
-
-    fn deinit(self: Room) void {
-        for (self.barriers()) |barrier| std.process.protectMemory(barrier, .{ .read = true, .write = true }) catch unreachable;
-        std.heap.page_allocator.free(self.pages);
-    }
-
-    fn barriers(self: Room) [2][]align(std.heap.page_size_min) u8 {
-        return .{ @alignCast(self.pages[0..std.heap.page_size_max]), @alignCast(self.pages[std.heap.page_size_max + self.len ..]) };
-    }
-
-    fn first(self: Room, bytes: []const u8) []const u8 {
-        const place = self.pages[std.heap.page_size_max..][0..bytes.len];
-        @memcpy(place, bytes);
-        return place;
-    }
-
-    fn last(self: Room, bytes: []const u8) []const u8 {
-        const place = self.pages[std.heap.page_size_max + self.len - bytes.len ..][0..bytes.len];
-        @memcpy(place, bytes);
-        return place;
-    }
-};
+const readback = @import("search/readback.zig");
+const fill = readback.fill;
+const Fenced = readback.Fenced;
 
 const Trial = struct {
     search: Fast(Sequences),
     coded: [2][blockBound(6 * PAGE) + 32]u8,
     output: [6 * PAGE]u8,
 
-    fn expect(self: *Trial, room: Room, plain: []const u8) !usize {
+    fn expect(self: *Trial, fenced: Fenced, plain: []const u8) !usize {
         var random = std.Random.DefaultPrng.init(84);
         var sizes: [2]usize = undefined;
         for (0..2) |i| {
-            const input = if (i == 0) room.first(plain) else room.last(plain);
+            const input = fenced.room[if (i == 0) 0 else fenced.room.len - plain.len..][0..plain.len];
+            @memcpy(input, plain);
             const coded = self.coded[i][0 .. blockBound(plain.len) + 32];
             random.fill(std.mem.asBytes(&self.search.table));
             @memset(coded[blockBound(plain.len)..], 0xA5);
@@ -288,51 +197,51 @@ const Trial = struct {
             for (coded[blockBound(plain.len)..]) |byte| try std.testing.expectEqual(0xA5, byte);
         }
         try std.testing.expect(std.mem.eql(u8, self.coded[0][0..sizes[0]], self.coded[1][0..sizes[1]]));
-        try std.testing.expectEqual(plain.len, try decoded(self.coded[0][0..sizes[0]], &self.output));
+        try std.testing.expectEqual(plain.len, try readback.read(self.coded[0][0..sizes[0]], &self.output, 0));
         try std.testing.expect(std.mem.eql(u8, plain, self.output[0..plain.len]));
         return sizes[0];
     }
 };
 
 test "[property] - [search]: every short length codes within the bound, whatever the table held, and reads nothing outside" {
-    const room = try Room.init(1100);
-    defer room.deinit();
+    const fenced = try Fenced.init(1100);
+    defer fenced.deinit();
     const trial = try std.testing.allocator.create(Trial);
     defer std.testing.allocator.destroy(trial);
     var plain: [1100]u8 = undefined;
 
-    for (std.enums.values(Sample)) |kind| {
-        sample(kind, &plain);
-        for (0..300) |len| _ = try trial.expect(room, plain[0..len]);
-        for (1000..1040) |len| _ = try trial.expect(room, plain[0..len]);
+    for (std.enums.values(readback.Sample)) |kind| {
+        fill(kind, 83, &plain);
+        for (0..300) |len| _ = try trial.expect(fenced, plain[0..len]);
+        for (1000..1040) |len| _ = try trial.expect(fenced, plain[0..len]);
     }
 }
 
 test "[edge] - [search]: a block that ends near a move of the base codes and reads nothing outside" {
-    const room = try Room.init(4 * PAGE);
-    defer room.deinit();
+    const fenced = try Fenced.init(4 * PAGE);
+    defer fenced.deinit();
     const trial = try std.testing.allocator.create(Trial);
     defer std.testing.allocator.destroy(trial);
     const plain = try std.testing.allocator.alloc(u8, 4 * PAGE);
     defer std.testing.allocator.free(plain);
 
-    for ([_]Sample{ .numbers, .pattern, .noise }) |kind| {
-        sample(kind, plain);
+    for ([_]readback.Sample{ .numbers, .pattern, .noise }) |kind| {
+        fill(kind, 83, plain);
         for ([_]usize{ PAGE - 1, PAGE, PAGE + 7, PAGE + 13, PAGE + 21, PAGE + 40, 2 * PAGE - KEPT + 25, 3 * PAGE + 1 }) |len| {
-            _ = try trial.expect(room, plain[0..len]);
+            _ = try trial.expect(fenced, plain[0..len]);
         }
     }
 }
 
 test "[property] - [search]: what repeats within 48 KiB is found across every move of the base" {
-    const room = try Room.init(4 * PAGE);
-    defer room.deinit();
+    const fenced = try Fenced.init(4 * PAGE);
+    defer fenced.deinit();
     const trial = try std.testing.allocator.create(Trial);
     defer std.testing.allocator.destroy(trial);
     const plain = try std.testing.allocator.alloc(u8, 4 * PAGE);
     defer std.testing.allocator.free(plain);
     var body: [700]u8 = undefined;
-    sample(.noise, &body);
+    fill(.noise, 83, &body);
     const count = plain.len / body.len;
 
     for ([_]usize{ 1, 20, 70 }) |keys| {
@@ -343,35 +252,35 @@ test "[property] - [search]: what repeats within 48 KiB is found across every mo
             key.fill(record[0..8]);
             record[body.len / 2] = @truncate(i);
         }
-        const size = try trial.expect(room, plain[0 .. count * body.len]);
+        const size = try trial.expect(fenced, plain[0 .. count * body.len]);
         try std.testing.expect(size < body.len + 16 * count);
     }
 }
 
 test "[property] - [search]: text after noise of any length is found again when the base moves" {
-    const room = try Room.init(6 * PAGE);
-    defer room.deinit();
+    const fenced = try Fenced.init(6 * PAGE);
+    defer fenced.deinit();
     const trial = try std.testing.allocator.create(Trial);
     defer std.testing.allocator.destroy(trial);
     const plain = try std.testing.allocator.alloc(u8, 6 * PAGE);
     defer std.testing.allocator.free(plain);
 
-    sample(.text, plain[3 * PAGE ..]);
-    const alone = try trial.expect(room, plain[3 * PAGE ..]);
-    sample(.noise, plain[0 .. 3 * PAGE]);
+    fill(.text, 83, plain[3 * PAGE ..]);
+    const alone = try trial.expect(fenced, plain[3 * PAGE ..]);
+    fill(.noise, 83, plain[0 .. 3 * PAGE]);
     for ([_]usize{ 1000, 20_000, PAGE, 3 * PAGE }) |noise| {
-        const both = try trial.expect(room, plain[3 * PAGE - noise ..]);
+        const both = try trial.expect(fenced, plain[3 * PAGE - noise ..]);
         try std.testing.expect(both < noise + alone + PAGE * 3 / 4);
     }
 }
 
 test "[edge] - [search]: a match reaches back over bytes that were skipped as part of an earlier match" {
-    const room = try Room.init(200);
-    defer room.deinit();
+    const fenced = try Fenced.init(200);
+    defer fenced.deinit();
     const trial = try std.testing.allocator.create(Trial);
     defer std.testing.allocator.destroy(trial);
     var noise: [100]u8 = undefined;
-    sample(.noise, &noise);
+    fill(.noise, 83, &noise);
 
     for (0..6) |back| {
         var plain: [120]u8 = undefined;
@@ -384,17 +293,17 @@ test "[edge] - [search]: a match reaches back over bytes that were skipped as pa
         try writer.writeAll(first[first.len - back ..]);
         try writer.writeAll(next);
         try writer.writeAll(noise[60..72]);
-        try std.testing.expectEqual(72, try trial.expect(room, writer.buffered()));
+        try std.testing.expectEqual(72, try trial.expect(fenced, writer.buffered()));
     }
 }
 
 test "[unit] - [search]: the length of a match and the word after it are right for every length" {
     var plain: [160]u8 = undefined;
-    sample(.noise, &plain);
+    fill(.noise, 83, &plain);
     const from = 3;
     const here = 60;
     for (4..56) |len| {
-        sample(.noise, &plain);
+        fill(.noise, 83, &plain);
         @memcpy(plain[here..][0..len], plain[from..][0..len]);
         plain[here + len] = plain[from + len] ^ 1;
         const match = Fast(Sequences).measure(&plain, here, from, plain.len, here + 50);

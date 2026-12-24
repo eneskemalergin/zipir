@@ -194,7 +194,7 @@ The index storage is yours; when it is full, the compressor's writer fails and `
 
 `reader.tell()` gives the virtual offset of the next byte a read returns, the offset a BAM index records for each record: call it before reading a record, and `seek` to it later to come back. Between blocks it names the start of the next block with data; htslib's `bgzf_tell` names the next block even when it is empty, so the two differ where an empty block sits between data blocks. It answers from the last 16 blocks with data the decompressor decoded, so `PositionUnavailable` means a single peek held more than 16 of them.
 
-For work on single blocks, `zipir.bgzf.scan` walks block headers without decoding, `BlockDecoder` decodes one whole block, and `BlockSplitter` with `BlockEncoder` write blocks one at a time.
+For work on single blocks, `zipir.bgzf.scan` walks block headers without decoding, `blockSize` tells a block's length from its first bytes, `BlockDecoder` decodes one whole block, and `BlockSplitter` with `BlockEncoder` write blocks one at a time.
 
 ### Blocks you compress yourself
 
@@ -216,7 +216,7 @@ try out.writeAll(&zipir.bgzf.EOF_MARKER);
 
 ### Many outputs through one encoder
 
-`bgzf.Compressor` holds its own `BlockEncoder` (428,592 bytes). A program writing many BGZF outputs at once, such as one file per group of records, can share one encoder: each output keeps only its pending input and its own `BlockSplitter`, and calls `compressBlock` on the shared encoder whenever a block is ready.
+`bgzf.Compressor` holds its own `BlockEncoder` (428,584 bytes). A program writing many BGZF outputs at once, such as one file per group of records, can share one encoder: each output keeps only its pending input and its own `BlockSplitter`, and calls `compressBlock` on the shared encoder whenever a block is ready.
 
 ### Copy unchanged blocks
 

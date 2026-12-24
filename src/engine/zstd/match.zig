@@ -1,18 +1,21 @@
-//! zstd match finding over a two-segment history, following libzstd 1.5.7 (BSD; notice in `NOTICE`). Input
-//! positions are `u32` indices from the frame start; before they run out, `lower` moves them down by a multiple of
-//! 2 MiB. `History` maps an index to the ring: indices from `prefix_lo` up sit at `ring[index - prefix_base]`, those
-//! in `[ext_lo, prefix_lo)` at `ring[index - ext_base]`; a match into the older segment is counted across its end
-//! into the prefix. Finders append to a `Store` and leave the block's trailing literals to the caller; hash tables
-//! are never cleared, since an index below the history's low bound reads as empty. From 8192 rows up, `Lazy` keeps
-//! sixteen 32-bit entries a row, one cache line: an 11-bit tag over the low `POSITION_BITS` of an index, so a
-//! candidate is a distance of under 2 MiB, accepted only by comparing its bytes; smaller tables keep one-byte tags
-//! beside whole indices. `Store.lits` and the ring need 32 bytes of slack for 16-byte copies. Two key lengths share
-//! `Lazy`'s table: on blocks 2 to 5 and 8 of every 64 a search counts the entries with its tag, and `blockDone` turns
-//! `key.long` on over 7 with repeat offsets under a tenth of the sequences, or over 10, and off under `back_line`,
-//! 4.4 until a turn off is undone by the next count, then lower. `refill` then enters the newer segment again.
+//! zstd match finding over a two-segment history, following libzstd 1.5.7 (BSD; notice in `NOTICE`). Input positions
+//! are `u32` indices from the frame start; before they run out, `lower` moves them down by a multiple of 2 MiB.
+//! `History` maps an index to the ring: indices from `prefix_lo` up sit at `ring[index - prefix_base]`, those in
+//! `[ext_lo, prefix_lo)` at `ring[index - ext_base]`; a match into the older segment is counted across its end into the
+//! prefix. Finders append to a `Store` and leave the block's trailing literals to the caller; hash tables are cleared
+//! only when a frame starts or its key length turns: an index below the history's low bound reads as empty. From 8192
+//! rows up, `Lazy` keeps sixteen 32-bit entries a row, one cache line: an 11-bit tag over the low `POSITION_BITS` of an
+//! index, so a candidate is under 2 MiB away, and its bytes decide; smaller tables keep one-byte tags beside whole
+//! indices. `Store.lits` and the ring need 32 bytes of slack for 16-byte copies. Two key lengths share `Lazy`'s table:
+//! on blocks 2 to 5 and 8 of every 64 a search counts the entries with its tag, and `blockDone` turns `key.long` on
+//! over 7 with repeat offsets under a tenth of the sequences, or over 10, and off under `back_line`, 4.4 until a turn
+//! off is undone by the next count, then lower. `refill` then enters the newer segment again.
 
 const std = @import("std");
+const compare = @import("../search/compare.zig");
 const encode = @import("encode.zig");
+const read32 = compare.read32;
+const read64 = compare.read64;
 const copy = @import("../../kernel/copy.zig");
 
 pub const History = struct {
@@ -97,21 +100,11 @@ pub const Store = struct {
     }
 };
 
-fn rotate(rep: [3]u32, offset: u32, keep_third: bool) [3]u32 {
+fn rotate(rep: [3]u32, offset: u32, drop_third: bool) [3]u32 {
     const r0 = rep[0];
     const r1 = rep[1];
     const r2 = rep[2];
-    return if (keep_third) .{ offset, r0, r1 } else .{ offset, r0, r2 };
-}
-
-pub inline fn read32(p: [*]const u8) u32 {
-    const word: *align(1) const u32 = @ptrCast(p);
-    return std.mem.littleToNative(u32, word.*);
-}
-
-pub inline fn read64(p: [*]const u8) u64 {
-    const word: *align(1) const u64 = @ptrCast(p);
-    return std.mem.littleToNative(u64, word.*);
+    return if (drop_third) .{ offset, r0, r1 } else .{ offset, r0, r2 };
 }
 
 pub inline fn count(a: [*]const u8, b: [*]const u8, limit: usize) usize {
@@ -137,9 +130,9 @@ pub inline fn count(a: [*]const u8, b: [*]const u8, limit: usize) usize {
     return n;
 }
 
-pub inline fn hash(p: [*]const u8, comptime bytes: u32, comptime log: u32) usize {
-    const primes = [_]u64{ 0, 0, 0, 0, 2654435761, 889523592379, 227718039650203, 58295818150454627, 0xCF1BBCDCB7A56463 };
-    if (bytes == 4) return @intCast((@as(u32, read32(p)) *% @as(u32, @truncate(primes[4]))) >> (32 - log));
+inline fn hash(p: [*]const u8, comptime bytes: u32, comptime log: u32) usize {
+    const primes = [_]u64{ 0, 0, 0, 0, 0, 889523592379, 227718039650203, 58295818150454627, 0xCF1BBCDCB7A56463 };
+    comptime std.debug.assert(bytes >= 5 and bytes <= 8);
     return @intCast(((read64(p) << (64 - 8 * bytes)) *% primes[bytes]) >> (64 - log));
 }
 
@@ -182,7 +175,7 @@ pub fn Fast(comptime log: u32, comptime min_match: u32) type {
             return @intCast(len);
         }
 
-        pub fn compress(self: *Self, comptime two: bool, history: *const History, start: u32, end: u32, store: *Store) u32 {
+        pub noinline fn parse(self: *Self, comptime two: bool, history: *const History, start: u32, end: u32, store: *Store) u32 {
             const local = history.*;
             const h = &local;
             var anchor = start;
@@ -309,7 +302,7 @@ inline fn candidate(comptime two: bool, comptime bytes: u32, h: *const History, 
         if (bytes == 8) return read64(h.prefix(cand)) == read64(h.prefix(ip));
         return read32(h.prefix(cand)) == read32(h.prefix(ip));
     }
-    if (!two or cand + bytes > h.prefix_lo) return false;
+    if (cand + bytes > h.prefix_lo) return false;
     if (bytes == 8) return read64(h.at(cand)) == read64(h.prefix(ip));
     return read32(h.at(cand)) == read32(h.prefix(ip));
 }
@@ -355,7 +348,7 @@ pub fn Double(comptime long_log: u32, comptime short_log: u32, comptime min_matc
             lowerTable(&self.short, by);
         }
 
-        pub fn compress(self: *Self, comptime two: bool, history: *const History, start: u32, end: u32, store: *Store) u32 {
+        pub noinline fn parse(self: *Self, comptime two: bool, history: *const History, start: u32, end: u32, store: *Store) u32 {
             const local = history.*;
             const h = &local;
             var anchor = start;
@@ -773,7 +766,7 @@ pub fn Lazy(comptime row_log: u32, comptime min_match: u32) type {
             self.next = i;
         }
 
-        pub fn compress(self: *Self, comptime two: bool, comptime tally: bool, history: *const History, start: u32, end: u32, store: *Store) u32 {
+        pub fn parse(self: *Self, comptime two: bool, comptime tally: bool, history: *const History, start: u32, end: u32, store: *Store) u32 {
             if (tally and self.tallyStarts()) {
                 self.searches = 0;
                 self.same_tag = 0;
@@ -840,7 +833,7 @@ pub fn Lazy(comptime row_log: u32, comptime min_match: u32) type {
                     var l2: u32 = 3;
                     var o2: u32 = 0;
                     self.search(two, tally, h, ip, end, lo, &l2, &o2);
-                    if (l2 >= 4 and o2 != 0) {
+                    if (l2 >= 4) {
                         const gain2: i32 = @as(i32, @intCast(l2 * 4)) - @as(i32, @intCast(highbit(o2 + 3)));
                         const gain1: i32 = @as(i32, @intCast(len * 4)) - @as(i32, @intCast(highbit(if (is_rep) 1 else off + 3))) + tail_bonus;
                         if (gain2 > gain1) {
@@ -917,7 +910,7 @@ test "[unit] - [zstd match]: a refill enters the last 512 KiB before a block's e
     }
 }
 
-test "[unit] - [zstd match]: count agrees with a byte-by-byte count at every limit and mismatch" {
+test "[property] - [zstd match]: count agrees with a byte-by-byte count at every limit and mismatch" {
     var a: [128]u8 = undefined;
     var b: [128]u8 = undefined;
     for (0..96) |limit| {

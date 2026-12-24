@@ -22,7 +22,7 @@ const Run = struct {
     }
 };
 
-fn runRaw(state: *loop.State, variant: u32) align(loop.LINE) callconv(.c) u32 {
+fn runRaw(state: *loop.Cursors, variant: u32) align(loop.LINE) callconv(.c) u32 {
     loop.anchor(16);
     var input: Input = .{ .src = state.src[0..state.src_len], .i = state.at, .bits = state.bits, .nbits = state.nbits };
     var run: Run = .{

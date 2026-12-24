@@ -11,6 +11,7 @@ Changes by version, newest first. Before 1.0, a minor version may change the API
 - **Bare LZ4 and Snappy blocks** (`BlockDecoder` and `BlockEncoder` of `zipir.lz4` and `zipir.snappy`): the blocks that databases, Parquet, Avro and other formats store inside their own files, read and written in memory.
 - **Slices into slices** (`SliceEncoder` in `gzip`, `zlib`, `deflate`, `zstd`, `lz4`, and `snappy`): compresses a slice straight into a buffer of your own, and says `OutputTooSmall` when the stream does not fit.
 - **Which format is it?** (`zipir.detect`): names the format that a reader's next bytes announce, without consuming any, as `--format auto` does in the command.
+- **The size of a BGZF block** (`bgzf.blockSize`): read from the first bytes of the block, so a program that reads single blocks no longer has to parse the header itself.
 - **`--format bgzf` for `decompress` and `test`**: refuses gzip that is not BGZF, with `NotBgzf`.
 
 ### Changed
@@ -23,12 +24,12 @@ Changes by version, newest first. Before 1.0, a minor version may change the API
 - **Wrong use stops with a message** in every build: an output that overlaps the input of a slice call, of a bare block's call, or of `bgzf.BlockDecoder.decodeBlockInto`, `seek` with another file than `init` got, and `pledge` after the first write. In a release build, these did something undefined.
 - **A request for too much room** (`writableSlice` over 32 KiB on a `zstd.Compressor`): is `WriteFailed` as before, and no longer closes the compressor.
 - **Trailing data behind zstd** (`trailing_data = .leave`): needs an input reader with a buffer of 8 bytes, before 4.
-- **Workspace sizes**: `zstd.Decompressor` is 131,072 bytes larger, and `deflate.Compressor` 8 bytes smaller.
+- **Workspace sizes**: `zstd.Decompressor` is 131,072 bytes larger, `deflate.Compressor` 16 bytes smaller, and the other DEFLATE and BGZF compressors, `bgzf.BlockEncoder`, and `bgzf.Decompressor` 8 bytes smaller.
 - **zstd decoding speed** (`zstd.SliceDecoder`, `zstd.Decompressor`): small items such as arrays, records, and pages decode much faster, and larger data somewhat faster. Decoded bytes and errors are the same.
 - **Compression speed** (gzip, zlib, raw DEFLATE, BGZF): `even` compresses faster, and so do streams of up to 1 KiB at every preset. The output is the same.
-- **zstd compression speed** (`zstd.Compressor`): small items compress much faster at every preset, and larger data slightly faster. `fast` and `even` write the same frames as before.
+- **zstd compression speed** (`zstd.Compressor`): small items compress much faster at every preset, and larger data slightly faster.
 - **Long runs of one byte** (`splatByteAll` on any compressor's writer): a run longer than the writer's buffer is taken many times faster. The output is the same.
-- **Smaller `dense` zstd frames** (`zstd.Compressor`): frames of up to 4 KiB take less space, most of all short pieces of DNA. Every zstd decoder reads them.
+- **Smaller zstd frames** (`zstd.Compressor`): `dense` frames of up to 4 KiB take less space, most of all short pieces of DNA. At `fast` and `even`, frames of up to 1 KiB can be a few bytes smaller, and all others are the same as before. Every zstd decoder reads them.
 
 ### Fixed
 
@@ -48,7 +49,7 @@ Changes by version, newest first. Before 1.0, a minor version may change the API
   - A file that changes while it is packed is a warning. Before, the archive could hold a mix of old and new content, and nothing said so. A file that gets shorter is an error, as it was.
 - **`zipir bgzf index`**: warns about a file without its EOF marker, and reads the file once instead of twice.
 - **Names in `zipir tar list`**: control characters are printed as GNU tar prints them. Before, a name could change the terminal or forge a line of the listing.
-- **Big-endian CPUs**, such as s390x: building zipir for one stops with an error. Earlier versions built there without a word and wrote damaged files. No released binary is for such a CPU.
+- **CPUs that are not 64-bit and little-endian**, such as s390x and 32-bit x86: building zipir for one stops with an error that says so. Earlier versions built for big-endian CPUs without a word and wrote damaged files. No released binary is for such a CPU.
 - **BGZF blocks that are too large** (`bgzf.BlockEncoder.compressBlock`): more than `BLOCK_INPUT` (65,280) bytes is the error `BlockTooLarge`. Before, a release build wrote a damaged block when such data did not compress, and said nothing. The call can now fail, so it needs a `try` or a `catch`.
 
 ## [0.5.3] - 2026-12-12

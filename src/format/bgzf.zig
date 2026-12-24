@@ -105,7 +105,7 @@ pub const Scanner = struct {
         try readAll(r, tail[0..tail_len]);
         const data_size = std.mem.readInt(u32, tail[tail_len - 4 ..][0..4], .little);
         if (data_size > MAX_BLOCK) return error.BlockTooLarge;
-        self.eof_marker = marker_header and size == EOF_MARKER.len and std.mem.eql(u8, &tail, EOF_MARKER[18..]);
+        self.eof_marker = marker_header and std.mem.eql(u8, &tail, EOF_MARKER[18..]);
         const block: Block = .{ .coffset = self.coffset, .size = size, .data_size = data_size };
         self.coffset += size;
         return block;
@@ -124,6 +124,23 @@ pub const Scanner = struct {
     }
 };
 
+pub fn blockSize(head: []const u8) error{NotBgzf}!?u32 {
+    if (head.len < 12) return null;
+    if (head[0] != 0x1f or head[1] != 0x8b or head[3] & 4 == 0) return error.NotBgzf;
+    var left: usize = std.mem.readInt(u16, head[10..12], .little);
+    var fields = head[12..];
+    while (left >= 6) {
+        if (fields.len < 6) return null;
+        const step = 4 + @as(usize, std.mem.readInt(u16, fields[2..4], .little));
+        if (fields[0] == 'B' and fields[1] == 'C' and step == 6) return @as(u32, std.mem.readInt(u16, fields[4..6], .little)) + 1;
+        if (step > left) return error.NotBgzf;
+        if (step > fields.len) return null;
+        fields = fields[step..];
+        left -= step;
+    }
+    return error.NotBgzf;
+}
+
 pub const Decompressor = stream_reader.Decompressor(DecompressFraming);
 
 pub const BlockDecoder = struct {
@@ -131,17 +148,7 @@ pub const BlockDecoder = struct {
     buffer: [MAX_BLOCK]u8 = undefined,
 
     pub fn decodeBlock(self: *BlockDecoder, block: []const u8, out: *[MAX_BLOCK]u8) DecompressError!usize {
-        if (block.len < EOF_MARKER.len) return error.BadBlockSize;
-        var reader = std.Io.Reader.fixed(block);
-        var br: decode.BitReader = .{ .reader = &reader };
-        const header = try readBlockHeader(&br);
-        var check: crc.Crc32 = .init();
-        var session: decode.Session(crc.Crc32) = .{ .tables = &self.tables, .storage = &self.buffer, .max_output_bytes = std.math.maxInt(u64) };
-        session.begin(&br, &check);
-        if (try session.run() == .full) return error.BlockTooLarge;
-        const size = session.out_pos;
-        try readBlockTrailer(&br, header, check.final(), size);
-        if (header.block_size != block.len) return error.BlockSizeMismatch;
+        const size = try self.decodeBlockInto(block, &self.buffer);
         @memcpy(out[0..size], self.buffer[0..size]);
         return size;
     }
@@ -165,7 +172,7 @@ pub const BlockDecoder = struct {
 
 comptime {
     std.debug.assert(@sizeOf(BlockDecoder) == 76516);
-    std.debug.assert(@sizeOf(Decompressor) == 175648);
+    std.debug.assert(@sizeOf(Decompressor) == 175640);
 }
 
 pub const Split = enum { fill, lines };
@@ -259,7 +266,7 @@ pub const BlockEncoder = struct {
         if (input.len > BLOCK_INPUT) return error.BlockTooLarge;
         var body = std.Io.Writer.fixed(out[HEADER_LEN .. MAX_BLOCK - 8]);
         var check: crc.Crc32 = .init();
-        self.encoder.encodeBlock(crc.Crc32, input, &body, &check, preset) catch unreachable;
+        self.encoder.encodeBgzfBlock(crc.Crc32, input, &body, &check, preset) catch unreachable;
         const size = HEADER_LEN + body.end + 8;
         var subfield = [6]u8{ 'B', 'C', 2, 0, 0, 0 };
         std.mem.writeInt(u16, subfield[4..6], @intCast(size - 1), .little);
@@ -272,8 +279,9 @@ pub const BlockEncoder = struct {
 };
 
 comptime {
-    std.debug.assert(@sizeOf(BlockEncoder) == 428592);
-    std.debug.assert(@sizeOf(Compressor) == 657552);
+    std.debug.assert(HEADER_LEN + encode.streamBound(BLOCK_INPUT) + 8 <= MAX_BLOCK);
+    std.debug.assert(@sizeOf(BlockEncoder) == 428584);
+    std.debug.assert(@sizeOf(Compressor) == 657544);
 }
 
 pub const CompressOptions = struct {
@@ -328,7 +336,7 @@ pub const Compressor = struct {
         try self.endBlock();
         self.out.writeAll(&EOF_MARKER) catch return self.fail(error.WriteFailed);
         self.compressed += EOF_MARKER.len;
-        self.writer = stream_writer.closed;
+        self.writer = stream_writer.CLOSED;
         return .{ .uncompressed = self.uncompressed, .compressed = self.compressed };
     }
 
@@ -338,7 +346,7 @@ pub const Compressor = struct {
 
     fn fail(self: *Compressor, err: CompressError) error{WriteFailed} {
         self.err = err;
-        self.writer = stream_writer.closed;
+        self.writer = stream_writer.CLOSED;
         return error.WriteFailed;
     }
 
@@ -455,6 +463,7 @@ const DecompressFraming = struct {
     pub const min_input_buffer = EOF_MARKER.len;
     pub const max_stream_bytes = MAX_BLOCK;
     pub const VirtualOffset = format.VirtualOffset;
+    pub const IndexEntry = format.IndexEntry;
 
     options: format.DecompressOptions,
     blocks: u64 = 0,
@@ -479,6 +488,8 @@ const DecompressFraming = struct {
             if (self.options.require_eof_marker and !self.eof_marker) return error.MissingEofMarker;
             return false;
         }
+        const long = br.src.len - br.i >= EOF_MARKER.len or try br.refill(EOF_MARKER.len);
+        self.eof_marker = long and std.mem.eql(u8, br.src[br.i..][0..EOF_MARKER.len], &EOF_MARKER);
         self.current = readBlockHeader(br) catch |err| {
             if (self.seeking and self.blocks == 0 and isHeaderError(err)) return error.BadVirtualOffset;
             return err;
@@ -491,7 +502,6 @@ const DecompressFraming = struct {
         try readBlockTrailer(br, self.current, check.final(), size);
         if (self.blocks == 0) self.first_size = size;
         self.blocks += 1;
-        self.eof_marker = self.current.marker;
     }
 
     pub fn streamSize(self: *const DecompressFraming) u32 {
@@ -546,7 +556,7 @@ fn isHeaderError(err: DecompressError) bool {
     };
 }
 
-const BlockHeader = struct { start: u64, block_size: u64, marker: bool };
+const BlockHeader = struct { start: u64, block_size: u64 };
 
 const BlockVisitor = struct {
     bsize: ?u16 = null,
@@ -561,15 +571,11 @@ const BlockVisitor = struct {
 
 fn readBlockHeader(br: *decode.BitReader) DecompressError!BlockHeader {
     const start = br.consumed();
-    const marker = blk: {
-        if (br.src.len - br.i < EOF_MARKER.len and !try br.refill(EOF_MARKER.len)) break :blk false;
-        break :blk std.mem.eql(u8, br.src[br.i..][0..EOF_MARKER.len], &EOF_MARKER);
-    };
     var visitor: BlockVisitor = .{};
     try gzip.readHeader(br, BlockVisitor, &visitor, std.math.maxInt(u64));
     const block_size = @as(u64, visitor.bsize orelse return error.NotBgzf) + 1;
     if (block_size < br.consumed() - start + 2 + 8) return error.BadBlockSize;
-    return .{ .start = start, .block_size = block_size, .marker = marker };
+    return .{ .start = start, .block_size = block_size };
 }
 
 fn readBlockTrailer(br: *decode.BitReader, header: BlockHeader, crc_value: u32, size: u64) DecompressError!void {

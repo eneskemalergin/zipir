@@ -1,16 +1,17 @@
 //! CRC-32C by the CPU's instruction, for 8 or more bytes: imported directly when the target guarantees it (SSE4.2 and
 //! PCLMUL on x86-64, `crc` and `aes` on aarch64), otherwise built as an object that exports a C symbol. The instruction
-//! takes 8 bytes a step; from `LANES_MIN` bytes on it runs in three lanes, whose registers are joined by a carry-less
-//! multiplication with `x^(64n - 33)` for a distance of `n` words. `distance` makes that constant from two short
-//! tables, for up to 8,191 words, and it is ready long before the lanes are. The last 1 to 7 bytes take one step of
-//! their own, joined with the register and shifted to the top of a word: zero bytes leave a register of zero as it is.
+//! takes 8 bytes a step; from `THREE_LANES_MIN` bytes on it runs in three lanes, whose registers are joined by a
+//! carry-less multiplication with `x^(64n - 33)` for a distance of `n` words. `distance` makes that constant from two
+//! short tables, for up to 8,191 words, and it is ready long before the lanes are. The last 1 to 7 bytes take one step
+//! of their own, joined with the register and shifted to the top of a word: zero bytes leave a register of zero as it
+//! is.
 
 const std = @import("std");
 const builtin = @import("builtin");
 const options = @import("kernel_options");
 
 const POLY: u32 = 0x82F63B78;
-const LANES_MIN: usize = 168;
+const THREE_LANES_MIN: usize = 168;
 pub const LANE_MAX: usize = 4000;
 
 comptime {
@@ -25,7 +26,7 @@ pub fn update(crc_in: u32, data: []const u8) u32 {
     std.debug.assert(data.len >= 8);
     var crc: u64 = crc_in;
     var at: usize = 0;
-    while (data.len - at >= LANES_MIN) {
+    while (data.len - at >= THREE_LANES_MIN) {
         const words: usize = @min((data.len - at) / 24, LANE_MAX);
         const lane = 8 * words;
         const two_lanes = distance(2 * words);
@@ -92,6 +93,10 @@ inline fn distance(words: usize) u64 {
 
 const NEAR = powers(64, 64);
 const FAR = powers(128, 64 * 64);
+
+comptime {
+    std.debug.assert(2 * LANE_MAX / NEAR.len < FAR.len);
+}
 
 fn powers(comptime count: usize, comptime apart: usize) [count]u32 {
     @setEvalBranchQuota(20_000);

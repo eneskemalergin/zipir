@@ -199,7 +199,7 @@ test "[unit] - [adler]: known vectors match Adler-32" {
     try std.testing.expectEqual(@as(u32, 0x091e_01de), stream.final());
 }
 
-test "[property] - [adler]: the AVX2 backend matches an independent reference at every length and alignment" {
+test "[property] - [adler]: the AVX2 backend matches an independent reference at five alignments, every length to 1,024 and samples to 4,096" {
     if (comptime options.adler32_x86_avx2 == .absent) return error.SkipZigTest;
     if (!cpu.features().avx2) return error.SkipZigTest;
     var bytes: [4096 + 64]u8 = undefined;

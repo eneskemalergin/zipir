@@ -3,9 +3,7 @@
 //! before the end.
 
 const std = @import("std");
-
-const Bytes16 = @Vector(16, u8);
-const Bytes32 = @Vector(32, u8);
+const copyWild = @import("../../kernel/copy.zig").wild;
 
 pub fn blockBound(n: usize) usize {
     return n +| n / 255 +| 16;
@@ -54,17 +52,6 @@ pub const Sequences = struct {
         self.at += 1;
     }
 };
-
-inline fn copyWild(to: [*]u8, from: [*]const u8, count: usize) void {
-    var i: usize = 0;
-    while (i + 32 <= count) : (i += 32) put(Bytes32, to + i, from[i..][0..32].*);
-    put(Bytes16, to + i, from[i..][0..16].*);
-    if (i + 16 < count) put(Bytes16, to + i + 16, from[i + 16 ..][0..16].*);
-}
-
-inline fn put(comptime T: type, to: [*]u8, bytes: T) void {
-    @as(*align(1) volatile T, @ptrCast(to)).* = bytes;
-}
 
 test "[unit] - [lz4 block]: the bound is the one the format's reference documents and stops at the largest usize" {
     try std.testing.expectEqual(16, blockBound(0));

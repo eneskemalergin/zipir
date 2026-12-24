@@ -1,8 +1,7 @@
-//! Bounded input and output adapters and shared checks for the contract suites. A long property takes its size
-//! from `pick(unit, full, long)` at the suite's `scale`: `unit` in `zig build test`, the size it was written for at
-//! `full`, and a campaign at `long`; `validation/` compiles the suites at `full` and `long`. `bgzfBlock` frames a gzip
-//! member of any decoded size as a BGZF block, past what `bgzf.BlockEncoder` takes, for blocks a writer would refuse.
-//! `expectBytes` compares by vectors first, since `std.testing.expectEqualSlices` reads one byte at a time.
+//! Bounded input and output adapters and shared checks for the contract suites. A long property takes its size from the
+//! suite's `scale`: `unit` in `zig build test`, the size it was written for at `full`, and a campaign at `long`;
+//! `validation/` compiles the suites at `full` and `long`. A BGZF block made here may hold more than a writer would put
+//! into one, as long as it is at most 64 KiB itself.
 
 const std = @import("std");
 const zipir = @import("zipir");

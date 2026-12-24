@@ -31,7 +31,7 @@ pub fn take(w: *std.Io.Writer, data: []const []const u8, splat: usize) usize {
     return w.end - start;
 }
 
-pub const closed: std.Io.Writer = .{
+pub const CLOSED: std.Io.Writer = .{
     .vtable = &.{ .drain = std.Io.Writer.failingDrain, .sendFile = std.Io.Writer.failingSendFile, .flush = failingFlush, .rebase = std.Io.Writer.failingRebase },
     .buffer = &.{},
     .end = 0,
@@ -135,7 +135,7 @@ pub fn Compressor(comptime Framing: type) type {
         }
 
         fn close(self: *Self) void {
-            self.writer = closed;
+            self.writer = CLOSED;
         }
 
         fn parent(w: *std.Io.Writer) *Self {

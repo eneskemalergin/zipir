@@ -253,7 +253,7 @@ pub const Decompressor = struct {
     fn plainFromPieces(self: *Self, pieces: *engine.Pieces) !usize {
         if (self.waiting != .block) {
             self.checksum = (try pieces.take(CHECKSUM))[0..CHECKSUM].*;
-            self.size = try engine.storedSize(pieces);
+            self.size = try engine.declaredSize(pieces);
             if (self.size > PLAIN_MAX) return error.BadBlock;
             try self.checkLimit(self.size);
         }
@@ -300,7 +300,7 @@ pub const Decompressor = struct {
 
 pub const BlockError = engine.Error;
 
-pub fn decodedSize(block: []const u8) BlockError!usize {
+pub fn decodedSize(block: []const u8) error{ Truncated, BadHeader }!usize {
     return (try engine.readHeader(block)).size;
 }
 
@@ -313,7 +313,7 @@ pub const BlockDecoder = struct {
 pub const blockBound = encode.blockBound;
 
 pub const BlockEncoder = struct {
-    tables: Tables = undefined,
+    search: Search = undefined,
 
     pub fn compressBlock(
         self: *BlockEncoder,
@@ -323,17 +323,17 @@ pub const BlockEncoder = struct {
     ) error{OutputTooSmall}!usize {
         copy.requireApart(input, output);
         return switch (preset) {
-            inline else => |known| self.tables.coder(known).block(input, output),
+            inline else => |known| self.search.of(known).block(input, output),
         };
     }
 };
 
-const Tables = struct {
+const Search = struct {
     memory: [@max(@sizeOf(encode.Fast), @sizeOf(encode.Even), @sizeOf(encode.Dense))]u8 align(ALIGN),
 
     const ALIGN = @max(@alignOf(encode.Fast), @alignOf(encode.Even), @alignOf(encode.Dense));
 
-    fn coder(self: *Tables, comptime preset: Preset) *switch (preset) {
+    fn of(self: *Search, comptime preset: Preset) *switch (preset) {
         .fast => encode.Fast,
         .even => encode.Even,
         .dense => encode.Dense,
@@ -355,7 +355,7 @@ pub const Compressor = struct {
     total: u64,
     coded: [HEADER + CHECKSUM + encode.blockBound(PLAIN_MAX)]u8,
     plain: [PLAIN_MAX + ASKED_MAX]u8 align(64),
-    tables: Tables,
+    search: Search,
 
     const vtable: std.Io.Writer.VTable = .{ .drain = drain, .flush = flush, .rebase = rebase };
 
@@ -376,7 +376,7 @@ pub const Compressor = struct {
     }
 
     fn close(self: *Compressor) void {
-        self.writer = stream_writer.closed;
+        self.writer = stream_writer.CLOSED;
     }
 
     fn parent(w: *std.Io.Writer) *Compressor {
@@ -404,7 +404,7 @@ pub const Compressor = struct {
         const head = self.coded[0 .. HEADER + CHECKSUM];
         const most = plain.len - plain.len / 8;
         const coded = switch (self.options.preset) {
-            inline else => |preset| self.tables.coder(preset).shrink(plain, self.coded[head.len..], most),
+            inline else => |preset| self.search.of(preset).shrink(plain, self.coded[head.len..], most),
         };
         head[0] = @intFromBool(coded == null);
         std.mem.writeInt(u24, head[1..HEADER], @intCast(CHECKSUM + (coded orelse plain.len)), .little);
@@ -456,7 +456,7 @@ pub const Compressor = struct {
 
 comptime {
     std.debug.assert(PEEK_MAX - 1 + PLAIN_MAX <= Decompressor.BUFFER);
-    if (@sizeOf(usize) == 8) std.debug.assert(@sizeOf(Decompressor) == 146240);
-    if (@sizeOf(usize) == 8) std.debug.assert(@sizeOf(Compressor) == 427776);
-    if (@sizeOf(usize) == 8) std.debug.assert(@sizeOf(BlockEncoder) == 262784);
+    std.debug.assert(@sizeOf(Decompressor) == 146240);
+    std.debug.assert(@sizeOf(Compressor) == 427776);
+    std.debug.assert(@sizeOf(BlockEncoder) == 262784);
 }

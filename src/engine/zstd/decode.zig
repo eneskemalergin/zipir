@@ -1,14 +1,14 @@
 //! zstd frame and block decoding (RFC 8878, section 3), following libzstd 1.5.7 (BSD; notice in `NOTICE`). A block
-//! decodes into `out[pos..]` with the history `History.ext` followed by `out[History.lowest..pos]`; a ring decoder
-//! puts the bytes before its wrap point in `ext`, and a match reaching them takes the exact path. Literals are first
-//! placed at the end of the block's room (`pos` plus the block maximum, or `out.len`), so the write position never
-//! passes the next unread one, and the fast copies run while a sequence and `SLACK` bytes of over-copy fit before it.
-//! Up to `APART_MAX` literals stay in `Tables.lits` instead, which leaves room for the last sequences of a short block
-//! too; a block that fails that way runs again the first way, to find the error that comes first. `out` past the
-//! returned position is unspecified. A block's damage is reported before an output limit it also passes: once the
-//! output has no room, literals are checked without being stored and sequences without being run, and
-//! `OutputLimitExceeded` comes last. Copies store through volatile vectors, because a compiler turns plain loops of
-//! them into wider ones behind a check for overlap, and nearly every copy is short.
+//! decodes into `out[pos..]` with the history `History.ext` followed by `out[History.lowest..pos]`; a ring decoder puts
+//! the bytes before its wrap point in `ext`, and a match reaching them takes the exact path. Literals are first placed
+//! at the end of the block's room (`pos` plus the block maximum, or `out.len`), so the write position never passes the
+//! next unread one, and the fast copies run while a sequence and `SLACK` bytes of over-copy fit before it. Up to
+//! `BESIDE_MAX` literals stay in `Tables.lits` instead, which leaves room for the last sequences of a short block too;
+//! a block that fails that way runs again the first way, to find the error that comes first. `out` past the returned
+//! position is unspecified. A block's damage is reported before an output limit it also passes: once the output has no
+//! room, literals are checked without being stored and sequences without being run, and `OutputLimitExceeded` comes
+//! last. Copies store through volatile vectors, because a compiler turns plain loops of them into wider ones behind a
+//! check for overlap, and nearly every copy is short.
 
 const std = @import("std");
 const entropy = @import("entropy.zig");
@@ -36,17 +36,17 @@ pub const MAGIC: u32 = 0xFD2FB528;
 pub const SKIPPABLE_MASK: u32 = 0xFFFF_FFF0;
 pub const SKIPPABLE: u32 = 0x184D_2A50;
 pub const BLOCK_MAX = 1 << 17;
-pub const WINDOW_LOG_MAX = 31;
+const WINDOW_LOG_MAX = 31;
 pub const SLACK = 32;
 const LONG = 512;
-const APART_MAX = 8192 - SLACK;
+const BESIDE_MAX = 8192 - SLACK;
 
 pub const Tables = struct {
     ll: [1 << entropy.LL_MAX_LOG]Seq = undefined,
     ml: [1 << entropy.ML_MAX_LOG]Seq = undefined,
     of: [1 << entropy.OF_MAX_LOG]Seq = undefined,
     huf: entropy.Huffman = undefined,
-    lits: [APART_MAX + SLACK]u8 = undefined,
+    lits: [BESIDE_MAX + SLACK]u8 = undefined,
 };
 
 const Source = enum { predefined, own };
@@ -71,15 +71,24 @@ pub const Frame = struct {
     block_max: u32,
 };
 
+const DICTIONARY_LEN = [4]u8{ 0, 1, 2, 4 };
+
+pub fn headerLen(fhd: u8) usize {
+    return 5 + @as(usize, @intFromBool(fhd & 0x20 == 0)) + DICTIONARY_LEN[fhd & 3] + contentLen(fhd);
+}
+
+fn contentLen(fhd: u8) usize {
+    return if (fhd >> 6 == 0) @intFromBool(fhd & 0x20 != 0) else @as(usize, 1) << @intCast(fhd >> 6);
+}
+
 pub fn frameHeader(src: []const u8) Error!Frame {
     if (src.len < 5) return error.Truncated;
     const fhd = src[4];
     if (fhd & 0x08 != 0) return error.BadHeader;
     const single = fhd & 0x20 != 0;
-    const did_len: usize = ([4]u8{ 0, 1, 2, 4 })[fhd & 3];
-    const fcs_code = fhd >> 6;
-    const fcs_len: usize = if (fcs_code == 0) @intFromBool(single) else @as(usize, 1) << @intCast(fcs_code);
-    const len = 5 + @as(usize, @intFromBool(!single)) + did_len + fcs_len;
+    const did_len = DICTIONARY_LEN[fhd & 3];
+    const fcs_len = contentLen(fhd);
+    const len = headerLen(fhd);
     if (src.len < len) return error.Truncated;
     var at: usize = 5;
     var window: u64 = 0;
@@ -109,10 +118,9 @@ pub fn frameHeader(src: []const u8) Error!Frame {
 pub const History = struct {
     lowest: usize,
     ext: []const u8 = &.{},
-    ext_wide: bool = false,
 
     inline fn reaches(self: History, back: u64, len: usize) bool {
-        return self.ext_wide and back >= len and back <= self.ext.len;
+        return back >= len and back <= self.ext.len;
     }
 };
 
@@ -223,14 +231,14 @@ fn literalsHeader(src: []const u8, block_len: usize) Error!Literals {
     };
 }
 
-pub fn decodeBlock(tables: *Tables, state: *Entropy, src: []const u8, out: []u8, pos: usize, history: History, block_max: u32) Error!usize {
+fn decodeBlock(tables: *Tables, state: *Entropy, src: []const u8, out: []u8, pos: usize, history: History, block_max: u32) Error!usize {
     const head = src[0..@min(src.len, 5)];
     const section = try literalsLength(head, src.len);
     const placed = try decodeLiterals(tables, state, head, src[0..section], out, pos, history, block_max);
     return decodeSequences(tables, state, src[section..], out, pos, history, placed);
 }
 
-pub const Placed = struct { lit: usize, end: usize, full_lit: usize, room_error: Error, apart: bool = false };
+const Placed = struct { lit: usize, end: usize, full_lit: usize, room_error: Error, beside: bool = false };
 
 pub fn literalsLength(head: []const u8, block_len: usize) Error!usize {
     if (block_len < 2) return error.BadBlock;
@@ -253,24 +261,14 @@ pub noinline fn decodeLiterals(tables: *Tables, state: *Entropy, head: []const u
     if (lits.size > end - pos) return room_error;
     const lit = end - lits.size;
     const body = section[lits.header..];
-    const apart = history.ext.len == 0 and lits.size <= APART_MAX;
-    const target = if (apart) tables.lits[0..lits.size] else out[lit..end];
+    const beside = history.ext.len == 0 and lits.size <= BESIDE_MAX;
+    const target = if (beside) tables.lits[0..lits.size] else out[lit..end];
     switch (lits.kind) {
         0 => @memcpy(target, body),
         1 => copy.dist1Broadcast32(target, body[0]),
         else => {
-            if (lits.four and lits.size < 6) return error.BadLiterals;
-            var stream = body;
-            if (lits.kind == 2) {
-                if (body.len == 0) return error.BadHuffman;
-                var weights: [256]u8 = undefined;
-                var count: u32 = undefined;
-                const w = entropy.readWeights(&weights, &count, body) catch return error.BadHuffman;
-                if (w.header >= body.len) return error.BadHuffman;
-                state.huf = entropy.buildHuffman(&tables.huf, &weights, count, w, lits.four and entropy.preferX2(lits.size, lits.compressed));
-                stream = body[w.header..];
-            }
-            const table = state.huf orelse return error.BadHuffman;
+            const stream = try literalStream(tables, state, lits, body);
+            const table = state.huf.?;
             if (lits.four) {
                 entropy.decode4(&tables.huf, table, target, stream) catch return error.BadHuffman;
             } else {
@@ -278,13 +276,23 @@ pub noinline fn decodeLiterals(tables: *Tables, state: *Entropy, head: []const u
             }
         },
     }
-    return .{ .lit = lit, .end = end, .full_lit = pos + block_max - lits.size, .room_error = room_error, .apart = apart };
+    return .{ .lit = lit, .end = end, .full_lit = pos + block_max - lits.size, .room_error = room_error, .beside = beside };
+}
+
+fn literalStream(tables: *Tables, state: *Entropy, lits: Literals, body: []const u8) Error![]const u8 {
+    if (lits.four and lits.size < 6) return error.BadLiterals;
+    if (lits.kind == 3) return if (state.huf == null) error.BadHuffman else body;
+    var weights: [256]u8 = undefined;
+    var count: u32 = undefined;
+    const w = entropy.readWeights(&weights, &count, body) catch return error.BadHuffman;
+    state.huf = entropy.buildHuffman(&tables.huf, &weights, count, w, lits.four and entropy.preferX2(lits.size, lits.compressed));
+    return body[w.header..];
 }
 
 pub noinline fn decodeSequences(tables: *Tables, state: *Entropy, src: []const u8, out: []u8, pos: usize, history: History, placed: Placed) Error!usize {
-    if (placed.apart) {
+    if (placed.beside) {
         const rep = state.rep;
-        return sequences(.apart, tables, state, src, out, pos, history, placed) catch {
+        return sequences(.beside, tables, state, src, out, pos, history, placed) catch {
             @branchHint(.cold);
             state.rep = rep;
             @memcpy(out[placed.lit..placed.end], tables.lits[0 .. placed.end - placed.lit]);
@@ -387,7 +395,7 @@ noinline fn sequenceSlowly(out: []u8, op: usize, lp: usize, ll: usize, ml: usize
     };
 }
 
-noinline fn sequenceApart(out: []u8, op: usize, lits: []const u8, ll: usize, ml: usize, offset: u64, lowest: usize) Error!void {
+noinline fn sequenceBeside(out: []u8, op: usize, lits: []const u8, ll: usize, ml: usize, offset: u64, lowest: usize) Error!void {
     const match_at = op + ll;
     if (ll > lits.len or match_at + ml > out.len or offset -% 1 >= match_at - lowest) return error.BadSequences;
     const to = out.ptr + match_at;
@@ -398,17 +406,17 @@ noinline fn sequenceApart(out: []u8, op: usize, lits: []const u8, ll: usize, ml:
     for (0..ml) |i| storeByte(to + i, (to + i - back)[0]);
 }
 
-const Mode = enum { ahead, ahead_ext, apart, virtual };
+const Mode = enum { ahead, ahead_ext, beside, virtual };
 
 inline fn bytesAt(address: u64) [*]u8 {
     return @ptrFromInt(@as(usize, @intCast(address)));
 }
 
 fn sequences(comptime mode: Mode, tables: *Tables, state: *Entropy, src: []const u8, out: []u8, pos: usize, history: History, placed: Placed) Error!usize {
-    const apart = mode == .apart;
+    const beside = mode == .beside;
     const base: u64 = if (out.len == 0) 1 else @intFromPtr(out.ptr);
     const lowest = base + history.lowest;
-    const lit_start: u64 = if (apart) @intFromPtr(&tables.lits) else base + placed.lit;
+    const lit_start: u64 = if (beside) @intFromPtr(&tables.lits) else base + placed.lit;
     const lit_end = lit_start + (placed.end - placed.lit);
     var op = base + pos;
     var lp = lit_start;
@@ -418,10 +426,10 @@ fn sequences(comptime mode: Mode, tables: *Tables, state: *Entropy, src: []const
     if (nseq != 0) {
         state.seq_ready = true;
         var bits = entropy.BackwardBits.init(src[header..]) catch return error.BadSequences;
-        if (!apart) ownTables(tables, state);
-        const ll_table = if (apart) tablePtr(.ll, tables, state.ll) else &tables.ll;
-        const ml_table = if (apart) tablePtr(.ml, tables, state.ml) else &tables.ml;
-        const of_table = if (apart) tablePtr(.of, tables, state.of) else &tables.of;
+        if (!beside) ownTables(tables, state);
+        const ll_table = if (beside) tablePtr(.ll, tables, state.ll) else &tables.ll;
+        const ml_table = if (beside) tablePtr(.ml, tables, state.ml) else &tables.ml;
+        const of_table = if (beside) tablePtr(.of, tables, state.of) else &tables.of;
         var ll_state: usize = @intCast(bits.read(state.ll_log));
         _ = bits.reload();
         var of_state: usize = @intCast(bits.read(state.of_log));
@@ -431,7 +439,7 @@ fn sequences(comptime mode: Mode, tables: *Tables, state: *Entropy, src: []const
         var rep0: u64 = state.rep[0];
         var rep1: u64 = state.rep[1];
         var rep2: u64 = state.rep[2];
-        const fast_lit_end = if (apart) lit_end else @min(lit_end, base + (out.len -| 16));
+        const fast_lit_end = if (beside) lit_end else @min(lit_end, base + (out.len -| 16));
         const fast_end = base + (@min(out.len, placed.end + SLACK) -| SLACK);
         const from = bits.bytes.ptr;
         var n = nseq;
@@ -502,15 +510,15 @@ fn sequences(comptime mode: Mode, tables: *Tables, state: *Entropy, src: []const
                 rep0 = offset;
             }
             const match_at = op + ll;
-            const fits = if (apart) match_at + ml <= fast_end else op + ml + SLACK <= lp;
+            const fits = if (beside) match_at + ml <= fast_end else op + ml + SLACK <= lp;
             if (lp + ll <= fast_lit_end and fits and offset -% 1 < match_at - lowest) {
                 copyFrom(bytesAt(op), bytesAt(lp), ll);
                 copyMatch(bytesAt(match_at), @intCast(offset), ml);
             } else if (mode == .ahead_ext and lp + ll <= fast_lit_end and fits and history.reaches(offset -% (match_at - lowest), ml)) {
                 copyFrom(bytesAt(op), bytesAt(lp), ll);
                 copyFrom(bytesAt(match_at), history.ext.ptr + history.ext.len - @as(usize, @intCast(offset - (match_at - lowest))), ml);
-            } else if (apart) {
-                try sequenceApart(out[0..placed.end], @intCast(op - base), bytesAt(lp)[0..@intCast(lit_end - lp)], ll, ml, offset, history.lowest);
+            } else if (beside) {
+                try sequenceBeside(out[0..placed.end], @intCast(op - base), bytesAt(lp)[0..@intCast(lit_end - lp)], ll, ml, offset, history.lowest);
             } else {
                 try sequenceSlowly(out, @intCast(op - base), @intCast(lp - base), ll, ml, offset, history, placed, &overflow);
             }
@@ -525,7 +533,7 @@ fn sequences(comptime mode: Mode, tables: *Tables, state: *Entropy, src: []const
     if (mode == .virtual) return error.OutputLimitExceeded;
     const done: usize = @intCast(op - base);
     const rest = bytesAt(lp)[0..@intCast(lit_end - lp)];
-    if (apart) {
+    if (beside) {
         if (done + rest.len > placed.end) return error.BadSequences;
         @memcpy(out[done..][0..rest.len], rest);
     } else if (op != lp) @memmove(out[done..][0..rest.len], rest);
@@ -643,18 +651,8 @@ noinline fn verifyBlock(tables: *Tables, state: *Entropy, src: []const u8, out: 
     if (lits.size <= out.len - pos) return error.OutputLimitExceeded;
     const body = src[lits.header..section];
     if (lits.kind >= 2) {
-        if (lits.four and lits.size < 6) return error.BadLiterals;
-        var stream = body;
-        if (lits.kind == 2) {
-            if (body.len == 0) return error.BadHuffman;
-            var weights: [256]u8 = undefined;
-            var count: u32 = undefined;
-            const w = entropy.readWeights(&weights, &count, body) catch return error.BadHuffman;
-            if (w.header >= body.len) return error.BadHuffman;
-            state.huf = entropy.buildHuffman(&tables.huf, &weights, count, w, lits.four and entropy.preferX2(lits.size, lits.compressed));
-            stream = body[w.header..];
-        }
-        const table = state.huf orelse return error.BadHuffman;
+        const stream = try literalStream(tables, state, lits, body);
+        const table = state.huf.?;
         const checked = if (lits.four) entropy.verify4(&tables.huf, table, lits.size, stream) else entropy.verify1(&tables.huf, table, lits.size, stream);
         checked catch return error.BadHuffman;
     }

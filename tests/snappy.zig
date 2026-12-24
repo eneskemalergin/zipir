@@ -763,7 +763,7 @@ test "[failure] - [snappy block]: each odd or damaged block, and its head, gives
     for (cases) |case| {
         const block, const len, const expected, const declared = case;
         try testing.expectEqualDeep(expected, decoder.decodeBlock(block, room[0..len]));
-        try testing.expectEqualDeep(declared, snappy.decodedSize(block));
+        try testing.expectEqualDeep(declared, @as(snappy.BlockError!usize, snappy.decodedSize(block)));
     }
 }
 

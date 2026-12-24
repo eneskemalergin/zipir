@@ -4,8 +4,8 @@
 //! the format that a reader's next bytes announce: it consumes none, and waits for no more than it needs. Raw DEFLATE
 //! has no signature, so it is never named, and BGZF is gzip. zstd and LZ4 share their skippable frames, so `detect`
 //! looks behind those that the reader's buffer holds whole, and names zstd when no frame of either format follows
-//! there. The engines read the lanes of a vector as the bits of a little-endian word, so zipir does not build for
-//! big-endian CPUs.
+//! there. The engines read the lanes of a vector as the bits of a little-endian word and count in 64 bits, so
+//! zipir does not build for other CPUs.
 
 const std = @import("std");
 const builtin = @import("builtin");
@@ -14,7 +14,7 @@ const crc32 = @import("kernel/crc32.zig");
 const adler32 = @import("kernel/adler32.zig");
 
 comptime {
-    if (builtin.cpu.arch.endian() == .big) @compileError("zipir does not support big-endian CPUs");
+    if (builtin.cpu.arch.endian() == .big or @bitSizeOf(usize) != 64) @compileError("zipir needs a 64-bit, little-endian CPU");
 }
 
 pub const gzip = struct {

@@ -156,11 +156,11 @@ pub fn Decompressor(comptime Framing: type) type {
             return .{ .coffset = std.math.cast(u48, coffset) orelse return error.PositionUnavailable, .uoffset = @intCast(uoffset) };
         }
 
-        fn seekVirtual(self: *Self, source: *std.Io.File.Reader, offset: anytype) DecompressError!void {
+        fn seekVirtual(self: *Self, source: *std.Io.File.Reader, offset: Framing.VirtualOffset) DecompressError!void {
             return self.seekTo(source, offset.coffset, offset.uoffset, true);
         }
 
-        fn seekIndexed(self: *Self, source: *std.Io.File.Reader, entries: anytype, uoffset: u64) DecompressError!void {
+        fn seekIndexed(self: *Self, source: *std.Io.File.Reader, entries: []const Framing.IndexEntry, uoffset: u64) DecompressError!void {
             var low: usize = 0;
             var high: usize = entries.len;
             while (low < high) {
@@ -183,7 +183,7 @@ pub fn Decompressor(comptime Framing: type) type {
             const r = &self.reader;
             const reached = if (skip == 0) r.fill(1) else r.discardAll64(skip);
             reached catch |e| switch (e) {
-                error.EndOfStream => if (in_block and skip != 0) return self.refuse(error.BadVirtualOffset),
+                error.EndOfStream => {},
                 error.ReadFailed => return self.err.?,
             };
             if (in_block and self.framing.first_size < skip) return self.refuse(error.BadVirtualOffset);
@@ -361,7 +361,7 @@ pub fn SliceDecoder(comptime Framing: type) type {
                 session.begin(&br, &check);
                 const stop = session.run() catch |err| return if (session.out_pos > room) error.OutputLimitExceeded else err;
                 if (stop == .full or session.out_pos > room) return error.OutputLimitExceeded;
-                try framing.trailer(&br, &check, session.position() - if (many) session.stream_start else 0);
+                try framing.trailer(&br, &check, session.position() - session.stream_start);
                 if (!try framing.header(&br) or !many) return session.out_pos;
             }
         }

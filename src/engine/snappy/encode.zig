@@ -1,18 +1,19 @@
 //! Writes raw Snappy blocks: `Elements` is the `Format` of the searches. A block of `n` bytes takes at most
 //! `blockBound(n)` while it is written, which has room for the bytes that a short copy writes past its literals: a
-//! match of 4 bytes or more never costs more than 3, so only long literals add to the size. Copies come from at most
-//! 64 KiB back. `block` writes what does not shrink as one literal, so its result is never longer than the input, the
-//! stored length and that literal's header. `shrink` gives up instead, without having copied the last literals, when
+//! match of 4 bytes or more never costs more than 3, so only long literals add to the size. Copies come from at most 64
+//! KiB back. `block` writes what does not shrink as one literal, so its result is never longer than the input, the
+//! declared length and that literal's header. `shrink` gives up instead, without having copied the last literals, when
 //! the elements would take more than `most` bytes. A block holds less than 4 GiB: the bound of more is the largest
 //! `usize`, which no output has.
 
 const std = @import("std");
+const copyWild = @import("../../kernel/copy.zig").wild;
+const put = @import("../../kernel/copy.zig").put;
 const search = @import("../search.zig");
 const even = @import("../search/even.zig");
 const dense = @import("../search/dense.zig");
 
 const Bytes16 = @Vector(16, u8);
-const Bytes32 = @Vector(32, u8);
 
 pub fn blockBound(n: usize) usize {
     return if (n > std.math.maxInt(u32)) std.math.maxInt(usize) else n +| n / 64 +| 32;
@@ -71,7 +72,7 @@ inline fn lengthBytes(last: usize) usize {
     return if (last < 60) 0 else (39 - @as(usize, @clz(@as(u32, @intCast(last))))) / 8;
 }
 
-pub const Elements = struct {
+const Elements = struct {
     pub const START = 4;
     pub const LAST = 0;
     pub const STEPS = .{
@@ -144,17 +145,6 @@ pub const Elements = struct {
         self.at += 1 + bytes;
     }
 };
-
-inline fn copyWild(to: [*]u8, from: [*]const u8, count: usize) void {
-    var i: usize = 0;
-    while (i + 32 <= count) : (i += 32) put(Bytes32, to + i, from[i..][0..32].*);
-    put(Bytes16, to + i, from[i..][0..16].*);
-    if (i + 16 < count) put(Bytes16, to + i + 16, from[i + 16 ..][0..16].*);
-}
-
-inline fn put(comptime T: type, to: [*]u8, bytes: T) void {
-    @as(*align(1) volatile T, @ptrCast(to)).* = bytes;
-}
 
 const decode = @import("decode.zig");
 

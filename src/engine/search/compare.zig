@@ -1,33 +1,27 @@
 //! Counts equal bytes for the searches. `same` reads nothing at or after `limit`. `sameRoomy` always reads 16 bytes,
 //! and may count up to 15 of them past a smaller `limit`. `before` counts what stands before two places of one window,
 //! `from` being the smaller one, and reads nothing before the window. `marks` turns a comparison of vectors into bits
-//! and `words` reads bytes as numbers, both the same on every byte order.
+//! and `words` reads bytes as numbers.
 
 const std = @import("std");
-const builtin = @import("builtin");
 
 const Bytes16 = @Vector(16, u8);
 const Bytes32 = @Vector(32, u8);
-const big = builtin.cpu.arch.endian() == .big;
 
 pub inline fn read32(p: [*]const u8) u32 {
-    return std.mem.readInt(u32, p[0..4], .little);
+    return @as(*align(1) const u32, @ptrCast(p)).*;
 }
 
 pub inline fn read64(p: [*]const u8) u64 {
-    return std.mem.readInt(u64, p[0..8], .little);
+    return @as(*align(1) const u64, @ptrCast(p)).*;
 }
 
 pub inline fn marks(comptime Bits: type, equal: @Vector(@bitSizeOf(Bits), bool)) Bits {
-    if (!big) return @bitCast(equal);
-    var bits: Bits = 0;
-    for (@as([@bitSizeOf(Bits)]bool, equal), 0..) |lane, i| bits |= @as(Bits, @intFromBool(lane)) << @intCast(i);
-    return bits;
+    return @bitCast(equal);
 }
 
 pub inline fn words(bytes: Bytes32) @Vector(8, u32) {
-    const read: @Vector(8, u32) = @bitCast(bytes);
-    return if (big) @byteSwap(read) else read;
+    return @bitCast(bytes);
 }
 
 pub inline fn same(a: [*]const u8, b: [*]const u8, limit: usize) usize {

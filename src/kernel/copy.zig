@@ -1,7 +1,7 @@
-//! Bounded overlap-safe DEFLATE match copies, and loops that stay vectorized: `fill` and `zero` (`@memset` of a large
-//! buffer becomes compiler_rt's byte loop), and `moveBack`, which follows a window that moves down by `distance` and
-//! leaves 0 for every position that falls out of it. `apart` tells whether two slices share no byte, and
-//! `requireApart` stops the program in every build when they do.
+//! Copies whose two ranges may overlap, as those of a match do, and loops that stay vectorized: the compiler turns
+//! `@memset` of a large buffer into a byte loop. Nothing here checks a range, except that `requireApart` stops the
+//! program in every build when two slices share a byte. `wild` reads and writes up to 16 bytes past `count`. `moveBack`
+//! follows a window that moves down by `distance` and leaves 0 for every position that falls out of it.
 
 const std = @import("std");
 
@@ -24,6 +24,17 @@ pub inline fn fill(bytes: []u8, value: u8) void {
         const byte: *volatile u8 = &bytes[i];
         byte.* = value;
     }
+}
+
+pub inline fn wild(to: [*]u8, from: [*]const u8, count: usize) void {
+    var i: usize = 0;
+    while (i + 32 <= count) : (i += 32) put(@Vector(32, u8), to + i, from[i..][0..32].*);
+    put(@Vector(16, u8), to + i, from[i..][0..16].*);
+    if (i + 16 < count) put(@Vector(16, u8), to + i + 16, from[i + 16 ..][0..16].*);
+}
+
+pub inline fn put(comptime T: type, to: [*]u8, bytes: T) void {
+    @as(*align(1) volatile T, @ptrCast(to)).* = bytes;
 }
 
 pub inline fn requireApart(input: []const u8, output: []const u8) void {

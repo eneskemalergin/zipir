@@ -21,7 +21,7 @@ pub const BackwardBits = struct {
     container: u64,
     consumed: u32,
 
-    pub const Status = enum { unfinished, end_of_buffer, completed, overflow };
+    const Status = enum { unfinished, end, overflow };
 
     pub fn init(bytes: []const u8) Error!BackwardBits {
         if (bytes.len == 0) return error.Corrupt;
@@ -69,12 +69,12 @@ pub const BackwardBits = struct {
     }
 
     fn reloadNearStart(self: *BackwardBits) Status {
-        if (self.ptr == 0) return if (self.consumed < 64) .end_of_buffer else .completed;
+        if (self.ptr == 0) return .end;
         var n: usize = self.consumed >> 3;
         var status: Status = .unfinished;
         if (n > self.ptr) {
             n = self.ptr;
-            status = .end_of_buffer;
+            status = .end;
         }
         self.ptr -= n;
         self.consumed -= @intCast(n * 8);
@@ -236,11 +236,11 @@ fn spreadInOrder(symbols: []u8, norm: []const i16, size: u32, step: u32) void {
     }
 }
 
-pub const FseCell = packed struct(u32) { symbol: u8, bits: u8, state: u16 };
+const FseCell = packed struct(u32) { symbol: u8, bits: u8, state: u16 };
 
-pub const WEIGHT_MAX_LOG = 6;
+const WEIGHT_MAX_LOG = 6;
 
-pub fn buildFse(table: []FseCell, norm: []const i16, max_symbol: u32, table_log: u5) void {
+fn buildFse(table: []FseCell, norm: []const i16, max_symbol: u32, table_log: u5) void {
     const size: u32 = @as(u32, 1) << table_log;
     var symbols: [1 << WEIGHT_MAX_LOG]u8 = undefined;
     var next: [256]u16 = undefined;
@@ -350,9 +350,9 @@ fn predefined(comptime kind: Kind) [1 << kind.maxLog()]Seq {
     return table;
 }
 
-pub const PREDEFINED_LL = predefined(.ll);
-pub const PREDEFINED_ML = predefined(.ml);
-pub const PREDEFINED_OF = predefined(.of);
+const PREDEFINED_LL = predefined(.ll);
+const PREDEFINED_ML = predefined(.ml);
+const PREDEFINED_OF = predefined(.of);
 
 pub fn predefinedTable(comptime kind: Kind) []const Seq {
     return switch (kind) {
@@ -368,12 +368,12 @@ pub const PREDEFINED_LOG = struct {
     pub const of = zstd.default_accuracy_log.offset;
 };
 
-pub const HUF_MAX_LOG = 12;
-pub const HUF_FAST_LOG = 11;
+const HUF_MAX_LOG = 12;
+const HUF_FAST_LOG = 11;
 
-pub const HufCell = packed struct(u16) { symbol: u8, bits: u8 };
+const HufCell = packed struct(u16) { symbol: u8, bits: u8 };
 
-pub const Weights = struct {
+const Weights = struct {
     header: usize,
     table_log: u5,
     rank: [HUF_MAX_LOG + 1]u32,
@@ -387,7 +387,6 @@ pub fn readWeights(weights: *[256]u8, count: *u32, src: []const u8) Error!Weight
         out_len = size - 127;
         size = (out_len + 1) / 2;
         if (size + 1 > src.len) return error.Corrupt;
-        if (out_len >= 256) return error.Corrupt;
         var n: usize = 0;
         while (n < out_len) : (n += 2) {
             weights[n] = src[1 + n / 2] >> 4;
@@ -480,14 +479,14 @@ inline fn decodeFseSymbol(table: []const FseCell, state: *u32, bits: *BackwardBi
     return cell.symbol;
 }
 
-pub const X2Cell = packed struct(u32) { seq: u16, bits: u8, len: u8 };
+const X2Cell = packed struct(u32) { seq: u16, bits: u8, len: u8 };
 
 pub const Huffman = extern union {
     x1: [1 << HUF_MAX_LOG]HufCell,
     x2: [1 << HUF_FAST_LOG]X2Cell,
 };
 
-pub const HufKind = enum { x1, x2 };
+const HufKind = enum { x1, x2 };
 
 pub const HufTable = struct { kind: HufKind, log: u5 };
 
@@ -582,7 +581,6 @@ inline fn x2Cell(symbol: u32, bits: u32, base: u32, level: u8) X2Cell {
 }
 
 fn buildX2(table: *Huffman, weights: *const [256]u8, count: u32, table_log: u5, rank: *const [HUF_MAX_LOG + 1]u32) HufTable {
-    const target: u32 = HUF_FAST_LOG;
     var max_w: u32 = table_log;
     while (rank[max_w] == 0) max_w -= 1;
     var start0: [HUF_MAX_LOG + 3]u32 = @splat(0);
@@ -603,7 +601,7 @@ fn buildX2(table: *Huffman, weights: *const [256]u8, count: u32, table_log: u5, 
     var start = start0;
     for (1..max_w + 2) |w| start[w] = rank_start[w - 1];
     var rank_val: [HUF_MAX_LOG][HUF_MAX_LOG + 1]u32 = undefined;
-    const rescale: i32 = @as(i32, @intCast(target)) - @as(i32, table_log) - 1;
+    const rescale: i32 = HUF_FAST_LOG - @as(i32, table_log) - 1;
     var next_val: u32 = 0;
     for (1..max_w + 1) |w| {
         rank_val[0][w] = next_val;
@@ -612,33 +610,33 @@ fn buildX2(table: *Huffman, weights: *const [256]u8, count: u32, table_log: u5, 
     }
     const min_bits = table_log + 1 - max_w;
     var consumed: u32 = min_bits;
-    while (consumed < target - min_bits + 1) : (consumed += 1) {
+    while (consumed < HUF_FAST_LOG - min_bits + 1) : (consumed += 1) {
         for (1..max_w + 1) |w| rank_val[consumed][w] = rank_val[0][w] >> @intCast(consumed);
     }
     const baseline: u32 = @as(u32, table_log) + 1;
-    const scale_log: i32 = @as(i32, @intCast(baseline)) - @as(i32, @intCast(target));
+    const scale_log: i32 = @as(i32, @intCast(baseline)) - HUF_FAST_LOG;
     const cells = &table.x2;
     for (1..max_w + 1) |w| {
         const begin = start[w];
         const end = start[w + 1];
         const nb: u32 = baseline - @as(u32, @intCast(w));
-        if (target - nb >= baseline - max_w) {
+        if (HUF_FAST_LOG - nb >= baseline - max_w) {
             var at = rank_val[0][w];
-            const len = @as(u32, 1) << @intCast(target - nb);
+            const len = @as(u32, 1) << @intCast(HUF_FAST_LOG - nb);
             const min_weight: u32 = @intCast(@max(@as(i32, @intCast(nb)) + scale_log, 1));
             for (sorted[begin..end]) |first| {
-                fillLevel2(cells[at..][0..len], target, nb, &rank_val[nb], min_weight, max_w + 1, &sorted, &start, baseline, first);
+                fillLevel2(cells[at..][0..len], nb, &rank_val[nb], min_weight, max_w + 1, &sorted, &start, baseline, first);
                 at += len;
             }
         } else {
-            fillForWeight(cells[rank_val[0][w]..], sorted[begin..end], nb, target, 0, 1);
+            fillForWeight(cells[rank_val[0][w]..], sorted[begin..end], nb, 0, 1);
         }
     }
     return .{ .kind = .x2, .log = HUF_FAST_LOG };
 }
 
-fn fillForWeight(cells: []X2Cell, symbols: []const u8, bits: u32, target: u32, base: u32, level: u8) void {
-    const len = @as(usize, 1) << @intCast(target - bits);
+fn fillForWeight(cells: []X2Cell, symbols: []const u8, bits: u32, base: u32, level: u8) void {
+    const len = @as(usize, 1) << @intCast(HUF_FAST_LOG - bits);
     var at: usize = 0;
     for (symbols) |sym| {
         fillX2(cells[at..][0..len], x2Cell(sym, bits, base, level));
@@ -646,12 +644,12 @@ fn fillForWeight(cells: []X2Cell, symbols: []const u8, bits: u32, target: u32, b
     }
 }
 
-fn fillLevel2(cells: []X2Cell, target: u32, consumed: u32, rank_val: *const [HUF_MAX_LOG + 1]u32, min_weight: u32, max_weight1: u32, sorted: *const [256]u8, start: *const [HUF_MAX_LOG + 3]u32, baseline: u32, first: u8) void {
+fn fillLevel2(cells: []X2Cell, consumed: u32, rank_val: *const [HUF_MAX_LOG + 1]u32, min_weight: u32, max_weight1: u32, sorted: *const [256]u8, start: *const [HUF_MAX_LOG + 3]u32, baseline: u32, first: u8) void {
     if (min_weight > 1) fillX2(cells[0..rank_val[min_weight]], x2Cell(first, consumed, 0, 1));
     var w = min_weight;
     while (w < max_weight1) : (w += 1) {
         const nb = baseline - w;
-        fillForWeight(cells[rank_val[w]..], sorted[start[w]..start[w + 1]], nb + consumed, target, first, 2);
+        fillForWeight(cells[rank_val[w]..], sorted[start[w]..start[w + 1]], nb + consumed, first, 2);
     }
 }
 
@@ -659,20 +657,19 @@ pub fn decode1(table: *const Huffman, t: HufTable, out: []u8, src: []const u8) E
     var bits = try BackwardBits.init(src);
     switch (t.kind) {
         .x1 => streamX1(&table.x1, t.log, &bits, out),
-        .x2 => _ = streamX2(&table.x2, &bits, out),
+        .x2 => streamX2(&table.x2, &bits, out),
     }
     if (!bits.ended()) return error.Corrupt;
 }
 
 pub fn decode4(table: *const Huffman, t: HufTable, out: []u8, src: []const u8) Error!void {
     if (src.len < 10) return error.Corrupt;
-    if (out.len < 6) return error.Corrupt;
+    std.debug.assert(out.len >= 6);
     const l1: usize = std.mem.readInt(u16, src[0..2], .little);
     const l2: usize = std.mem.readInt(u16, src[2..4], .little);
     const l3: usize = std.mem.readInt(u16, src[4..6], .little);
     if (l1 + l2 + l3 + 6 > src.len) return error.Corrupt;
     const segment = (out.len + 3) / 4;
-    if (3 * segment > out.len) return error.Corrupt;
     const starts: [4]usize = .{ 6, 6 + l1, 6 + l1 + l2, 6 + l1 + l2 + l3 };
     var bits: [4]BackwardBits = .{
         try BackwardBits.init(src[starts[0]..starts[1]]),
@@ -689,7 +686,7 @@ pub fn decode4(table: *const Huffman, t: HufTable, out: []u8, src: []const u8) E
         },
         .x2 => {
             try fastLoop4(.x2, table, t.log, src, starts, &bits, out, &op, ends);
-            for (0..4) |k| _ = streamX2(&table.x2, &bits[k], out[op[k]..ends[k]]);
+            for (0..4) |k| streamX2(&table.x2, &bits[k], out[op[k]..ends[k]]);
         },
     }
     for (bits) |b| if (!b.ended()) return error.Corrupt;
@@ -785,7 +782,7 @@ inline fn symbolX2(table: *const [1 << HUF_FAST_LOG]X2Cell, shift: u6, bits: *Ba
     return cell.len;
 }
 
-fn streamX2(table: *const [1 << HUF_FAST_LOG]X2Cell, bits: *BackwardBits, out: []u8) usize {
+fn streamX2(table: *const [1 << HUF_FAST_LOG]X2Cell, bits: *BackwardBits, out: []u8) void {
     var p: usize = 0;
     const end = out.len;
     const shift = HUF_FAST_LOG;
@@ -800,11 +797,7 @@ fn streamX2(table: *const [1 << HUF_FAST_LOG]X2Cell, bits: *BackwardBits, out: [
         while (bits.reload() == .unfinished and p + 2 <= end) p += symbolX2(table, shift, bits, out, p);
         while (p + 2 <= end) p += symbolX2(table, shift, bits, out, p);
     }
-    if (p < end) {
-        out[p] = lastX2(table, shift, bits);
-        p += 1;
-    }
-    return p;
+    if (p < end) out[p] = lastX2(table, shift, bits);
 }
 
 fn lastX2(table: *const [1 << HUF_FAST_LOG]X2Cell, shift: u6, bits: *BackwardBits) u8 {
@@ -833,13 +826,12 @@ pub fn verify1(table: *const Huffman, t: HufTable, count: usize, src: []const u8
 
 pub fn verify4(table: *const Huffman, t: HufTable, count: usize, src: []const u8) Error!void {
     if (src.len < 10) return error.Corrupt;
-    if (count < 6) return error.Corrupt;
+    std.debug.assert(count >= 6);
     const l1: usize = std.mem.readInt(u16, src[0..2], .little);
     const l2: usize = std.mem.readInt(u16, src[2..4], .little);
     const l3: usize = std.mem.readInt(u16, src[4..6], .little);
     if (l1 + l2 + l3 + 6 > src.len) return error.Corrupt;
     const segment = (count + 3) / 4;
-    if (3 * segment > count) return error.Corrupt;
     var bits: [4]BackwardBits = .{
         try BackwardBits.init(src[6..][0..l1]),
         try BackwardBits.init(src[6 + l1 ..][0..l2]),

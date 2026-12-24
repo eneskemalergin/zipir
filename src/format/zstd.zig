@@ -71,7 +71,6 @@ pub const Decompressor = struct {
     ext_start: usize,
     ext_end: usize,
     tables: engine.Tables,
-    staged: bool,
     staging: stream_reader.Staging(MIN_INPUT),
     block: [BLOCK_MAX]u8,
     buffer: [END]u8 align(64),
@@ -136,7 +135,7 @@ pub const Decompressor = struct {
         return self.reader.end - self.reader.seek + self.ring_end - self.pos <= PORCH;
     }
 
-    fn turn(self: *Self) format.DecompressError!void {
+    fn moveOn(self: *Self) format.DecompressError!void {
         return if (self.wraps()) self.wrap(self.ring_end - self.pos) else self.slide(0);
     }
 
@@ -191,7 +190,7 @@ pub const Decompressor = struct {
             if (self.reader.end - self.reader.seek > PORCH) return error.PeekTooLarge;
             var bytes: [HEADER_MAX]u8 = undefined;
             src.readSliceAll(bytes[0..5]) catch |e| return inputError(e);
-            const len = headerLen(bytes[4]);
+            const len = engine.headerLen(bytes[4]);
             src.readSliceAll(bytes[5..len]) catch |e| return inputError(e);
             const head = try engine.frameHeader(bytes[0..len]);
             if (head.window > WINDOW_MAX) return error.WindowTooLarge;
@@ -225,34 +224,23 @@ pub const Decompressor = struct {
         self.phase = .done;
     }
 
-    fn headerLen(fhd: u8) usize {
-        const single = fhd & 0x20 != 0;
-        const fcs_code = fhd >> 6;
-        const fcs: usize = if (fcs_code == 0) @intFromBool(single) else @as(usize, 1) << @intCast(fcs_code);
-        return 5 + @as(usize, @intFromBool(!single)) + ([4]usize{ 0, 1, 2, 4 })[fhd & 3] + fcs;
-    }
-
     fn history(self: *Self) engine.History {
         const window: usize = @intCast(self.frame.window);
         const near = self.pos - self.prefix;
         if (near >= window) return .{ .lowest = self.pos - window };
         const far = @min(self.ext_end - self.ext_start, window - near);
-        return .{ .lowest = self.prefix, .ext = self.buffer[self.ext_end - far .. self.ext_end], .ext_wide = true };
+        return .{ .lowest = self.prefix, .ext = self.buffer[self.ext_end - far .. self.ext_end] };
     }
 
     fn obtain(self: *Self, n: usize) format.DecompressError![]const u8 {
         const src = self.source;
-        if (n <= src.buffer.len) {
-            self.staged = false;
-            return src.peek(n) catch |e| inputError(e);
-        }
+        if (n <= src.buffer.len) return src.peek(n) catch |e| inputError(e);
         src.readSliceAll(self.block[0..n]) catch |e| return inputError(e);
-        self.staged = true;
         return self.block[0..n];
     }
 
-    fn release(self: *Self, n: usize) void {
-        if (!self.staged) self.source.toss(n);
+    fn release(self: *Self, bytes: []const u8) void {
+        if (bytes.ptr != &self.block) self.source.toss(bytes.len);
     }
 
     fn nextBlock(self: *Self) format.DecompressError!void {
@@ -262,7 +250,7 @@ pub const Decompressor = struct {
             if (rare and self.wraps()) {
                 try self.slide(PORCH);
                 self.slid_at = self.total_out;
-            } else try self.turn();
+            } else try self.moveOn();
         }
         const head_bytes = src.take(3) catch |e| return inputError(e);
         const block = engine.blockHeader(head_bytes[0..3]);
@@ -273,13 +261,13 @@ pub const Decompressor = struct {
             0 => {
                 const bytes = try self.obtain(block.size);
                 @memcpy(self.buffer[before..][0..block.size], bytes);
-                self.release(block.size);
+                self.release(bytes);
                 self.pos += block.size;
             },
             1 => {
                 const bytes = try self.obtain(1);
                 copy.dist1Broadcast32(self.buffer[before..][0..block.size], bytes[0]);
-                self.release(1);
+                self.release(bytes);
                 self.pos += block.size;
             },
             2 => {
@@ -290,11 +278,11 @@ pub const Decompressor = struct {
                 const section = try engine.literalsLength(head[0..head_len], block.size);
                 const lits = try self.obtain(section);
                 const placed = try engine.decodeLiterals(&self.tables, &self.state, head[0..head_len], lits, out, before, self.history(), self.frame.block_max);
-                self.release(section);
+                self.release(lits);
                 const rest = block.size - section;
                 const seqs = try self.obtain(rest);
                 self.pos = try engine.decodeSequences(&self.tables, &self.state, seqs, out, before, self.history(), placed);
-                self.release(rest);
+                self.release(seqs);
             },
             3 => unreachable,
         }
@@ -321,7 +309,7 @@ pub const Decompressor = struct {
     fn makeRoom(self: *Self, capacity: usize) std.Io.Reader.RebaseError!void {
         self.showAll();
         if (capacity > PORCH) return;
-        self.turn() catch return;
+        self.moveOn() catch return;
     }
 };
 
@@ -387,6 +375,21 @@ const SMALL_SHAPES = .{
     .{ Preset.dense, 16, 5 },
 };
 
+comptime {
+    @setEvalBranchQuota(4000);
+    for (SMALL_LIMIT) |limit| std.debug.assert(std.math.isPowerOfTwo(limit));
+    for (std.enums.values(Preset)) |preset| for (0..18) |k| {
+        const n = 1 << k;
+        const least = smallMin(preset, n);
+        if (least == 0 or preset == .dense and n <= price.MAX) continue;
+        for ([_]u32{ least, if (preset == .fast and n <= SMALL_LIMIT[0]) 5 else least }) |m| {
+            for (SMALL_SHAPES) |s| {
+                if (preset == s[0] and smallLog(n) == s[1] and m == s[2]) break;
+            } else @compileError("a small block has no shape");
+        }
+    };
+}
+
 fn presetIndex(p: Preset) usize {
     return switch (p) {
         .fast => 0,
@@ -415,7 +418,7 @@ fn eightByteValues(bytes: []const u8) bool {
 }
 
 fn smallLog(n: u32) u32 {
-    const bits: u32 = 32 - @clz(@max(n, 2) - 1);
+    const bits: u32 = 32 - @clz(@as(u32, @max(n, 2)) - 1);
     const want = bits + 1;
     return std.math.clamp(want + (want & 1), 8, 16);
 }
@@ -452,7 +455,6 @@ pub const Compressor = struct {
     rep: [3]u32,
     hash: std.hash.XxHash64,
     total: u64,
-    written: u64,
     window: u32,
     ring_len: u32,
     prefix_lo: u32,
@@ -481,14 +483,12 @@ pub const Compressor = struct {
         self.preset = options.preset;
         self.header_written = false;
         self.entropy.huf_valid = false;
-        self.entropy.started = false;
         self.entropy.ll.mode = .predefined;
         self.entropy.ml.mode = .predefined;
         self.entropy.of.mode = .predefined;
         self.rep = .{ 1, 4, 8 };
         self.hash = std.hash.XxHash64.init(0);
         self.total = 0;
-        self.written = 0;
         self.window = @as(u32, 1) << windowLog(options.preset);
         self.ring_len = self.window + BLOCK_MAX;
         self.prefix_lo = 0;
@@ -514,17 +514,15 @@ pub const Compressor = struct {
         errdefer self.close();
         try self.absorb();
         try self.compressPending(true);
-        if (self.header_written) {
-            var sum: [CHECKSUM_LEN]u8 = undefined;
-            std.mem.writeInt(u32, &sum, @truncate(self.hash.final()), .little);
-            try self.output.writeAll(&sum);
-        }
+        var sum: [CHECKSUM_LEN]u8 = undefined;
+        std.mem.writeInt(u32, &sum, @truncate(self.hash.final()), .little);
+        try self.output.writeAll(&sum);
         self.close();
         return self.total;
     }
 
     fn close(self: *Compressor) void {
-        self.writer = stream_writer.closed;
+        self.writer = stream_writer.CLOSED;
     }
 
     fn parent(w: *std.Io.Writer) *Compressor {
@@ -600,17 +598,17 @@ pub const Compressor = struct {
             else => match.Lazy(shape[1] - 4, shape[2]),
         });
         t.clear();
-        return if (shape[0] == .dense) t.compress(false, false, h, 0, n, store) else t.compress(false, h, 0, n, store);
+        return if (shape[0] == .dense) t.parse(false, false, h, 0, n, store) else t.parse(false, h, 0, n, store);
     }
 
     fn denseSmall(self: *Compressor, h: *const match.History, n: u32) ?[]const u8 {
         const half = self.block.len / 2;
         @memset(self.ring[n..][0..4], 0);
-        var store: match.Store = .{ .seqs = &self.seqs, .lits = &self.lits, .rep = self.rep };
+        var store = self.emptyStore();
         const quick = self.compressSmall(.even, h, n, &store);
         const first = self.codeSmall(h, n, quick, &store, self.block[0..half]);
         const draft: price.Draft = .{ .seqs = self.seqs[0..store.n], .lits = self.lits[0..store.lit_len], .size = if (first) |body| body.len else n };
-        store = .{ .seqs = &self.seqs, .lits = &self.lits, .rep = self.rep };
+        store = self.emptyStore();
         const cheap = self.finder(price.Parser).parse(h.prefix(0), n, draft, &store);
         const second = self.codeSmall(h, n, cheap, &store, self.block[half..]) orelse return first;
         if (first) |body| if (body.len <= second.len) return body;
@@ -618,12 +616,10 @@ pub const Compressor = struct {
     }
 
     fn codeSmall(self: *Compressor, h: *const match.History, n: u32, anchor: u32, store: *match.Store, out: []u8) ?[]const u8 {
-        const tail = h.prefix(anchor)[0 .. n - anchor];
-        @memcpy(self.lits[store.lit_len..][0..tail.len], tail);
-        store.lit_len += tail.len;
-        const block: zenc.Sequences = .{ .items = self.seqs[0..store.n], .codes = &self.codes };
+        self.keepTail(store, h.prefix(anchor)[0 .. n - anchor]);
+        const block: zenc.Sequences = .{ .items = self.seqs[0..store.n], .codes = &self.codes, .long = store.long, .long_at = store.long_at };
         var next: zenc.Entropy = undefined;
-        const size = zenc.encodeBlock(&self.entropy, &next, self.lits[0..store.lit_len], block, null, true, out) orelse return null;
+        const size = zenc.encodeBlock(&self.entropy, &next, self.lits[0..store.lit_len], block, null, zenc.DENSE_CODED_FROM, out) orelse return null;
         return if (size < n) out[0..size] else null;
     }
 
@@ -653,21 +649,18 @@ pub const Compressor = struct {
 
     fn rowParse(self: *Compressor, comptime Finder: type, comptime tally: bool, two: bool, h: *const match.History, start: u32, n: u32, store: *match.Store) u32 {
         const t = self.whole(Finder);
-        return if (two) t.compress(true, tally, h, start, start + n, store) else t.compress(false, tally, h, start, start + n, store);
+        return if (two) t.parse(true, tally, h, start, start + n, store) else t.parse(false, tally, h, start, start + n, store);
     }
 
     fn compressPending(self: *Compressor, last: bool) format.CompressError!void {
-        const w = &self.writer;
-        const n: u32 = @intCast(w.end);
+        const input = self.writer.buffer[0..self.writer.end];
+        const n: u32 = @intCast(input.len);
         if (n == 0 and !last) return;
-        if (self.pledged != UNPLEDGED) {
-            const after = self.total + n;
-            if (after > self.pledged or (last and after != self.pledged)) return error.WriteFailed;
-        }
-        const first = !self.header_written;
-        const single = first and last;
+        const after = self.total + n;
+        if (self.pledged != UNPLEDGED and (after > self.pledged or (last and after != self.pledged))) return error.WriteFailed;
+        const single = last and !self.header_written;
         const small = single and smallMin(self.preset, n) != 0;
-        if (first) {
+        if (!self.header_written) {
             try self.writeHeader(if (last) n else null);
             if (!small) switch (self.preset) {
                 .fast => self.whole(FastFinder).clear(),
@@ -675,76 +668,81 @@ pub const Compressor = struct {
                 .dense => self.whole(LazyFinder).clear(),
             };
         }
-        const input = w.buffer[0..n];
         self.hash.update(input);
-        self.total += n;
-        const start = self.block_start;
-        var head: [BLOCK_HEAD]u8 = undefined;
-        var body: []const u8 = input;
-        var kind: u2 = 0;
-        var written = false;
+        self.total = after;
         if (n > 0 and sameBytes(input)) {
-            kind = 1;
-            body = input[0..1];
-        } else if (n > 0) {
+            try self.writeBlock(last, 1, n, input[0..1]);
+        } else if (n > 0 and single and self.preset == .dense and n <= price.MAX) {
             const h = self.history();
-            if (single and self.preset == .dense and n <= price.MAX) {
-                if (self.denseSmall(&h, n)) |coded| {
-                    kind = 2;
-                    body = coded;
-                }
-            } else {
-                var store: match.Store = .{ .seqs = &self.seqs, .lits = &self.lits, .rep = self.rep };
-                const two = self.ext_lo < self.prefix_lo;
-                var anchor = if (small) self.compressSmall(self.preset, &h, n, &store) else switch (self.preset) {
-                    .fast => if (two) self.whole(FastFinder).compress(true, &h, start, start + n, &store) else self.whole(FastFinder).compress(false, &h, start, start + n, &store),
-                    .even => if (two) self.whole(DoubleFinder).compress(true, &h, start, start + n, &store) else self.whole(DoubleFinder).compress(false, &h, start, start + n, &store),
-                    .dense => self.keyedParse(two, &h, start, n, &store),
-                };
-                if (!small and self.preset == .dense and self.turnKey(self.seqs[0..store.n])) {
-                    store = .{ .seqs = &self.seqs, .lits = &self.lits, .rep = self.rep };
-                    anchor = self.keyedParse(two, &h, start, n, &store);
-                }
-                if (self.preset == .dense and !last and !self.short_key) {
-                    if (self.whole(LazyFinder).blockDone(self.seqs[0..store.n])) self.whole(LongKeyFinder).refill(&h, start + n);
-                }
-                if (!small) self.blocks +%= 1;
-                const tail = h.prefix(anchor)[0 .. start + n - anchor];
-                @memcpy(self.lits[store.lit_len..][0..tail.len], tail);
-                store.lit_len += tail.len;
-                var trial: zenc.Entropy = undefined;
-                const block: zenc.Sequences = .{ .items = self.seqs[0..store.n], .codes = &self.codes, .long = store.long, .long_at = store.long_at };
-                const parts = if (self.preset == .fast or single) 0 else zenc.planSplit(&self.split, self.lits[0..store.lit_len], block, n, PART_BYTES[presetIndex(self.preset)]);
-                if (parts > 1) {
-                    try self.writeParts(input, &store, parts, last);
-                    written = true;
-                } else if (zenc.encodeBlock(&self.entropy, &trial, self.lits[0..store.lit_len], block, if (parts == 1) &self.split.sums[self.split.parts[0].row] else null, false, &self.block)) |size| {
-                    if (size < n) {
-                        if (!last) self.entropy = trial;
-                        self.rep = store.rep;
-                        kind = 2;
-                        body = self.block[0..size];
-                    }
-                }
-            }
-        }
-        if (!written) {
-            const size: u32 = if (kind == 1) n else @intCast(body.len);
-            std.mem.writeInt(u24, &head, @intCast(@as(u32, @intFromBool(last)) | (@as(u32, kind) << 1) | (size << 3)), .little);
-            try self.output.writeAll(&head);
-            try self.output.writeAll(body);
-            self.written += 3 + body.len;
-        }
-        self.block_start = start + n;
+            try self.writeCoded(last, input, self.denseSmall(&h, n));
+        } else if (n > 0) {
+            try self.codeBlock(input, small, single, last);
+        } else try self.writeCoded(last, input, null);
+        self.block_start += n;
         self.nextRoom();
+    }
+
+    fn codeBlock(self: *Compressor, input: []const u8, small: bool, single: bool, last: bool) format.CompressError!void {
+        const n: u32 = @intCast(input.len);
+        const h = self.history();
+        var store = self.emptyStore();
+        const anchor = if (small) self.compressSmall(self.preset, &h, n, &store) else self.parse(&h, n, last, &store);
+        self.keepTail(&store, input[anchor - self.block_start ..]);
+        const block: zenc.Sequences = .{ .items = self.seqs[0..store.n], .codes = &self.codes, .long = store.long, .long_at = store.long_at };
+        const parts = if (self.preset == .fast or single) 0 else zenc.planSplit(&self.split, self.lits[0..store.lit_len], block, n, PART_BYTES[presetIndex(self.preset)]);
+        if (parts > 1) return self.writeParts(input, &store, parts, last);
+        const counted = if (parts == 1) &self.split.sums[self.split.parts[0].row] else null;
+        var trial: zenc.Entropy = undefined;
+        const size = zenc.encodeBlock(&self.entropy, &trial, self.lits[0..store.lit_len], block, counted, zenc.CODED_FROM, &self.block) orelse n;
+        if (size >= n) return self.writeCoded(last, input, null);
+        if (!last) self.entropy = trial;
+        self.rep = store.rep;
+        return self.writeCoded(last, input, self.block[0..size]);
+    }
+
+    fn parse(self: *Compressor, h: *const match.History, n: u32, last: bool, store: *match.Store) u32 {
+        const start = self.block_start;
+        const two = self.ext_lo < self.prefix_lo;
+        switch (self.preset) {
+            .fast => return if (two) self.whole(FastFinder).parse(true, h, start, start + n, store) else self.whole(FastFinder).parse(false, h, start, start + n, store),
+            .even => return if (two) self.whole(DoubleFinder).parse(true, h, start, start + n, store) else self.whole(DoubleFinder).parse(false, h, start, start + n, store),
+            .dense => {},
+        }
+        defer self.blocks +%= 1;
+        var anchor = self.keyedParse(two, h, start, n, store);
+        if (self.turnKey(self.seqs[0..store.n])) {
+            store.* = self.emptyStore();
+            anchor = self.keyedParse(two, h, start, n, store);
+        }
+        if (!last and !self.short_key and self.whole(LazyFinder).blockDone(self.seqs[0..store.n])) self.whole(LongKeyFinder).refill(h, start + n);
+        return anchor;
+    }
+
+    fn emptyStore(self: *Compressor) match.Store {
+        return .{ .seqs = &self.seqs, .lits = &self.lits, .rep = self.rep };
+    }
+
+    fn keepTail(self: *Compressor, store: *match.Store, tail: []const u8) void {
+        @memcpy(self.lits[store.lit_len..][0..tail.len], tail);
+        store.lit_len += tail.len;
+    }
+
+    fn writeCoded(self: *Compressor, last: bool, plain: []const u8, coded: ?[]const u8) format.CompressError!void {
+        const body = coded orelse plain;
+        return self.writeBlock(last, if (coded == null) 0 else 2, body.len, body);
+    }
+
+    fn writeBlock(self: *Compressor, last: bool, kind: u2, size: usize, body: []const u8) format.CompressError!void {
+        try self.output.writeInt(u24, @intCast(@as(usize, @intFromBool(last)) | @as(usize, kind) << 1 | size << 3), .little);
+        try self.output.writeAll(body);
     }
 
     fn writeParts(self: *Compressor, input: []const u8, store: *const match.Store, count: usize, last: bool) format.CompressError!void {
         const split = &self.split;
         var before: zenc.Part = .{ .seqs = 0, .lits = 0, .bytes = 0, .row = 0 };
-        var seen = self.rep;
-        var made = self.rep;
-        var apart = false;
+        var decoder = self.rep;
+        var parser = self.rep;
+        var restated = false;
         for (split.parts[0..count], 0..) |part, k| {
             const seqs = self.seqs[before.seqs..part.seqs];
             var long: zenc.Long = .none;
@@ -753,40 +751,34 @@ pub const Compressor = struct {
                 long = store.long;
                 long_at = store.long_at - before.seqs;
             }
-            const seen_before = seen;
-            if (apart) zenc.restateOffsets(&seen, &made, seqs, long, long_at);
+            const decoder_before = decoder;
+            if (restated) zenc.restateOffsets(&decoder, &parser, seqs, long, long_at);
             var counted: zenc.Counts = undefined;
-            if (!apart) split.counts(before.row, part.row, &counted);
+            if (!restated) split.counts(before.row, part.row, &counted);
             const block: zenc.Sequences = .{ .items = seqs, .codes = self.codes[before.seqs..part.seqs], .long = long, .long_at = long_at };
             var trial: zenc.Entropy = undefined;
-            var kind: u2 = 0;
-            var body: []const u8 = input[before.bytes..part.bytes];
-            if (zenc.encodeBlock(&self.entropy, &trial, self.lits[before.lits..part.lits], block, if (apart) null else &counted, false, &self.block)) |size| {
-                if (size < body.len) {
-                    kind = 2;
-                    body = self.block[0..size];
+            const plain = input[before.bytes..part.bytes];
+            var coded: ?[]const u8 = null;
+            if (zenc.encodeBlock(&self.entropy, &trial, self.lits[before.lits..part.lits], block, if (restated) null else &counted, zenc.CODED_FROM, &self.block)) |size| {
+                if (size < plain.len) {
+                    coded = self.block[0..size];
                     self.entropy = trial;
                 }
             }
-            if (kind == 0) {
-                if (apart) {
-                    seen = seen_before;
+            if (coded == null) {
+                if (restated) {
+                    decoder = decoder_before;
                 } else {
-                    zenc.replayOffsets(&seen, self.seqs[0..before.seqs], store.long, store.long_at);
-                    made = seen;
-                    zenc.replayOffsets(&made, seqs, long, long_at);
-                    apart = true;
+                    zenc.replayOffsets(&decoder, self.seqs[0..before.seqs], store.long, store.long_at);
+                    parser = decoder;
+                    zenc.replayOffsets(&parser, seqs, long, long_at);
+                    restated = true;
                 }
             }
-            var head: [BLOCK_HEAD]u8 = undefined;
-            const ends = last and k + 1 == count;
-            std.mem.writeInt(u24, &head, @intCast(@as(u32, @intFromBool(ends)) | (@as(u32, kind) << 1) | (@as(u32, @intCast(body.len)) << 3)), .little);
-            try self.output.writeAll(&head);
-            try self.output.writeAll(body);
-            self.written += 3 + body.len;
+            try self.writeCoded(last and k + 1 == count, plain, coded);
             before = part;
         }
-        self.rep = if (apart) seen else store.rep;
+        self.rep = if (restated) decoder else store.rep;
     }
 
     fn nextRoom(self: *Compressor) void {
@@ -902,7 +894,7 @@ test "[regression] - [zstd reader]: a match past the window after a ring wrap is
     const seqs = [_]zenc.Sequence{.{ .off_base = 2048 + 3, .lit_len = 0, .ml_base = 8 - zenc.MIN_MATCH }};
     var codes: [1]zenc.Code = undefined;
     var body: [64]u8 = undefined;
-    const len = zenc.encodeBlock(&state, &next, "", .{ .items = &seqs, .codes = &codes }, null, false, &body).?;
+    const len = zenc.encodeBlock(&state, &next, "", .{ .items = &seqs, .codes = &codes }, null, zenc.CODED_FROM, &body).?;
     try w.writeAll(&.{ @truncate(1 | (2 << 1) | (len << 3)), @truncate(len >> 5), 0 });
     try w.writeAll(body[0..len]);
     const decoder = try allocator.create(Decompressor);
@@ -916,7 +908,7 @@ test "[regression] - [zstd reader]: a match past the window after a ring wrap is
     try std.testing.expectEqual(@as(usize, 140 * 1024), out.written().len);
 }
 
-test "[regression] - [zstd compressor]: a frame is the same whatever position it starts at, across the point where positions move down" {
+test "[property] - [zstd compressor]: a frame is the same whatever position it starts at, across the point where positions move down" {
     const allocator = std.testing.allocator;
     const encoder = try allocator.create(Compressor);
     defer allocator.destroy(encoder);
@@ -992,7 +984,7 @@ test "[edge] - [zstd compressor]: no match reaches past the window, where the ri
     }
 }
 
-test "[property] - [zstd compressor]: reads of a genome turn to the long key after six blocks, and the next block still finds its matches" {
+test "[unit] - [zstd compressor]: genome reads turn dense to its longer key after six blocks, and no match is lost there" {
     const allocator = std.testing.allocator;
     const encoder = try allocator.create(Compressor);
     defer allocator.destroy(encoder);

@@ -370,7 +370,7 @@ test "[failure] - [tar reader]: a visitor's error stops the stream and is return
     try std.testing.expectError(error.Stop, reader.finish());
 }
 
-test "[property] - [tar reader]: bounded bit flips end in success or a documented error" {
+test "[fuzz] - [tar reader]: bounded bit flips end in success or a documented error" {
     var storage: [16384]u8 = undefined;
     var mutated: [PAX.len]u8 = undefined;
     var rng = std.Random.DefaultPrng.init(2020);

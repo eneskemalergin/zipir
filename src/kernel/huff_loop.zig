@@ -15,8 +15,9 @@ const builtin = @import("builtin");
 const options = @import("kernel_options");
 const cpu = @import("cpu.zig");
 const shuffle = @import("shuffle.zig").shuffle;
+const SHUFFLE = @import("shuffle.zig").NATIVE and builtin.cpu.arch == .x86_64;
 
-extern fn zipir_huff_loop_x86_bmi2_run(state: *State, variant: u32) callconv(.c) u32;
+extern fn zipir_huff_loop_x86_bmi2_run(state: *Cursors, variant: u32) callconv(.c) u32;
 
 pub const LINE = 64;
 
@@ -27,10 +28,12 @@ pub inline fn anchor(comptime offset: u6) void {
 
 pub const LIT_TABLEBITS = 11;
 pub const DIST_TABLEBITS = 8;
+pub const DIST_MASK = (1 << DIST_TABLEBITS) - 1;
 
 pub const LITERAL: u32 = 0x8000_0000;
 pub const EXCEPTIONAL: u32 = 0x8000;
 pub const SUBTABLE: u32 = 0x4000;
+pub const LITERAL_FIRST: u32 = 0x4000;
 pub const END_OF_BLOCK: u32 = 0x2000;
 pub const PAIR: u32 = 0x4000_0000;
 
@@ -40,7 +43,7 @@ pub const ROOM = 2 + 2 + 1 + 258 + 31;
 
 pub const READ = (63 + 2 * LIT_TABLEBITS + 20 + 28 + 7) / 8 + 8;
 
-pub const State = extern struct {
+pub const Cursors = extern struct {
     src: [*]const u8,
     src_len: usize,
     at: usize,
@@ -63,7 +66,7 @@ pub fn useBackend() bool {
     return cpu.has(.{ .sse4_1 = true, .bmi = true, .bmi2 = true });
 }
 
-pub fn backend(state: *State, comptime full_history: bool, comptime pairs: bool) Error!bool {
+pub fn backend(state: *Cursors, comptime full_history: bool, comptime pairs: bool) Error!bool {
     const variant = @as(u32, @intFromBool(full_history)) | @as(u32, @intFromBool(pairs)) << 1;
     return switch (@as(Result, @enumFromInt(zipir_huff_loop_x86_bmi2_run(state, variant)))) {
         .more => false,
@@ -89,8 +92,6 @@ inline fn putLiteral(out: [*]u8, entry: anytype, comptime pairs: bool) [*]u8 {
     std.mem.writeInt(u16, out[0..2], @truncate(entry >> 8), .big);
     return out + (entry >> 30) - 1;
 }
-
-const SHUFFLE = @import("shuffle.zig").NATIVE and builtin.cpu.arch == .x86_64;
 
 const Unit = if (SHUFFLE) [16]u8 else [8]u8;
 
@@ -249,7 +250,7 @@ pub fn run(
             out[0] = @truncate(entry >> 24);
             out += (entry >> 14) & 1;
         }
-        entry = dist[@intCast(bitbuf & 0xff)];
+        entry = dist[@intCast(bitbuf & DIST_MASK)];
         if (entry & EXCEPTIONAL != 0) {
             if (entry & SUBTABLE == 0) return error.BadSymbol;
             if (@as(u8, @truncate(bitsleft)) < 28 + LIT_TABLEBITS - 1) {

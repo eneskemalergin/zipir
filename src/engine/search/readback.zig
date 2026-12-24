@@ -145,14 +145,14 @@ fn more(held: usize) usize {
     return if (held < 15) 0 else 1 + (held - 15) / 255;
 }
 
-const Fenced = struct {
+pub const Fenced = struct {
     const Pages = []align(std.heap.page_size_max) u8;
     const FRONT = PAGE + std.heap.page_size_max;
 
     pages: Pages,
     room: []u8,
 
-    fn init(least: usize) !Fenced {
+    pub fn init(least: usize) !Fenced {
         const size = std.mem.alignForward(usize, least, std.heap.page_size_max);
         const allocator = std.heap.page_allocator;
         const pages = try allocator.alignedAlloc(u8, .fromByteUnits(std.heap.page_size_max), FRONT + size + PAGE);
@@ -167,7 +167,7 @@ const Fenced = struct {
         try std.process.protectMemory(@alignCast(self.pages[FRONT + self.room.len ..]), access);
     }
 
-    fn deinit(self: Fenced) void {
+    pub fn deinit(self: Fenced) void {
         self.protect(.{ .read = true, .write = true }) catch unreachable;
         std.heap.page_allocator.free(self.pages);
     }
@@ -276,7 +276,7 @@ pub fn linkedBlocks(comptime Search: type, comptime kinds: []const Sample, len: 
     }
 }
 
-pub const Sizes = struct { total: usize = 0, first: usize = 0 };
+const Sizes = struct { total: usize = 0, first: usize = 0 };
 
 pub fn blocks(comptime Search: type, plain: []const u8, lengths: []const usize) !Sizes {
     const allocator = testing.allocator;

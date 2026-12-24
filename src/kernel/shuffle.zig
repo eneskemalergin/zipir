@@ -6,7 +6,7 @@ const std = @import("std");
 const builtin = @import("builtin");
 const options = @import("kernel_options");
 
-pub const Bytes = @Vector(16, u8);
+const Bytes = @Vector(16, u8);
 
 const AVX = builtin.cpu.arch == .x86_64 and std.Target.x86.featureSetHas(builtin.cpu.features, .avx);
 

@@ -1,13 +1,13 @@
 //! Decodes a raw Snappy block whole into `output`, which is also the history, and returns the plain length. The two
-//! buffers may have any size and must not overlap (asserted). Nothing outside them is read or written. `output` past
-//! the returned length is unspecified, and so is all of it after an error. A stored length over `output.len` is
-//! `OutputLimitExceeded` before anything else is looked at. Every other fault is reported where a reader that goes
-//! byte by byte meets it: `BadHeader` for a stored length without end or over 32 bits, `Truncated` when the input ends
-//! first, `BadOffset` for a distance of 0 or one that reaches before `output`, `ContentSizeMismatch` when an element
-//! passes the stored length, and `TrailingData` for anything after it. A copy may come from any distance.
-//! `decodeFrom` is the decoder that names the fault, and the only one for the shortest blocks. The kernel's loop does
-//! the others and says only whether it did. `storedSize` and `decodeFrom` also read a block from `Pieces`: its `left`
-//! bytes come from a reader with a buffer of any size, whose own errors pass through.
+//! buffers may have any size and must not overlap (asserted in every build). Nothing outside them is read or written.
+//! `output` past the returned length is unspecified, and so is all of it after an error. A declared length over
+//! `output.len` is `OutputLimitExceeded` before anything else is looked at. Every other fault is reported where a
+//! reader that goes byte by byte meets it: `BadHeader` for a declared length without end or over 32 bits, `Truncated`
+//! when the input ends first, `BadOffset` for a distance of 0 or one that reaches before `output`,
+//! `ContentSizeMismatch` when an element passes the declared length, and `TrailingData` for anything after it. A copy
+//! may come from any distance. `decodeFrom` is the decoder that names the fault, and the only one for the shortest
+//! blocks. The kernel's loop does the others and says only whether it did. `declaredSize` and `decodeFrom` also read a
+//! block from `Pieces`: its `left` bytes come from a reader with a buffer of any size, whose own errors pass through.
 
 const std = @import("std");
 const copy = @import("../../kernel/copy.zig");
@@ -27,15 +27,15 @@ pub fn block(input: []const u8, output: []u8) Error!usize {
     return header.size;
 }
 
-pub const Header = struct { len: usize, size: u32 };
+const Header = struct { len: usize, size: u32 };
 
-pub fn readHeader(input: []const u8) Error!Header {
+pub fn readHeader(input: []const u8) error{ Truncated, BadHeader }!Header {
     var source: Slice = .{ .bytes = input };
-    const size = try storedSize(&source);
+    const size = try declaredSize(&source);
     return .{ .len = source.at, .size = size };
 }
 
-pub inline fn storedSize(source: anytype) !u32 {
+pub inline fn declaredSize(source: anytype) !u32 {
     var size: u64 = 0;
     for (0..5) |i| {
         if (source.rest() == 0) return error.Truncated;

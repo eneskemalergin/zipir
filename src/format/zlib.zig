@@ -42,7 +42,7 @@ pub fn compressBound(len: usize) usize {
 }
 
 comptime {
-    std.debug.assert(@sizeOf(Compressor) == 428632);
+    std.debug.assert(@sizeOf(Compressor) == 428624);
     std.debug.assert(@sizeOf(Decompressor) == 175288);
     std.debug.assert(@sizeOf(SliceDecoder) == 10980);
 }

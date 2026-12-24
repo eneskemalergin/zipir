@@ -51,6 +51,7 @@ Every decoder of the DEFLATE family can fail with `Truncated`, `BadHuffman`, `Ba
 - `compressBound(len: usize) usize`: as above, for a whole file with its EOF marker and either `split`.
 - `VirtualOffset`: `packed struct(u64) { uoffset: u16, coffset: u48 }`.
 - `scan(reader, options: ScanOptions) Scanner`; `Scanner.next() DecompressError!?Block`; `Block`: `coffset: u64`, `size: u32`, `data_size: u32`; `ScanOptions`: `trailing_data`, `require_eof_marker`. The scanner reads block headers and trailers without decoding.
+- `blockSize(head: []const u8) error{NotBgzf}!?u32`: the size of the block that starts with `head`, or null while `head` is too short to tell. 18 bytes are enough when BGZF's own field comes first, as `bgzip` and htslib write it. `NotBgzf` for any other gzip member.
 - `BlockDecoder`: `decodeBlock(self, block: []const u8, out: *[MAX_BLOCK]u8) DecompressError!usize` decodes one whole block and writes `out` only once the block's checks pass. `decodeBlockInto(self, block, out)` decodes the same block straight into `out`, without the copy, and leaves `out` unspecified after an error. `block` and `out` must not overlap there.
 - `BlockSplitter`: `init(split)`, `next(self, available: []const u8, at_end: bool) ?usize` returns the length of the next block, never 0; `LOOKAHEAD`.
 - `BlockEncoder`: `compressBlock(self, input: []const u8, out: *[MAX_BLOCK]u8, preset) error{BlockTooLarge}!usize` encodes at most `BLOCK_INPUT` bytes of input as one block; more is `BlockTooLarge`.
@@ -89,7 +90,7 @@ Every decoder of the DEFLATE family can fail with `Truncated`, `BadHuffman`, `Ba
 - `Compressor` writes the identifier at `init` and a chunk after every 64 KiB and at `flush`. Apart from where `flush` falls, the stream depends only on the bytes and the preset, not on the write sizes. A contiguous request of up to 32 KiB always fits.
 - `compressBound` is `len`, 8 bytes for each 64 KiB begun, and 10 bytes.
 - Errors: `Truncated`, `BadHeader`, `BadBlock`, `BadOffset`, `ChecksumMismatch`, `OutputLimitExceeded`, and never `TrailingData` or `InputBufferTooSmall`.
-- `decodedSize(block: []const u8) BlockError!usize`: the decoded length that a bare block declares at its start, up to 4 GiB. Nothing else of the block is looked at, so compare it with the size the container gives before you allocate that much.
+- `decodedSize(block: []const u8) error{ Truncated, BadHeader }!usize`: the decoded length that a bare block declares at its start, up to 4 GiB. Nothing else of the block is looked at, so compare it with the size the container gives before you allocate that much.
 - `BlockDecoder`: `decodeBlock(self, block: []const u8, output: []u8) BlockError!usize` decodes one bare block, which has no check, and returns the decoded length. `BlockError`: `Truncated`, `BadHeader`, `BadOffset`, `ContentSizeMismatch`, `TrailingData`, `OutputLimitExceeded`.
 - `BlockEncoder`: `compressBlock(self, input: []const u8, output: []u8, preset: Preset) error{OutputTooSmall}!usize` writes `input` as one bare block. `output` must hold `blockBound(input.len)` bytes, or the call is `OutputTooSmall`.
 - `blockBound(len: usize) usize`: the room `compressBlock` needs for `len` plain bytes. A block holds less than 4 GiB, so from there on it is the largest `usize`, and the call is `OutputTooSmall`.
@@ -112,13 +113,13 @@ Every workspace has a fixed size, checked at compile time, on the supported 64-b
 | `gzip.Decompressor`                         |    175,296 |
 | `zlib.Decompressor`                         |    175,288 |
 | `deflate.Decompressor`                      |    175,280 |
-| `bgzf.Decompressor`                         |    175,648 |
+| `bgzf.Decompressor`                         |    175,640 |
 | `gzip`, `zlib`, and `deflate` `SliceDecoder` |     10,980 |
 | `bgzf.BlockDecoder`                         |     76,516 |
-| `gzip` and `zlib` `Compressor`              |    428,632 |
-| `deflate.Compressor`                        |    428,624 |
-| `bgzf.BlockEncoder`                         |    428,592 |
-| `bgzf.Compressor`                           |    657,552 |
+| `gzip` and `zlib` `Compressor`              |    428,624 |
+| `deflate.Compressor`                        |    428,616 |
+| `bgzf.BlockEncoder`                         |    428,584 |
+| `bgzf.Compressor`                           |    657,544 |
 | `zstd.Decompressor`                         |  8,939,904 |
 | `zstd.SliceDecoder`                         |     26,624 |
 | `zstd.Compressor`                           |  5,013,952 |

@@ -1,4 +1,4 @@
-//! Incremental CRC-32C (Castagnoli): four interleaved chains of tables, or the CPU's instruction, which x86-64 asks for
+//! CRC-32C (Castagnoli): four interleaved chains of tables, or the CPU's instruction, which x86-64 asks for
 //! at run time and aarch64 when it is built. The chains each take every fourth word of 8 bytes, so four look-ups run at
 //! once where one chain would wait for each. `oneBase` hides a table's address from the compiler, which otherwise loads
 //! the address of each of its eight parts anew for every look-up.
@@ -20,20 +20,6 @@ const LANES_FROM: usize = 8;
 const CHAINS_FROM: usize = 64;
 
 pub const Crc32c = struct {
-    state: u32 = 0xffffffff,
-
-    pub fn init() Crc32c {
-        return .{};
-    }
-
-    pub fn update(self: *Crc32c, bytes: []const u8) void {
-        self.state = updateState(self.state, bytes);
-    }
-
-    pub fn final(self: Crc32c) u32 {
-        return ~self.state;
-    }
-
     pub fn hash(bytes: []const u8) u32 {
         return ~updateState(0xffffffff, bytes);
     }
@@ -146,10 +132,7 @@ test "[property] - [crc32c]: every length up to 700 at every alignment matches a
             try std.testing.expectEqual(expected, Crc32c.hash(data));
             try std.testing.expectEqual(expected, ~updatePortable(0xffffffff, data));
             const cut = (length * 7 + offset) % (length + 1);
-            var parts: Crc32c = .init();
-            parts.update(data[0..cut]);
-            parts.update(data[cut..]);
-            try std.testing.expectEqual(expected, parts.final());
+            try std.testing.expectEqual(expected, ~updateState(updateState(0xffffffff, data[0..cut]), data[cut..]));
         }
     }
 }

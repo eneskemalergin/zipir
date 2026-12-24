@@ -35,8 +35,8 @@ fn hasX86V3() bool {
     const leaf1 = cpuid(1).ecx;
     const osxsave_and_avx = bits(&.{ 27, 28 });
     if (leaf1 & osxsave_and_avx != osxsave_and_avx or xgetbv0() & 0x6 != 0x6) return false;
-    const sse_fma_movbe_popcnt_f16c = bits(&.{ 9, 12, 13, 19, 20, 22, 23, 26, 29 });
-    if (leaf1 & sse_fma_movbe_popcnt_f16c != sse_fma_movbe_popcnt_f16c) return false;
+    const leaf1_v3 = bits(&.{ 9, 12, 13, 19, 20, 22, 23, 26, 29 });
+    if (leaf1 & leaf1_v3 != leaf1_v3) return false;
     const bmi_avx2_bmi2 = bits(&.{ 3, 5, 8 });
     if (cpuid(7).ebx & bmi_avx2_bmi2 != bmi_avx2_bmi2) return false;
     if (cpuid(0x80000000).eax < 0x80000001) return false;

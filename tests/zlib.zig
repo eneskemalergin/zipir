@@ -175,7 +175,7 @@ test "[failure] - [zlib decompressor]: I/O errors propagate and the workspace de
     try std.testing.expectEqual(@as(u64, STORED_MEMBER_PLAIN.len), try support.decompressAll(decoder, &source.reader, &sink.writer, .{}));
 }
 
-test "[property] - [zlib decompressor]: splits pass while truncations and bit flips stay bounded" {
+test "[fuzz] - [zlib decompressor]: splits pass while truncations and bit flips stay bounded" {
     const decoder = try std.testing.allocator.create(zlib.Decompressor);
     defer std.testing.allocator.destroy(decoder);
     const small = try wrapGzip(std.testing.allocator, @embedFile("data/synthetic/repeat-zero.gz"), "A");

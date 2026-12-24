@@ -1,15 +1,15 @@
-//! LZ4 frames and bare blocks. Input and output of a call must not overlap (asserted); `output` past a returned length,
-//! and after an error, is unspecified. The reader can stop inside a block, so it holds 64 KiB of history for blocks of
-//! any size, and gives bytes out before the check behind them. It asks `input` for more only when it has nothing to
-//! return, and a `peek` or `fill` of up to 64 KiB always fits. A stored block that stands alone goes straight to a read
-//! of 4 KiB or more. `err` says why a read failed. After the end the input stands behind the last frame, unless its
-//! buffer is under 4 bytes. `Compressor` writes one frame in blocks of 64 KiB, each alone at `fast` and referring to
-//! the 64 KiB before it at `even` and `dense`. Its bytes depend on the plain bytes, the options and `writer.flush()`
-//! only, which ends the block at hand and does not flush `output`. A frame takes at most `compressBound`, and 4 bytes
-//! more for each flush. A contiguous request of up to 32 KiB always fits, unless it asks to keep bytes. The first block
-//! of `even` and `dense` waits for a byte more or the end, as the search is set up for a frame's length if it ends
-//! there. Unless `output` has room for it, a coded block lies in the part of the window out of every match's reach, and
-//! `GAP` bytes before it make up for what coding may add. `init` sets a type up in place, where it must stay.
+//! LZ4 frames and bare blocks. Input and output must not overlap (asserted); `output` past a returned length, and after
+//! an error, is unspecified. The reader can stop inside a block, so it holds 64 KiB of history, and gives bytes out
+//! before the check behind them. It asks `input` for more only when it has nothing to return, and a `peek` or `fill` of
+//! up to 64 KiB always fits. A stored block that stands alone goes straight to a read of 4 KiB or more. `err` says why
+//! a read failed. After the end the input stands behind the last frame, unless its buffer is under 4 bytes.
+//! `Compressor` writes one frame in blocks of 64 KiB, each alone at `fast` and referring to the 64 KiB before it at
+//! `even` and `dense`. `fast` offers a byte less than a block, so a whole one is coded where it lies. The bytes depend
+//! on the plain ones, the options and `writer.flush()` only, which ends the block at hand and does not flush `output`.
+//! A frame takes at most `compressBound`, and 4 bytes more for each flush. A contiguous request of up to 32 KiB always
+//! fits, unless it asks to keep bytes. The first block of `even` and `dense` waits for a byte more or the end, as the
+//! search is set up for a frame that ends there. Without room in `output` a coded block lies in the window out of every
+//! match's reach, and `GAP` bytes before it make up for what coding may add. `init` sets a type up where it must stay.
 
 const std = @import("std");
 const copy = @import("../kernel/copy.zig");
@@ -194,7 +194,7 @@ pub const Compressor = struct {
         if (options.preset == .fast) flags |= 0x20;
         if (options.checksum) flags |= 4;
         const sum: u8 = @truncate(Xxh32.hash(&.{ flags, 0x40 }) >> 8);
-        try output.writeAll(&(std.mem.toBytes(std.mem.nativeToLittle(u32, MAGIC)) ++ [_]u8{ flags, 0x40, sum }));
+        try output.writeAll(&(std.mem.toBytes(MAGIC) ++ [_]u8{ flags, 0x40, sum }));
         self.writer = .{ .vtable = &vtable, .buffer = &.{}, .end = 0 };
         self.offer();
     }
@@ -210,7 +210,7 @@ pub const Compressor = struct {
     }
 
     fn close(self: *Self) void {
-        self.writer = stream_writer.closed;
+        self.writer = stream_writer.CLOSED;
     }
 
     fn parent(w: *std.Io.Writer) *Self {
@@ -527,11 +527,9 @@ const Frames = struct {
 };
 
 comptime {
-    if (@sizeOf(usize) == 8) {
-        std.debug.assert(@sizeOf(Decompressor) == 174_432);
-        std.debug.assert(@sizeOf(Compressor) == 427_072);
-        std.debug.assert(@sizeOf(BlockEncoder) == 262_784);
-    }
+    std.debug.assert(@sizeOf(Decompressor) == 174_432);
+    std.debug.assert(@sizeOf(Compressor) == 427_072);
+    std.debug.assert(@sizeOf(BlockEncoder) == 262_784);
 }
 
 test {

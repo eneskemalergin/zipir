@@ -228,7 +228,7 @@ test "[failure] - [gzip decompressor]: incomplete and oversubscribed Huffman tre
     }
 }
 
-test "[property] - [gzip decompressor]: bounded mutations and truncations never escape validation" {
+test "[fuzz] - [gzip decompressor]: bounded mutations and truncations never escape validation" {
     const decoder = try std.testing.allocator.create(Decoder);
     defer std.testing.allocator.destroy(decoder);
     var random = std.Random.DefaultPrng.init(91239);

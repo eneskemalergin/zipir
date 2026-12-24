@@ -4,7 +4,7 @@ const std = @import("std");
 const builtin = @import("builtin");
 const options = @import("kernel_options");
 
-pub const Features = packed struct(u8) {
+const Features = packed struct(u8) {
     sse4_1: bool = false,
     pclmul: bool = false,
     avx2: bool = false,

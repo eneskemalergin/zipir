@@ -35,7 +35,6 @@ pub const BitWriter = struct {
         const bytes = self.pos >> 3;
         if (self.at + 8 > self.out.len) {
             self.overflow = true;
-            self.at = self.out.len -| 8;
         } else {
             std.mem.writeInt(u64, self.out[self.at..][0..8], self.container, .little);
             self.at += bytes;
@@ -52,27 +51,26 @@ pub const BitWriter = struct {
     }
 };
 
-pub const HufCode = struct {
+const HufCode = struct {
     code: [256]u16 = undefined,
     bits: [256]u8 = @splat(0),
     max_symbol: u8 = 0,
     log: u5 = 0,
 };
 
-pub const HUF_LOG_MAX = 11;
+const HUF_LOG_MAX = 11;
 
 fn highbit(x: u32) u5 {
     return @intCast(31 - @clz(x));
 }
 
-pub fn optimalLog(max_log: u32, size: usize, max_symbol: u32, minus: u32) u32 {
+fn optimalLog(max_log: u32, size: usize, max_symbol: u32, minus: u32) u32 {
     const max_bits_src: i64 = @as(i64, highbit(@intCast(@max(size, 2) - 1))) - minus;
     const min_bits = @min(@as(u32, highbit(@intCast(size))) + 1, @as(u32, highbit(@max(max_symbol, 1))) + 2);
     var log: i64 = max_log;
     if (max_bits_src < log) log = max_bits_src;
     if (min_bits > log) log = min_bits;
     if (log < entropy.FSE_MIN_LOG) log = entropy.FSE_MIN_LOG;
-    if (log > 12) log = 12;
     return @intCast(log);
 }
 
@@ -94,7 +92,7 @@ fn lastSymbol(used: SymbolSet) u8 {
     return @intCast(w * 64 + 63 - @clz(used[w]));
 }
 
-pub fn huffmanLengths(code: *HufCode, count: *const [256]u32, used: SymbolSet, most: u32, max_bits: u5) Lengths {
+fn huffmanLengths(code: *HufCode, count: *const [256]u32, used: SymbolSet, most: u32, max_bits: u5) Lengths {
     var symbols: [256]u8 = undefined;
     var counts: [FRONT + 256 + 8]u32 = undefined;
     const sorted = sortSymbols(&symbols, counts[FRONT..], count, used, most);
@@ -303,7 +301,7 @@ fn setMaxHeight(bits: *[256]u8, counts: *const [256]u32, last: usize, target: u3
     return target;
 }
 
-pub fn hufCost(code: *const HufCode, count: *const [256]u32) ?u64 {
+fn hufCost(code: *const HufCode, count: *const [256]u32) ?u64 {
     const V = @Vector(256, u32);
     const c: V = count.*;
     const b: V = code.bits;
@@ -313,7 +311,7 @@ pub fn hufCost(code: *const HufCode, count: *const [256]u32) ?u64 {
     return @as(u64, @reduce(.Add, c * b)) >> 3;
 }
 
-pub fn writeHuffmanTable(out: *[256]u8, code: *const HufCode, ranks: *const Ranks) ?usize {
+fn writeHuffmanTable(out: *[256]u8, code: *const HufCode, ranks: *const Ranks) ?usize {
     const V = @Vector(256, u8);
     const n: usize = code.max_symbol;
     const lengths: V = code.bits;
@@ -408,9 +406,9 @@ fn encodeTwoStates(out: []u8, table: *const FseTable, src: []const u8) ?usize {
     return bw.close();
 }
 
-pub const Norm = [entropy.ML_MAX + 1]i16;
+const Norm = [entropy.ML_MAX + 1]i16;
 
-pub const FseTable = struct {
+const FseTable = struct {
     log: u32,
     states: [1 << entropy.LL_MAX_LOG]u16,
     delta_find: [entropy.ML_MAX + 1]i32,
@@ -439,15 +437,14 @@ pub const FseTable = struct {
         self.log = log;
     }
 
-    pub fn buildRle(self: *FseTable, symbol: u8) void {
+    fn buildRle(self: *FseTable, symbol: u8) void {
         self.log = 0;
         self.states[0] = 0;
-        self.states[1] = 0;
         self.delta_bits[symbol] = 0;
         self.delta_find[symbol] = 0;
     }
 
-    pub fn initState(self: *const FseTable, symbol: u32) u32 {
+    fn initState(self: *const FseTable, symbol: u32) u32 {
         const nb = (self.delta_bits[symbol] + (1 << 15)) >> 16;
         const value = (nb << 16) -% self.delta_bits[symbol];
         return self.states[@intCast(@as(i32, @intCast(value >> @intCast(nb))) + self.delta_find[symbol])];
@@ -462,7 +459,7 @@ pub const FseTable = struct {
 
 const ROUND_OVER = [9]u64{ 0, 473195, 504333, 520860, 550000, 700000, 750000, 830000, 1 << 20 };
 
-pub fn normalize(norm: *Norm, log: u32, count: []const u32, used: u64, total: usize, low_prob: bool) error{Unsupported}!void {
+fn normalize(norm: *Norm, log: u32, count: []const u32, used: u64, total: usize, low_prob: bool) error{Unsupported}!void {
     const low: i16 = if (low_prob) -1 else 1;
     const scale: u6 = @intCast(62 - log);
     const step: u64 = (@as(u64, 1) << 62) / total;
@@ -569,7 +566,7 @@ fn normalizeM2(norm: []i16, log: u32, count: []const u32, total_in: usize, low: 
 
 const NCOUNT_MAX = 80;
 
-pub fn writeNCount(out: *[NCOUNT_MAX]u8, norm: *const Norm, used: u64, log: u32) usize {
+fn writeNCount(out: *[NCOUNT_MAX]u8, norm: *const Norm, used: u64, log: u32) usize {
     const size: u32 = @as(u32, 1) << @intCast(log);
     var acc: u64 = log - entropy.FSE_MIN_LOG;
     var pos: u32 = 4;
@@ -662,7 +659,7 @@ pub inline fn ofCode(off_base: u32) u8 {
 
 const Mode = enum(u2) { predefined = 0, rle = 1, fse = 2, repeat = 3 };
 
-pub const TableState = struct {
+const TableState = struct {
     mode: Mode = .predefined,
     norm: Norm = undefined,
     log: u32 = 0,
@@ -675,7 +672,6 @@ pub const Entropy = struct {
     ll: TableState = .{},
     ml: TableState = .{},
     of: TableState = .{},
-    started: bool = false,
 };
 
 fn defaultNorm(comptime kind: entropy.Kind) []const i16 {
@@ -748,7 +744,7 @@ fn chooseTable(comptime kind: entropy.Kind, prev: *const TableState, next: *Tabl
         out[0] = max_symbol;
         return 1;
     }
-    var best: Mode = .fse;
+    var best: enum { predefined, repeat, fse } = .fse;
     var best_cost: u64 = std.math.maxInt(u64);
     if (has_default) {
         var cost: u64 = 0;
@@ -796,11 +792,10 @@ fn chooseTable(comptime kind: entropy.Kind, prev: *const TableState, next: *Tabl
             @memcpy(out[0..header_len], header[0..header_len]);
             return header_len;
         },
-        .rle => unreachable,
     }
 }
 
-pub fn minGain(size: usize) usize {
+fn minGain(size: usize) usize {
     return (size >> 6) + 2;
 }
 
@@ -841,13 +836,12 @@ fn countCodes(block: Sequences, ll_count: *[LANE]u32, ml_count: *[LANE]u32, of_c
     }
 }
 
-pub fn encodeBlock(state: *const Entropy, next: *Entropy, lits: []const u8, block: Sequences, counted: ?*const Counts, comptime every_byte: bool, out: []u8) ?usize {
+pub fn encodeBlock(state: *const Entropy, next: *Entropy, lits: []const u8, block: Sequences, counted: ?*const Counts, comptime coded_from: usize, out: []u8) ?usize {
     const seqs = block.items;
     if (state.huf_valid) next.huf = state.huf;
     next.huf_valid = state.huf_valid;
-    next.started = state.started;
     const suspect = seqs.len == 0 or lits.len / seqs.len >= 20;
-    var at = encodeLiterals(next, lits, suspect, every_byte, if (counted) |c| c[0..256] else null, out) orelse return null;
+    var at = encodeLiterals(next, lits, suspect, if (counted) |c| c[0..256] else null, coded_from, out) orelse return null;
     if (out.len - at < 4) return null;
     const n = seqs.len;
     if (n < 128) {
@@ -1029,7 +1023,6 @@ fn literalsHeader(out: []u8, kind: u2, size: usize, compressed: usize, four: boo
         std.mem.writeInt(u32, out[0..4], @intCast(@as(u64, kind) | (2 << 2) | (@as(u64, size) << 4) | (@as(u64, compressed) << 18)), .little);
         return 4;
     }
-    if (big >= 1 << 18) return null;
     if (out.len < 5) return null;
     std.mem.writeInt(u40, out[0..5], @as(u40, kind) | (3 << 2) | (@as(u40, @intCast(size)) << 4) | (@as(u40, @intCast(compressed)) << 22), .little);
     return 5;
@@ -1072,9 +1065,10 @@ fn rawLiterals(out: []u8, lits: []const u8) ?usize {
 }
 
 const SAMPLE = 4096;
-const LITERALS_MIN = 32;
+pub const CODED_FROM = 64;
+pub const DENSE_CODED_FROM = 32;
 
-fn encodeLiterals(state: *Entropy, lits: []const u8, suspect: bool, comptime every_byte: bool, counted: ?*const [256]u32, out: []u8) ?usize {
+fn encodeLiterals(state: *Entropy, lits: []const u8, suspect: bool, counted: ?*const [256]u32, comptime coded_from: usize, out: []u8) ?usize {
     if (lits.len == 0) return rawLiterals(out, lits);
     var count: [256]u32 = undefined;
     if (counted == null and suspect and lits.len >= 10 * SAMPLE) {
@@ -1096,18 +1090,18 @@ fn encodeLiterals(state: *Entropy, lits: []const u8, suspect: bool, comptime eve
         }
         return rawLiterals(out, lits);
     }
-    if (lits.len < 64 and !(every_byte and lits.len >= LITERALS_MIN)) return rawLiterals(out, lits);
+    if (lits.len < coded_from) return rawLiterals(out, lits);
     if (most <= (lits.len >> 7) + 4) return rawLiterals(out, lits);
-    const four = lits.len > @as(usize, if (every_byte) 256 else 255);
+    const four = lits.len > 256;
     const jumps: usize = if (four) 6 else 0;
-    const limit = lits.len - minGain(lits.len) - if (every_byte) jumps else 6;
+    const limit = lits.len - minGain(lits.len) - jumps;
     var used = countedAs(&count, 0);
     for (&used) |*word| word.* = ~word.*;
     const last = lastSymbol(used);
     const old_cost: ?u64 = if (state.huf_valid) hufCost(&state.huf, &count) else null;
     var fresh: HufCode = undefined;
     const log: u5 = @intCast(optimalLog(HUF_LOG_MAX, lits.len, last, 1));
-    const lengths = huffmanLengths(&fresh, &count, used, most, @min(log, HUF_LOG_MAX));
+    const lengths = huffmanLengths(&fresh, &count, used, most, log);
     const fresh_cost = lengths.bits >> 3;
     if (old_cost == null and fresh_cost + @min(5, (@as(usize, last) + 3) / 2) >= limit) return rawLiterals(out, lits);
     var table: [256]u8 = undefined;
@@ -1144,12 +1138,13 @@ fn encodeLiterals(state: *Entropy, lits: []const u8, suspect: bool, comptime eve
         at += huffmanStream(code, lits, out[at..]) orelse return null;
     }
     const compressed = at - head;
-    if (compressed >= limit + if (every_byte) jumps else 0) return rawLiterals(out, lits);
+    if (compressed >= limit + jumps) return rawLiterals(out, lits);
     if (!use_old) {
         state.huf = fresh;
         state.huf_valid = true;
     }
-    std.debug.assert(literalsHeader(out, if (use_old) 3 else 2, lits.len, compressed, four).? == head);
+    const written = literalsHeader(out, if (use_old) 3 else 2, lits.len, compressed, four).?;
+    std.debug.assert(written == head);
     return at;
 }
 
@@ -1199,8 +1194,8 @@ fn huffmanRoomy(code: *const HufCode, src: []const u8, out: []u8) usize {
 }
 
 pub const SEGMENTS = 16;
-pub const SEGMENT_MIN = 4096;
-pub const COUNTS = 384;
+const SEGMENT_MIN = 4096;
+const COUNTS = 384;
 pub const LL_AT = 256;
 pub const ML_AT = 296;
 pub const OF_AT = 352;
@@ -1301,7 +1296,7 @@ pub fn literalSize(count: *const [256]u32) usize {
 pub fn priceCounts(counts: *const Counts, prices: *Counts) void {
     const n: u64 = @reduce(.Add, @as(@Vector(256, u32), counts[0..256].*));
     const coded = streamBits(counts, &NONE, LL_AT / 8, LITERAL_SYMBOL_BITS, LITERAL_TABLE_BITS, false);
-    if (n < LITERALS_MIN or coded >= n * 8 * ONE_BIT) {
+    if (n < DENSE_CODED_FROM or coded >= n * 8 * ONE_BIT) {
         prices[0..256].* = @splat(8 * ONE_BIT);
     } else ownPrices(counts, prices, 0, LL_AT, @intCast(n), ONE_BIT, LITERAL_PRICE_MAX);
     inline for (.{ .{ LL_AT, ML_AT }, .{ ML_AT, OF_AT }, .{ OF_AT, COUNTS } }) |stream| {
@@ -1485,9 +1480,9 @@ pub fn replayOffsets(rep: *[3]u32, seqs: []const Sequence, long: Long, long_at: 
     rep.* = now;
 }
 
-pub fn restateOffsets(seen: *[3]u32, made: *[3]u32, seqs: []Sequence, long: Long, long_at: usize) void {
-    var theirs = seen.*;
-    var ours = made.*;
+pub fn restateOffsets(decoder: *[3]u32, parser: *[3]u32, seqs: []Sequence, long: Long, long_at: usize) void {
+    var theirs = decoder.*;
+    var ours = parser.*;
     for (seqs, 0..) |*q, i| {
         const no_literals = q.lit_len == 0 and !(long == .lit and i == long_at);
         const code = q.off_base;
@@ -1498,8 +1493,8 @@ pub fn restateOffsets(seen: *[3]u32, made: *[3]u32, seqs: []Sequence, long: Long
         ours = nextRep(ours, code, no_literals);
         theirs = nextRep(theirs, q.off_base, no_literals);
     }
-    seen.* = theirs;
-    made.* = ours;
+    decoder.* = theirs;
+    parser.* = ours;
 }
 
 test "[property] - [zstd entropy]: normalized counts fill the table, give every symbol that occurs a share, and read back from their description" {
@@ -1624,7 +1619,7 @@ test "[property] - [zstd entropy]: a coding table lists each symbol's states as 
     }
 }
 
-test "[unit] - [zstd split]: the fixed-point c log2 c is within 0.002 bit per count of the exact value" {
+test "[property] - [zstd split]: the fixed-point c log2 c is within 0.002 bit per count of the exact value" {
     var c: u32 = 1;
     while (c <= BLOCK_MAX) : (c += 1) {
         const got: f64 = @floatFromInt(selfBits(@splat(c))[0]);
@@ -1701,7 +1696,7 @@ const RepeatHistory = struct {
     }
 };
 
-test "[unit] - [zstd split]: after a raw part, restated repeat codes decode to the offsets the parse chose" {
+test "[property] - [zstd split]: after a raw part, restated repeat codes decode to the offsets the parse chose" {
     var rng = std.Random.DefaultPrng.init(8878);
     const r = rng.random();
     var seqs: [512]Sequence = undefined;

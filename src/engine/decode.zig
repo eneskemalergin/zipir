@@ -31,14 +31,7 @@ pub const DataError = error{ Truncated, BadHuffman, BadSymbol, BadDistance, BadS
 
 pub const DecodeError = DataError || error{ReadFailed};
 
-const Kind = enum(u4) { invalid = 0, lit, eob, len, dist, long };
-
-const Entry = packed struct(u32) {
-    nbits: u8,
-    kind: Kind,
-    extra: u4 = 0,
-    payload: u16,
-};
+const Entry = packed struct(u16) { nbits: u8, symbol: u8 };
 
 const LIT_TABLEBITS = loop.LIT_TABLEBITS;
 const DIST_TABLEBITS = loop.DIST_TABLEBITS;
@@ -49,9 +42,10 @@ const LITERAL = loop.LITERAL;
 const EXCEPTIONAL = loop.EXCEPTIONAL;
 const SUBTABLE = loop.SUBTABLE;
 const END_OF_BLOCK = loop.END_OF_BLOCK;
-const RESERVED: u32 = 0x1000;
-const UNUSED: u32 = EXCEPTIONAL | RESERVED;
+const UNUSED: u32 = EXCEPTIONAL;
 const PAIR = loop.PAIR;
+const LITERAL_FIRST = loop.LITERAL_FIRST;
+const PAIR_LITERALS = 128;
 
 const LIT_RESULTS: [288]u32 = blk: {
     var r: [288]u32 = undefined;
@@ -77,7 +71,29 @@ const DIST_RESULTS: [32]u32 = blk: {
     break :blk r;
 };
 
-const Huff = struct { lit: [*]const u32, dist: [*]const u32, lit_mask: u64 };
+const Kind = enum {
+    literal,
+    paired,
+    distance,
+
+    fn results(kind: Kind) []const u32 {
+        return switch (kind) {
+            .literal => &LIT_RESULTS,
+            .paired => &PAIRED_RESULTS,
+            .distance => &DIST_RESULTS,
+        };
+    }
+};
+
+const Huff = struct {
+    lit: [*]const u32,
+    dist: [*]const u32,
+    lit_bits: u32,
+
+    inline fn mask(self: Huff) u64 {
+        return (@as(u64, 1) << @intCast(self.lit_bits)) - 1;
+    }
+};
 
 const FixedTables = struct {
     lit: [1 << 9]u32,
@@ -89,15 +105,15 @@ const FIXED_TABLES: FixedTables = fixedTables();
 fn fixedTables() FixedTables {
     @setEvalBranchQuota(1000000);
     var tables: FixedTables = undefined;
-    const lit_bits = buildTable(&tables.lit, &FIXED_LIT_LENS, &LIT_RESULTS, 9, true) catch |err|
+    const lit_bits = buildTable(&tables.lit, &FIXED_LIT_LENS, .literal, 9) catch |err|
         @compileError(@errorName(err));
     std.debug.assert(lit_bits == 9);
-    _ = buildTable(&tables.dist, &FIXED_DIST_LENS, &DIST_RESULTS, DIST_TABLEBITS, false) catch |err|
+    _ = buildTable(&tables.dist, &FIXED_DIST_LENS, .distance, DIST_TABLEBITS) catch |err|
         @compileError(@errorName(err));
     return tables;
 }
 
-const FIXED_HUFF: Huff = .{ .lit = &FIXED_TABLES.lit, .dist = &FIXED_TABLES.dist, .lit_mask = (1 << 9) - 1 };
+const FIXED_HUFF: Huff = .{ .lit = &FIXED_TABLES.lit, .dist = &FIXED_TABLES.dist, .lit_bits = 9 };
 
 pub const BitReader = struct {
     reader: *std.Io.Reader,
@@ -145,6 +161,7 @@ pub const BitReader = struct {
 
     pub inline fn mark(self: *BitReader, hold: bool) BitReader {
         self.hold = hold;
+        self.held = false;
         return if (hold) self.* else undefined;
     }
 
@@ -186,7 +203,7 @@ pub const BitReader = struct {
         }
     }
 
-    pub fn get(self: *BitReader, n: u32) !u32 {
+    fn get(self: *BitReader, n: u32) !u32 {
         try self.need(n);
         const mask = (@as(u64, 1) << @intCast(n)) - 1;
         const v: u32 = @truncate(self.bits & mask);
@@ -242,6 +259,7 @@ const PAIRS_UPKEEP = 16;
 const PAIRS_BLOCK = 16384;
 
 const RUN_SLACK = 144;
+const DynLens = [318 + RUN_SLACK]u4;
 
 const REVERSED: [1 << LIT_TABLEBITS]u16 = blk: {
     @setEvalBranchQuota(100000);
@@ -311,7 +329,7 @@ fn SessionWith(comptime Check: type, comptime pays: fn (*const [16]u32, []const 
         final: bool = false,
         stream_size: u32 = 0,
         paired: bool = false,
-        lit_lens: [128]u4 = undefined,
+        lit_lens: [PAIR_LITERALS]u4 = undefined,
         stored_left: usize = 0,
         match_distance: usize = 0,
         match_left: usize = 0,
@@ -344,6 +362,7 @@ fn SessionWith(comptime Check: type, comptime pays: fn (*const [16]u32, []const 
         }
 
         pub fn rebaseKeeping(self: *Self, keep_from: usize, history: usize) usize {
+            std.debug.assert(history == WINDOW or self.block == .end);
             const from = @min(keep_from, self.out_pos -| history);
             if (from != 0) {
                 const kept = self.out_pos - from;
@@ -407,7 +426,7 @@ fn SessionWith(comptime Check: type, comptime pays: fn (*const [16]u32, []const 
                     .wait => return .wait,
                 },
                 .dynamic => {
-                    const h: Huff = .{ .lit = &self.tables.lit, .dist = &self.tables.dist, .lit_mask = (@as(u64, 1) << @intCast(self.tables.lit_bits)) - 1 };
+                    const h: Huff = .{ .lit = &self.tables.lit, .dist = &self.tables.dist, .lit_bits = self.tables.lit_bits };
                     const stop = if (self.paired)
                         try @call(.never_inline, decodeHuff, .{ self, h, true, seen })
                     else
@@ -459,26 +478,24 @@ fn SessionWith(comptime Check: type, comptime pays: fn (*const [16]u32, []const 
             }
             br.consume(3 * hclen);
             var clen_first: [1 << 7]Entry = undefined;
-            try fillFirst(clen_first[0..], 7, clens[0..19]);
-            var lens: [318 + RUN_SLACK]u4 = undefined;
+            try fillFirst(&clen_first, &clens);
+            var lens: DynLens = undefined;
             const total_lens: usize = hlit + hdist;
-            try readDynLens(br, clen_first[0..], lens[0..total_lens]);
+            try readDynLens(br, &clen_first, &lens, total_lens);
             if (lens[256] == 0) return error.BadHuffman;
-            const decoded: usize = @intCast(@min(self.position() - self.stream_start, 8 * PAIRS_BLOCK));
+            const decoded = self.position() - self.stream_start;
             const input = if (self.stream_size != 0) self.stream_size else @max(br.src.len - br.i, decoded / 8);
             const lit = &self.tables.lit;
             const lit_lens = lens[0..hlit];
             const counted = countLens(lit_lens);
             self.paired = pays(&counted.all, lit_lens, input);
             if (self.paired) {
-                self.lit_lens = lens[0..128].*;
-                self.tables.lit_bits = try @call(.never_inline, fillTable, .{
-                    lit, lit_lens, &counted, &PAIRED_RESULTS, LIT_TABLEBITS, true, true,
-                });
+                self.lit_lens = lens[0..PAIR_LITERALS].*;
+                self.tables.lit_bits = try @call(.never_inline, fillTable, .{ lit, lit_lens, &counted, .paired, LIT_TABLEBITS });
             } else {
-                self.tables.lit_bits = try fillTable(lit, lit_lens, &counted, &LIT_RESULTS, LIT_TABLEBITS, true, false);
+                self.tables.lit_bits = try fillTable(lit, lit_lens, &counted, .literal, LIT_TABLEBITS);
             }
-            _ = try buildTable(&self.tables.dist, lens[hlit..total_lens], &DIST_RESULTS, DIST_TABLEBITS, false);
+            _ = try buildTable(&self.tables.dist, lens[hlit..total_lens], .distance, DIST_TABLEBITS);
         }
 
         fn catchup(self: *Self) void {
@@ -501,7 +518,7 @@ fn SessionWith(comptime Check: type, comptime pays: fn (*const [16]u32, []const 
         }
 
         fn startMatch(self: *Self, distance: usize, length: usize) DecodeError!bool {
-            if (distance == 0 or distance > WINDOW or distance > self.position() - self.stream_start) return error.BadDistance;
+            if (distance > self.position() - self.stream_start) return error.BadDistance;
             self.match_distance = distance;
             self.match_left = length;
             return self.copyMatch();
@@ -521,33 +538,13 @@ fn SessionWith(comptime Check: type, comptime pays: fn (*const [16]u32, []const 
     };
 }
 
-fn fillFirst(table: []Entry, width: u4, lens: []const u4) !void {
-    const table_len: usize = @as(usize, 1) << width;
-    if (table.len != table_len) return error.BadHuffman;
-    @memset(table, .{ .nbits = 0, .kind = .invalid, .payload = 0 });
-    var assigned: [288]u16 = undefined;
-    try buildCodes(lens, assigned[0..lens.len], .codes);
-    const mask: u16 = @intCast(table_len - 1);
-    for (lens, 0..) |len, s| {
+fn fillFirst(table: *[1 << 7]Entry, lens: *const [19]u4) !void {
+    var assigned: [19]u16 = undefined;
+    try buildCodes(lens, &assigned);
+    for (lens, assigned, 0..) |len, code, s| {
         if (len == 0) continue;
-        const rev = bitReverse(assigned[s], len);
-        if (len <= width) {
-            const entry = Entry{ .nbits = len, .kind = .lit, .payload = @intCast(s) };
-            const step: usize = @as(usize, 1) << len;
-            var i: usize = rev;
-            while (i < table_len) : (i += step) {
-                const old = table[i];
-                if (old.kind != .invalid and (old.kind != entry.kind or old.nbits != entry.nbits or old.payload != entry.payload)) {
-                    return error.BadHuffman;
-                }
-                table[i] = entry;
-            }
-        } else {
-            const idx: usize = rev & mask;
-            const old = table[idx];
-            if (old.kind != .invalid and old.kind != .long) return error.BadHuffman;
-            table[idx] = .{ .nbits = width, .kind = .long, .payload = 0 };
-        }
+        var i: usize = bitReverse(code, len);
+        while (i < table.len) : (i += @as(usize, 1) << len) table[i] = .{ .nbits = len, .symbol = @intCast(s) };
     }
 }
 
@@ -596,8 +593,8 @@ const Pairs = struct {
                 const literal = first & 0xff_0000;
                 const two = LITERAL | PAIR | (@as(u32, at) << 24) | literal | bits;
                 for (literals) |second| table[code | (second & 0xffff) << at] = two | ((second >> 8) & 0xff00);
-                if (literal >> 16 >= 128) continue;
-                const with_length = (literal << 8) | SUBTABLE | (bits << 8) | bits;
+                if (literal >> 16 >= PAIR_LITERALS) continue;
+                const with_length = (literal << 8) | LITERAL_FIRST | (bits << 8) | bits;
                 for (lengths) |second| {
                     const extra = (second & 0xffff) >> LIT_TABLEBITS;
                     table[code | (second & CODE) << at] = with_length + (second & 0xff_0000) + extra;
@@ -621,31 +618,19 @@ inline fn countLens(lens: []const u4) Counts {
     return .{ .quarters = quarters, .all = all };
 }
 
-fn buildTable(
-    table: []u32,
-    lens: []const u4,
-    results: []const u32,
-    max_table_bits: u32,
-    comptime shrink: bool,
-) error{BadHuffman}!u32 {
+fn buildTable(table: []u32, lens: []const u4, comptime kind: Kind, max_table_bits: u32) error{BadHuffman}!u32 {
     const counts = countLens(lens);
-    return fillTable(table, lens, &counts, results, max_table_bits, shrink, false);
+    return fillTable(table, lens, &counts, kind, max_table_bits);
 }
 
-fn fillTable(
-    table: []u32,
-    lens: []const u4,
-    counted: *const Counts,
-    results: []const u32,
-    max_table_bits: u32,
-    comptime shrink: bool,
-    comptime paired: bool,
-) error{BadHuffman}!u32 {
+fn fillTable(table: []u32, lens: []const u4, counted: *const Counts, comptime kind: Kind, max_table_bits: u32) error{BadHuffman}!u32 {
+    const results = kind.results();
+    const paired = kind == .paired;
     const counts = counted.all;
     const quarter = lens.len / 4;
     var max_len: u32 = 15;
     while (max_len > 1 and counts[max_len] == 0) max_len -= 1;
-    const table_bits = if (shrink) @min(max_table_bits, max_len) else max_table_bits;
+    const table_bits = if (kind == .distance) max_table_bits else @min(max_table_bits, max_len);
     var used: u32 = 0;
     var len: u32 = 1;
     while (len < max_len) : (len += 1) used = (used << 1) + counts[len];
@@ -764,27 +749,22 @@ fn fillTable(
     }
 }
 
-fn peekFirst(table: []const Entry, width: u4, bits: u64) Entry {
-    const mask = (@as(u64, 1) << width) - 1;
-    return table[@intCast(bits & mask)];
-}
-
-fn decodeClen(br: *BitReader, clen_tab: []const Entry) !u8 {
+fn decodeClen(br: *BitReader, clen_tab: *const [1 << 7]Entry) !u8 {
     while (true) {
         br.load();
-        const e = peekFirst(clen_tab, 7, br.bits);
-        if (e.kind == .lit and e.nbits <= br.nbits) {
+        const e = clen_tab[@intCast(br.bits & (clen_tab.len - 1))];
+        if (e.nbits <= br.nbits) {
             br.consume(e.nbits);
-            return @intCast(e.payload);
+            return e.symbol;
         }
-        if (br.nbits >= 7) return error.BadHuffman;
         if (!try br.more()) return error.Truncated;
     }
 }
 
-fn readDynLens(br: *BitReader, clen_tab: []const Entry, out: []u4) !void {
+fn readDynLens(br: *BitReader, clen_tab: *const [1 << 7]Entry, lens: *DynLens, total: usize) !void {
+    const out = lens[0..total];
     var prev: u4 = 0;
-    var i = try @call(.never_inline, readDynLensFast, .{ br, clen_tab, out, &prev });
+    var i = try @call(.never_inline, readDynLensFast, .{ br, clen_tab, lens, total, &prev });
     while (i < out.len) {
         const s = try decodeClen(br, clen_tab);
         if (s <= 15) {
@@ -810,7 +790,7 @@ fn readDynLens(br: *BitReader, clen_tab: []const Entry, out: []u4) !void {
                 out[i] = 0;
                 i += 1;
             }
-        } else if (s == 18) {
+        } else {
             prev = 0;
             const n = 11 + try br.get(7);
             var k: u32 = 0;
@@ -819,13 +799,14 @@ fn readDynLens(br: *BitReader, clen_tab: []const Entry, out: []u4) !void {
                 out[i] = 0;
                 i += 1;
             }
-        } else return error.BadHuffman;
+        }
     }
 }
 
-fn readDynLensFast(br: *BitReader, clen_tab: []const Entry, out: []u4, prev: *u4) DecodeError!usize {
+fn readDynLensFast(br: *BitReader, clen_tab: *const [1 << 7]Entry, lens: *DynLens, total: usize, prev: *u4) DecodeError!usize {
     const src = br.src;
-    const bytes: [*]u8 = @ptrCast(out.ptr);
+    const out = lens[0..total];
+    const bytes: *[@sizeOf(DynLens)]u8 = @ptrCast(lens);
     var bits = br.bits;
     var count = br.nbits;
     var at = br.i;
@@ -843,31 +824,25 @@ fn readDynLensFast(br: *BitReader, clen_tab: []const Entry, out: []u4, prev: *u4
             at += (63 - count) >> 3;
             count |= 56;
         }
-        const e = clen_tab[@intCast(bits & ((1 << 7) - 1))];
-        if (e.kind == .invalid or e.kind == .long) return error.BadHuffman;
+        const e = clen_tab[@intCast(bits & (clen_tab.len - 1))];
         bits >>= @intCast(e.nbits);
         count -= e.nbits;
-        if (e.payload <= 15) {
-            out[i] = @intCast(e.payload);
-            last = @intCast(e.payload);
+        if (e.symbol <= 15) {
+            out[i] = @intCast(e.symbol);
+            last = @intCast(e.symbol);
             i += 1;
             continue;
         }
-        if (e.payload == 16 and i == 0) return error.BadHuffman;
-        const extra: u5, const base: usize, const value: u4 = switch (e.payload) {
+        if (e.symbol == 16 and i == 0) return error.BadHuffman;
+        const extra: u5, const base: usize, const value: u4 = switch (e.symbol) {
             16 => .{ 2, 3, last },
             17 => .{ 3, 3, 0 },
-            18 => .{ 7, 11, 0 },
-            else => return error.BadHuffman,
+            else => .{ 7, 11, 0 },
         };
         const n = base + @as(usize, @intCast(bits & ((@as(u64, 1) << extra) - 1)));
         bits >>= extra;
         count -= extra;
-        if (n > out.len - i) {
-            @memset(out[i..], value);
-            i = out.len;
-            return error.BadHuffman;
-        }
+        if (n > out.len - i) return error.BadHuffman;
         const run: @Vector(16, u8) = @splat(value);
         bytes[i..][0..16].* = run;
         inline for (1..9) |k| {
@@ -899,13 +874,12 @@ inline fn decodeFastWith(ctx: anytype, h: Huff, comptime pairs: bool) DecodeErro
 
 fn decodeFastImpl(ctx: anytype, h: Huff, comptime full_history: bool, comptime pairs: bool) DecodeError!bool {
     if (loop.HAS_BACKEND and loop.useBackend()) return viaBackend(ctx, h, full_history, pairs);
-    return loop.run(ctx, h.lit, h.dist, h.lit_mask, full_history, pairs);
+    return loop.run(ctx, h.lit, h.dist, h.mask(), full_history, pairs);
 }
 
 fn viaBackend(ctx: anytype, h: Huff, comptime full_history: bool, comptime pairs: bool) loop.Error!bool {
     const br = ctx.br;
-    if (ctx.out.len - ctx.out_pos < loop.ROOM or br.src.len - br.i < FAST_READ or br.nbits >= 64) return false;
-    var state: loop.State = .{
+    var state: loop.Cursors = .{
         .src = br.src.ptr,
         .src_len = br.src.len,
         .at = br.i,
@@ -914,7 +888,7 @@ fn viaBackend(ctx: anytype, h: Huff, comptime full_history: bool, comptime pairs
         .out_pos = ctx.out_pos,
         .lit = h.lit,
         .dist = h.dist,
-        .mask = h.lit_mask,
+        .mask = h.mask(),
         .history = ctx.position() - ctx.stream_start,
         .bits = br.bits,
         .nbits = br.nbits,
@@ -931,7 +905,7 @@ fn viaBackend(ctx: anytype, h: Huff, comptime full_history: bool, comptime pairs
 const Code = struct { entry: u32, bits: u32, ok: bool };
 
 fn Lens(comptime pairs: bool) type {
-    return if (pairs) *const [128]u4 else void;
+    return if (pairs) *const [PAIR_LITERALS]u4 else void;
 }
 
 fn lensOf(ctx: anytype, comptime pairs: bool) Lens(pairs) {
@@ -948,8 +922,8 @@ fn lookupCareful(
 ) Code {
     var entry = table[@intCast(bits & mask)];
     var used: u32 = 0;
-    if (pairs and entry & (LITERAL | EXCEPTIONAL | SUBTABLE) == SUBTABLE) {
-        const literal = (entry >> 24) & 0x7f;
+    if (pairs and entry & (LITERAL | EXCEPTIONAL | LITERAL_FIRST) == LITERAL_FIRST) {
+        const literal = (entry >> 24) % PAIR_LITERALS;
         const len: u32 = lens[literal];
         return .{ .entry = LITERAL | (literal << 16) | (len << 8) | len, .bits = len, .ok = true };
     }
@@ -958,8 +932,8 @@ fn lookupCareful(
         entry = subtableEntry(table, entry, bits >> @as(u6, @truncate(main_bits)));
     }
     if (pairs and entry & LITERAL != 0) {
-        const first_bits = (entry >> @as(u5, @intCast(8 + ((entry >> 26) & 16)))) & 0xf;
-        return .{ .entry = entry, .bits = used + first_bits, .ok = true };
+        const at: u5 = if (entry & PAIR != 0) 24 else 8;
+        return .{ .entry = entry, .bits = used + ((entry >> at) & 0xf), .ok = true };
     }
     if (entry & EXCEPTIONAL != 0 and entry & END_OF_BLOCK == 0) return .{ .entry = entry, .bits = 0, .ok = false };
     return .{ .entry = entry, .bits = used + ((entry >> 8) & 0xf), .ok = true };
@@ -980,8 +954,7 @@ fn decodeHuff(ctx: anytype, h: Huff, comptime pairs: bool, seen: usize) DecodeEr
 
 inline fn decodeSymbol(ctx: anytype, h: Huff, comptime pairs: bool) DecodeError!?Stop {
     const br = ctx.br;
-    const lit_bits: u32 = @intCast(@popCount(h.lit_mask));
-    const code = try nextCode(br, h.lit, h.lit_mask, lit_bits, pairs, lensOf(ctx, pairs));
+    const code = try nextCode(br, h.lit, h.mask(), h.lit_bits, pairs, lensOf(ctx, pairs));
     const entry = code.entry;
     if (entry & LITERAL != 0) {
         if (ctx.out_pos == ctx.out.len) return .full;
@@ -995,7 +968,7 @@ inline fn decodeSymbol(ctx: anytype, h: Huff, comptime pairs: bool) DecodeError!
     const extra = (entry & 0xff) - ((entry >> 8) & 0xf);
     const base = (entry >> 16) + if (pairs) loop.MIN_LENGTH else 0;
     const length: usize = base + try br.get(extra);
-    const d = try nextCode(br, h.dist, 0xff, DIST_TABLEBITS, false, {});
+    const d = try nextCode(br, h.dist, loop.DIST_MASK, DIST_TABLEBITS, false, {});
     br.consume(d.bits);
     const dextra = (d.entry & 0xff) - ((d.entry >> 8) & 0xf);
     const distance: usize = (d.entry >> 16) + try br.get(dextra);
@@ -1030,7 +1003,7 @@ fn decodeTail(ctx: anytype, h: Huff, comptime pairs: bool) DecodeError!bool {
     var out = ctx.out_pos;
     const start = out;
     const history = ctx.position() - ctx.stream_start;
-    const lit_bits: u32 = @intCast(@popCount(h.lit_mask));
+    const lit_mask = h.mask();
     defer {
         br.bits = bitbuf;
         br.nbits = bitsleft & 0xff;
@@ -1044,7 +1017,7 @@ fn decodeTail(ctx: anytype, h: Huff, comptime pairs: bool) DecodeError!bool {
         const symbol_bits = bitbuf;
         const symbol_left = bitsleft;
         const symbol_in = in;
-        const code = lookupCareful(h.lit, h.lit_mask, lit_bits, bitbuf, pairs, lensOf(ctx, pairs));
+        const code = lookupCareful(h.lit, lit_mask, h.lit_bits, bitbuf, pairs, lensOf(ctx, pairs));
         if (!code.ok) return error.BadSymbol;
         const entry = code.entry;
         if (entry & LITERAL != 0) {
@@ -1055,7 +1028,7 @@ fn decodeTail(ctx: anytype, h: Huff, comptime pairs: bool) DecodeError!bool {
             if (!pairs) {
                 inline for (0..2) |_| {
                     if (out == output.len) break;
-                    const next = lookupCareful(h.lit, h.lit_mask, lit_bits, bitbuf, false, {});
+                    const next = lookupCareful(h.lit, lit_mask, h.lit_bits, bitbuf, false, {});
                     if (!next.ok or next.entry & LITERAL == 0) break;
                     bitbuf >>= @as(u6, @truncate(next.bits));
                     bitsleft -%= next.bits;
@@ -1077,7 +1050,7 @@ fn decodeTail(ctx: anytype, h: Huff, comptime pairs: bool) DecodeError!bool {
         const length: usize = base + @as(u32, @intCast(varbits(bitbuf, extra)));
         bitbuf >>= @as(u6, @truncate(extra));
         bitsleft -%= extra;
-        const d = lookupCareful(h.dist, 0xff, DIST_TABLEBITS, bitbuf, false, {});
+        const d = lookupCareful(h.dist, loop.DIST_MASK, DIST_TABLEBITS, bitbuf, false, {});
         if (!d.ok) return error.BadSymbol;
         bitbuf >>= @as(u6, @truncate(d.bits));
         bitsleft -%= d.bits;
@@ -1092,21 +1065,25 @@ fn decodeTail(ctx: anytype, h: Huff, comptime pairs: bool) DecodeError!bool {
             in = symbol_in;
             return false;
         }
-        if (distance >= 8 and output.len - out >= length + 40) {
-            var from = out - distance;
-            var to = out;
-            while (to < out + length) : ({
-                from += 8;
-                to += 8;
-            }) output[to..][0..8].* = output[from..][0..8].*;
-        } else if (distance < 8 and length >= TAIL_RUN and output.len - out >= length + 8) {
-            @call(.never_inline, copyRun, .{ output, out, distance, length });
-        } else {
-            for (output[out..][0..length], out - distance..) |*byte, from| byte.* = output[from];
-        }
+        copyTail(output, out, distance, length);
         out += length;
     }
     return false;
+}
+
+inline fn copyTail(output: []u8, out: usize, distance: usize, length: usize) void {
+    if (distance >= 8 and output.len - out >= length + 40) {
+        var from = out - distance;
+        var to = out;
+        while (to < out + length) : ({
+            from += 8;
+            to += 8;
+        }) output[to..][0..8].* = output[from..][0..8].*;
+    } else if (distance < 8 and length >= TAIL_RUN and output.len - out >= length + 8) {
+        @call(.never_inline, copyRun, .{ output, out, distance, length });
+    } else {
+        for (output[out..][0..length], out - distance..) |*byte, from| byte.* = output[from];
+    }
 }
 
 fn copyRun(output: []u8, out: usize, distance: usize, length: usize) void {
@@ -1174,20 +1151,20 @@ test "[property] - [deflate tables]: rejected trees leave the table as it was" {
     const sentinel: u32 = 0x5a5a_a5a5;
     for ([_][]const u4{ &.{ 1, 1, 1 }, &.{ 2, 2, 2 }, &.{ 1, 2, 2, 2 }, &.{2}, &.{ 2, 2 }, &.{ 1, 3 } }) |lens| {
         var table: [LIT_ENOUGH]u32 = @splat(sentinel);
-        try std.testing.expectError(error.BadHuffman, buildTable(&table, lens, &LIT_RESULTS, LIT_TABLEBITS, true));
+        try std.testing.expectError(error.BadHuffman, buildTable(&table, lens, .literal, LIT_TABLEBITS));
         for (table) |entry| try std.testing.expectEqual(sentinel, entry);
     }
 }
 
 test "[property] - [deflate tables]: every code resolves to its canonical symbol within the table bound" {
-    inline for (.{ .{ 288, LIT_TABLEBITS, LIT_ENOUGH, true }, .{ 32, DIST_TABLEBITS, DIST_ENOUGH, false } }) |c| {
-        const results: []const u32 = if (c[0] == 288) &LIT_RESULTS else &DIST_RESULTS;
+    inline for (.{ .{ 288, LIT_TABLEBITS, LIT_ENOUGH, Kind.literal }, .{ 32, DIST_TABLEBITS, DIST_ENOUGH, Kind.distance } }) |c| {
+        const results = c[3].results();
         var lens: [c[0]]u4 = @splat(0);
         var table: [c[2]]u32 = undefined;
         for (0..2) |single| {
             @memset(&lens, 0);
             lens[0] = @intCast(single);
-            const bits = try buildTable(&table, &lens, results, c[1], c[3]);
+            const bits = try buildTable(&table, &lens, c[3], c[1]);
             for (table[0 .. @as(usize, 1) << @intCast(bits)], 0..) |entry, prefix| {
                 const want: u32 = if (single != 0 and prefix & 1 == 0) results[0] + (1 << 8) + 1 else UNUSED;
                 try std.testing.expectEqual(want, entry);
@@ -1214,7 +1191,7 @@ test "[property] - [deflate tables]: every code resolves to its canonical symbol
                 lens[count] = lens[selected];
                 count += 1;
                 if ((trial < 2 and count <= 17) or count % (if (trial < 2) @as(usize, 32) else 64) == 0 or count == c[0]) {
-                    const bits = try buildTable(&table, &lens, results, c[1], c[3]);
+                    const bits = try buildTable(&table, &lens, c[3], c[1]);
                     try std.testing.expect(tableUse(&table, bits) <= c[2]);
                     try expectCanonical(&table, bits, &lens, results);
                 }
@@ -1268,9 +1245,9 @@ test "[property] - [deflate tables]: a root entry holds a second literal or a le
             lens[count] = lens[selected];
         }
         random.random().shuffle(u4, lens[0..symbols]);
-        const bits = try buildTable(&plain, &lens, &LIT_RESULTS, LIT_TABLEBITS, true);
+        const bits = try buildTable(&plain, &lens, .literal, LIT_TABLEBITS);
         const counts = countLens(&lens);
-        const paired_bits = try fillTable(&paired, &lens, &counts, &PAIRED_RESULTS, LIT_TABLEBITS, true, true);
+        const paired_bits = try fillTable(&paired, &lens, &counts, .paired, LIT_TABLEBITS);
         try std.testing.expectEqual(bits, paired_bits);
         try expectCanonical(&plain, bits, &lens, &LIT_RESULTS);
         try expectPairs(&plain, &paired, bits);
@@ -1315,8 +1292,9 @@ test "[property] - [deflate tables]: the deepest complete codes stay within the 
         };
         try std.testing.expectEqual(c.alphabet, n);
         var table: [if (c.lit) LIT_ENOUGH else DIST_ENOUGH]u32 = undefined;
-        const results: []const u32 = if (c.lit) &LIT_RESULTS else &DIST_RESULTS;
-        const bits = try buildTable(&table, &lens, results, if (c.lit) LIT_TABLEBITS else DIST_TABLEBITS, c.lit);
+        const kind: Kind = if (c.lit) .literal else .distance;
+        const results = kind.results();
+        const bits = try buildTable(&table, &lens, kind, if (c.lit) LIT_TABLEBITS else DIST_TABLEBITS);
         try std.testing.expect(tableUse(&table, bits) <= table.len);
         try expectCanonical(&table, bits, &lens, results);
     }
@@ -1558,8 +1536,8 @@ test "[property] - [deflate decoder]: the BMI2 loop decodes as the loop built fo
                     if (header >> 1 != 2) continue;
                     session.readTables() catch continue;
                     _ = br.refill(8) catch continue;
-                    const h: Huff = .{ .lit = &decoder.tables.lit, .dist = &decoder.tables.dist, .lit_mask = (@as(u64, 1) << @intCast(decoder.tables.lit_bits)) - 1 };
-                    const outcome = if (backend == 1) viaBackend(&session, h, false, pairs) else loop.run(&session, h.lit, h.dist, h.lit_mask, false, pairs);
+                    const h: Huff = .{ .lit = &decoder.tables.lit, .dist = &decoder.tables.dist, .lit_bits = decoder.tables.lit_bits };
+                    const outcome = if (backend == 1) viaBackend(&session, h, false, pairs) else loop.run(&session, h.lit, h.dist, h.mask(), false, pairs);
                     if (outcome) |ended| {
                         end.ended = ended;
                     } else |err| end.failure = err;
@@ -1613,7 +1591,7 @@ test "[edge] - [deflate decoder]: the fast loop reads nothing past its input at 
     tables.lit[1024] = LIT_RESULTS['A'] + (LIT_TABLEBITS << 8) + LIT_TABLEBITS;
     tables.dist[0] = (256 << 16) | EXCEPTIONAL | SUBTABLE | (7 << 8) | DIST_TABLEBITS;
     tables.dist[256] = DIST_RESULTS[29] + (7 << 8) + 7;
-    const h: Huff = .{ .lit = &tables.lit, .dist = &tables.dist, .lit_mask = 2047 };
+    const h: Huff = .{ .lit = &tables.lit, .dist = &tables.dist, .lit_bits = LIT_TABLEBITS };
     const widest = struct {
         const BITS = 2 * LIT_TABLEBITS + 48;
 
@@ -1770,7 +1748,7 @@ test "[edge] - [deflate decoder]: lookahead retains unread bits after a maximum-
     var k: usize = 1;
     while (k < 2048) : (k += 2) tables.lit[k] = LIT_RESULTS[256] + (1 << 8) + 1;
     for (decoder.buffer[0..WINDOW], 0..) |*byte, i| byte.* = @truncate(i * 73 + i / 256);
-    const h: Huff = .{ .lit = &tables.lit, .dist = &tables.dist, .lit_mask = 2047 };
+    const h: Huff = .{ .lit = &tables.lit, .dist = &tables.dist, .lit_bits = LIT_TABLEBITS };
     for ([_]u32{ 10, 11 }) |literal_width| {
         const literal = LIT_RESULTS['A'] + (literal_width << 8) + literal_width;
         tables.lit[512] = if (literal_width == 10) literal else UNUSED;

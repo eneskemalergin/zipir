@@ -38,9 +38,9 @@ def mib(b):
 
 # zipir's fixed workspace per operation, as the API reference (wiki/API.md, Workspaces) states it, in bytes; the CLI
 # compresses BGZF with bgzf.Compressor and decodes each format with its Decompressor
-WORKSPACE = {"compress": {"gzip": 428_632, "zlib": 428_632, "deflate": 428_624, "bgzf": 657_552, "zstd": 5_013_952,
+WORKSPACE = {"compress": {"gzip": 428_624, "zlib": 428_624, "deflate": 428_616, "bgzf": 657_544, "zstd": 5_013_952,
                           "lz4": 427_072, "snappy": 427_776},
-             "decompress": {"gzip": 175_296, "zlib": 175_288, "deflate": 175_280, "bgzf": 175_648, "zstd": 8_939_904,
+             "decompress": {"gzip": 175_296, "zlib": 175_288, "deflate": 175_280, "bgzf": 175_640, "zstd": 8_939_904,
                             "lz4": 174_432, "snappy": 146_240}}
 
 

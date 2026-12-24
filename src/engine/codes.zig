@@ -1,5 +1,4 @@
-//! What DEFLATE's decoder and encoder share (RFC 1951). `buildCodes` in `.symbols` mode also accepts an incomplete
-//! code of at most one symbol, as distance codes may be.
+//! What DEFLATE's decoder and encoder share (RFC 1951). `buildCodes` accepts complete codes only.
 
 pub const CLEN_ORDER = [_]u8{ 16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15 };
 pub const LEN_EXTRA = [_]u4{ 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0 };
@@ -24,7 +23,7 @@ pub fn bitReverse(code: u16, n: u4) u16 {
     return @bitReverse(code) >> @intCast(16 - @as(u16, n));
 }
 
-pub fn buildCodes(lens: []const u4, codes: []u16, kind: enum { codes, symbols }) !void {
+pub fn buildCodes(lens: []const u4, codes: []u16) !void {
     var bl_count: [16]u16 = @splat(0);
     for (lens) |code_len| {
         if (code_len != 0) bl_count[code_len] += 1;
@@ -39,11 +38,7 @@ pub fn buildCodes(lens: []const u4, codes: []u16, kind: enum { codes, symbols })
         if (left < 0) return error.BadHuffman;
         next_code[code_len] = @intCast(code & 0xffff);
     }
-    if (left != 0) {
-        var symbols: usize = 0;
-        for (bl_count[1..]) |count| symbols += count;
-        if (kind == .codes or (symbols != 0 and !(symbols == 1 and bl_count[1] == 1))) return error.BadHuffman;
-    }
+    if (left != 0) return error.BadHuffman;
     for (lens, codes) |len, *c| {
         if (len == 0) {
             c.* = 0;

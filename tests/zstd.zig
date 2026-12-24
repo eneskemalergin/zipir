@@ -1042,7 +1042,7 @@ test "[property] - [zstd]: the slice decoder and the reader agree on every trunc
     try support.expectSliceDecoderPropertyScaled(zstd);
 }
 
-test "[property] - [zstd]: any bit flipped in a checksummed frame fails or decodes the same bytes" {
+test "[fuzz] - [zstd]: any bit flipped in a checksummed frame fails or decodes the same bytes" {
     const allocator = std.testing.allocator;
     const stream = CORPUS[4][0];
     const plain = CORPUS[4][1];

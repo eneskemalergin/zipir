@@ -359,19 +359,12 @@ fn isBgzf(reader: *std.Io.Reader) !bool {
         error.ReadFailed => return err,
     };
     if (fixed[3] & 4 == 0) return false;
-    const header_len = 12 + @as(usize, std.mem.readInt(u16, fixed[10..12], .little));
-    if (header_len > reader.buffer.len) return false;
-    const header = reader.peek(header_len) catch |err| switch (err) {
-        error.EndOfStream => return false,
+    const head_len = @min(reader.buffer.len, 12 + @as(usize, std.mem.readInt(u16, fixed[10..12], .little)));
+    const head = reader.peek(head_len) catch |err| switch (err) {
+        error.EndOfStream => reader.buffered(),
         error.ReadFailed => return err,
     };
-    var i: usize = 12;
-    while (i + 4 <= header.len) {
-        const len = std.mem.readInt(u16, header[i + 2 ..][0..2], .little);
-        if (header[i] == 'B' and header[i + 1] == 'C' and len == 2) return true;
-        i += 4 + len;
-    }
-    return false;
+    return (zipir.bgzf.blockSize(head) catch null) != null;
 }
 
 fn bgzfIndex(io: std.Io, allocator: std.mem.Allocator, args: []const [:0]const u8, messages: *Messages) !u8 {

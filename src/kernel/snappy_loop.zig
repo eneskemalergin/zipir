@@ -2,18 +2,19 @@
 //! the history, and returns whether it did. `false` names no fault: the caller then decodes the block again, exactly.
 //! The buffers must not overlap; nothing outside them is read or written; `output` past `size` is unspecified, and all
 //! of it after `false`. What bounds a Snappy decoder is the way from one tag to the next. So `build` reads every byte
-//! of a window as if a copy started there, before anyone knows which bytes are tags, and `walk` then steps from copy
-//! to copy with one load each, taking the short literal after a copy along. An offset of 0 in the index stops the walk:
-//! at literals, at copies with a four-byte offset, and at the window's end. So does a copy that reads what is not
-//! written yet, its own bytes or the literal before it, and one too long for the current `Width`. Those are decoded one
-//! at a time. The last input is decoded from `front`, padded with bytes that stop the walk, and the last output into
-//! `back`, so neither end needs a loop of its own. `copyExact` copies between ranges that do not overlap.
+//! of a span as if a copy started there, before anyone knows which bytes are tags, and `walk` then steps from copy to
+//! copy with one load each, taking the short literal after a copy along. An offset of 0 in the index stops the walk: at
+//! literals, at copies with a four-byte offset, and at the span's end. So does a copy that reads what is not written
+//! yet, its own bytes or the literal before it, and one too long for the current `Width`. Those are decoded one at a
+//! time. The last input is decoded from `front`, padded with bytes that stop the walk, and the last output into `back`,
+//! so neither end needs a loop of its own. `copyExact` copies between ranges that do not overlap.
 
 const std = @import("std");
 const builtin = @import("builtin");
 const options = @import("kernel_options");
 const cpu = @import("cpu.zig");
 const shuffle = @import("shuffle.zig").shuffle;
+const SHUFFLE = @import("shuffle.zig").NATIVE;
 
 extern fn zipir_snappy_loop_x86_avx2_run([*]const u8, usize, [*]u8, usize, usize) callconv(.c) bool;
 
@@ -22,7 +23,7 @@ pub fn run(input: []const u8, output: []u8, size: usize) bool {
     return zipir_snappy_loop_x86_avx2_run(input.ptr, input.len, output.ptr, output.len, size);
 }
 
-const WINDOW = 512;
+const SPAN = 512;
 const STEP_MAX = 64;
 const INPUT_ROOM = 128;
 const OUTPUT_ROOM = 256;
@@ -35,27 +36,27 @@ const Bytes16 = @Vector(16, u8);
 const Bytes32 = @Vector(32, u8);
 
 const Index = struct {
-    step: [WINDOW + STEP_MAX]u8 align(64),
-    length: [WINDOW + STEP_MAX]u8 align(64),
-    literal: [WINDOW + STEP_MAX]u8 align(64),
-    offset: [WINDOW + STEP_MAX]u16 align(64),
+    step: [SPAN + STEP_MAX]u8 align(64),
+    length: [SPAN + STEP_MAX]u8 align(64),
+    literal: [SPAN + STEP_MAX]u8 align(64),
+    offset: [SPAN + STEP_MAX]u16 align(64),
 };
 
 pub fn decode(input: []const u8, output: []u8, size: usize) bool {
     var index: Index = undefined;
-    var front: [WINDOW + 2 * INPUT_ROOM]u8 = undefined;
+    var front: [SPAN + 2 * INPUT_ROOM]u8 = undefined;
     var back: [HISTORY + 2 * OUTPUT_ROOM]u8 = undefined;
     var block: Block = .init(input, output, size);
     var width: Width = .{};
     while (block.rest != 0) {
         if (passed(block.place.out, block.out_end)) return false;
-        if (block.rest < WINDOW + INPUT_ROOM and !block.in_front) block.moveInput(&front);
+        if (block.rest < SPAN + INPUT_ROOM and !block.in_front) block.moveInput(&front);
         if (block.in[0] & 3 == 0) {
             if (!block.leadingLiteral()) return false;
             continue;
         }
-        const count = @min(WINDOW, (block.rest + 32) & ~@as(usize, 31));
-        if (!block.in_front) prefetch(block.in + WINDOW);
+        const count = @min(SPAN, (block.rest + 32) & ~@as(usize, 31));
+        if (!block.in_front) prefetch(block.in + SPAN);
         build(&index, block.in, count);
         @memset(index.offset[count..][0..STEP_MAX], 0);
         @memset(index.length[count..][0..STEP_MAX], 1);
@@ -122,7 +123,7 @@ const Block = struct {
         };
     }
 
-    inline fn moveInput(self: *Block, front: *[WINDOW + 2 * INPUT_ROOM]u8) void {
+    inline fn moveInput(self: *Block, front: *[SPAN + 2 * INPUT_ROOM]u8) void {
         copyExact(front, self.in, self.rest);
         @memset(front[self.rest..][0..INPUT_ROOM], 0xff);
         self.in = front;
@@ -290,7 +291,7 @@ inline fn passed(out: [*]const u8, end: [*]const u8) bool {
 }
 
 inline fn prefetch(from: [*]const u8) void {
-    inline for (1..WINDOW / 64 + 1) |line| @prefetch(@as(*const u8, @ptrFromInt(@intFromPtr(from) + 64 * line)), .{});
+    inline for (1..SPAN / 64 + 1) |line| @prefetch(@as(*const u8, @ptrFromInt(@intFromPtr(from) + 64 * line)), .{});
 }
 
 inline fn walk(
@@ -404,10 +405,9 @@ noinline fn build(index: *Index, in: [*]const u8, count: usize) void {
 
 const INTERLEAVE: [64]i32 = blk: {
     var mask: [64]i32 = undefined;
-    const low = @intFromBool(builtin.cpu.arch.endian() == .big);
     for (0..32) |i| {
-        mask[2 * i + low] = i;
-        mask[2 * i + 1 - low] = ~@as(i32, i);
+        mask[2 * i] = i;
+        mask[2 * i + 1] = ~@as(i32, i);
     }
     break :blk mask;
 };
@@ -432,8 +432,6 @@ const REPEAT: Repeat = blk: {
 };
 
 const NATIVE = options.kernel_backend != .portable and builtin.zig_backend == .stage2_llvm;
-
-const SHUFFLE = @import("shuffle.zig").NATIVE;
 
 const Pattern = struct {
     bytes: Bytes16,
@@ -461,12 +459,11 @@ const Pattern = struct {
 };
 
 inline fn repeated(from: [*]const u8, offset: usize) Bytes16 {
-    const native = builtin.cpu.arch.endian();
     const word: u64 = switch (offset) {
         1 => from[0] * @as(u64, 0x0101_0101_0101_0101),
-        2 => std.mem.readInt(u16, from[0..2], native) * @as(u64, 0x0001_0001_0001_0001),
-        4 => std.mem.readInt(u32, from[0..4], native) * @as(u64, 0x0000_0001_0000_0001),
-        8 => std.mem.readInt(u64, from[0..8], native),
+        2 => std.mem.readInt(u16, from[0..2], .little) * @as(u64, 0x0001_0001_0001_0001),
+        4 => std.mem.readInt(u32, from[0..4], .little) * @as(u64, 0x0000_0001_0000_0001),
+        8 => std.mem.readInt(u64, from[0..8], .little),
         else => return from[0..16].*,
     };
     return @bitCast(@as(@Vector(2, u64), @splat(word)));
