@@ -201,7 +201,7 @@ def memory_block(rows, fmt):
         if r["fmt"] == fmt and r["part"] == "lanes" and r["shape"] not in ag.INCOMPRESSIBLE and r["rss"]:
             key = r["level"] if r["op"] == "compress" else "decode"
             by[r["tool"]][key].append(r)
-    return {"budget": ag.DEFLATE_BUDGET if fmt in ag.DEFLATE_FORMATS else None,
+    return {"budget": ag.BUDGET if fmt in ag.BUDGET_FORMATS else None,
             "rows": [{"tool": t, "levels": {lv: {"rss": stat([r["rss"] for r in rs], 0), "rss_net": stat([ag.rss_net(r) for r in rs], 0)}
                                             for lv, rs in sorted(v.items())}} for t, v in sorted(by.items())]}
 

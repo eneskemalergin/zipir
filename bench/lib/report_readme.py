@@ -116,8 +116,14 @@ def preset_groups(codecs):
 
 
 def budgeted(codecs):
-    """The codecs that share the DEFLATE formats' memory budget, and the others."""
+    """The codecs held to the memory budget, and the others."""
     return [c for c in codecs if c["memory"]["budget"]], [c for c in codecs if not c["memory"]["budget"]]
+
+
+def budget_words(codecs):
+    """The codecs held to the memory budget, in words: "every format but zstd"."""
+    others = [c["name"] for c in budgeted(codecs)[1]]
+    return "every format" + (f" but {listed(others)}" if others else "")
 
 
 def eq_words(pairs):
@@ -151,6 +157,17 @@ def preset_sentence(cs, lead):
     return f"{lead}{label['even']} and {label['dense']} take {times} zipir's time against even and dense; " + "; ".join(said) + "."
 
 
+def compilers(run_text, label):
+    """The sentence on what built the C and C++ peers, from the run's `compiler` lines, or nothing where it has none."""
+    by = {}
+    for tool, compiler in re.findall(r"compiler (\S+): ((?:gcc|clang) [\d.]+)", run_text):
+        by.setdefault(compiler, []).append(label.get(tool, tool))
+    if not by:
+        return ""
+    return " Each C and C++ peer was built with the compiler that makes it faster: " + "; ".join(
+        f"{c} for {listed(sorted(dict.fromkeys(t)))}" for c, t in sorted(by.items())) + "."
+
+
 def decode_memory(c):
     """The fastest streaming decoder of a codec and its peak memory over zipir's, or None where none was timed."""
     d = c.get("decode")
@@ -179,13 +196,13 @@ def sentences(r):
             who = ", ".join(f"{r['tools'][d['tool']]} {x(d['time'])}" for _, d in g)
             parts.append(f"{TIME_WORD[s]} it in {names([c for c, _ in g])} ({who})")
     S["decode"] = ("Against each codec's fastest streaming decoder, zipir decodes " + ", and ".join(parts) + ", each its time over zipir's.") if parts else ""
-    dfl, others = budgeted(codecs)
+    held, others = budgeted(codecs)
     parts = []
-    if dfl:
-        zr = [c["presets"][p]["zipir"]["rss"]["median"] for c in dfl for p in PRESETS]
-        mult = [c["presets"][p]["memory"]["median"] for c in dfl for p in PRESETS] + [decode_memory(c)[1] for c in dfl if decode_memory(c)]
-        parts.append(f"in the DEFLATE formats zipir's whole process peaks at {span(zr, mib)} and the comparators' at {span(mult, lambda v: x(v, 1))} that, "
-                     "most of it their program and libraries")
+    if held:
+        zr = [c["presets"][p]["zipir"]["rss"]["median"] for c in held for p in PRESETS]
+        mult = [c["presets"][p]["memory"]["median"] for c in held for p in PRESETS] + [decode_memory(c)[1] for c in held if decode_memory(c)]
+        parts.append(f"in {budget_words(codecs)} zipir's whole process peaks at {span(zr, mib)} and the comparators' at {span(mult, lambda v: x(v, 1))} that, "
+                     "much of it their program and libraries")
     for c in others:
         zd = c["presets"]["dense"]
         parts.append(f"in {c['name']}, zipir dense peaks at {mib(zd['zipir']['rss']['median'])} and {zd['comparator']['label']} at {mib(zd['comparator_point']['rss']['median'])}")
@@ -269,7 +286,8 @@ def readme(r, here):
     m, codecs = r["meta"], r["codecs"]
     spread = m["batch_spread"]
     n_c = len(m["compressible"])
-    zebrac = re.search(r"zebrac: zebrac ([\d.]+)", (here / "run.tsv").read_text())[1]
+    run_text = (here / "run.tsv").read_text()
+    zebrac = re.search(r"zebrac: zebrac ([\d.]+)", run_text)[1]
     ladder = {s["shape"] for c in codecs for s in (c["scaling"] or [])}
     small = [c for c in codecs if c.get("items_summary")]
     sets = {row["set"] for c in small for row in c["items_summary"]["sets"]}
@@ -377,7 +395,7 @@ def readme(r, here):
     out.append("Peak resident memory of the whole process, its program and libraries included; nothing is subtracted. zipir allocates its fixed workspace before it reads any input and nothing after that; memory counts from the moment it is used, so a small input or a quick preset stays below the workspace's size.\n")
     out.append(picture("memory", n, "every tool's peak memory",
                        "Dot rows of each tool's peak memory in MiB, one dot per level, grouped by codec; zipir peaks at "
-                       f"{span([c['presets'][p]['zipir']['rss']['median'] for c in budgeted(codecs)[0] for p in PRESETS], mib)} in the DEFLATE formats.",
+                       f"{span([c['presets'][p]['zipir']['rss']['median'] for c in budgeted(codecs)[0] for p in PRESETS], mib)} in {budget_words(codecs)}.",
                        "Each filled dot is the peak at one compression level and the square the peak decoding, the median over the compressible shapes. "
                        "The numbers on the right are the largest compressing peak and the decoding peak, in MiB."))
     n += 1
@@ -448,7 +466,7 @@ def readme(r, here):
     out.append("- **Comparators.** Fixed per codec from this run: fast meets the streaming peer whose first timed level is fastest, even and dense the streaming peer whose sweet spot writes the least, at its middle and sweet-spot levels. A peer that holds the whole input (zflate) is shown but is never a comparator. libdeflate, which does so too, is timed in BGZF alone, inside bgzip, where a block is a whole input. Levels below a peer's first lane (zrip's negative levels, zlib-ng 0, which stores) are not timed.")
     out.append("- **Ratios.** Every time ratio is between two tools in the same batch, whose rounds interleave, so both share the load of that moment. Equal speed reads the comparator's levels beside zipir's preset in one batch, the shape's curve batch.")
     out.append(f"- **Timing.** Every command is first run once and its output decoded by the format's reference decoder and compared with the input. Then every subject of a batch runs in interleaved rounds ({r3['min']} to {r3['max']}, scaled to about 3 s a batch), beside a start-up twin, the same command on an empty input, whose median is subtracted. {100 * r3['share_at_min']:.0f}% of the rows at each peer's three lanes had {r3['min']} rounds, and {100 * r3['curve_share_at_min']:.0f}% of those in the curve batches.")
-    out.append("- **Peers.** The prime tier of [`tools/peers.tsv`](../../tools/peers.tsv), each engine once, at its three lanes and one level between each pair of lanes; every peer was built from the same commit and passed `tools/qualify.sh` at every level before it was timed.\n")
+    out.append("- **Peers.** The prime tier of [`tools/peers.tsv`](../../tools/peers.tsv), each engine once, at its three lanes and one level between each pair of lanes; every peer was built from the same commit and passed `tools/qualify.sh` at every level before it was timed." + compilers(run_text, r["tools"]) + "\n")
     out.append("## Limits\n")
     out.append("- One host and one core: other CPUs, and several threads, are not measured here.")
     out.append(f"- Other work ran beside the run. Ratios inside a batch hold; absolute speeds differ by {100 * spread['median']:.1f}% at the median between two batches of the same command and up to {100 * spread['p90']:.0f}% at the 90th percentile, so no claim here rests on an absolute speed.")

@@ -42,8 +42,6 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 PRESETS = ("fast", "even", "dense")
 PEER_SHAPES = ("triangle", "diamond", "cross", "hexagon", "triangle-down", "pentagon")  # a grey peer's own marker
-# zipir's memory budget for the DEFLATE formats: peak RSS below 2 MB, as the API reference states.
-BUDGET = {"gzip": 2_000_000, "zlib": 2_000_000, "deflate": 2_000_000, "bgzf": 2_000_000}
 W = 760  # a README shows a figure at the column's width: about 880 px on a wide screen, 380 px on a phone
 TEXT = 15  # every text's size: about 17 px in an 880 px column and 7.5 px in a 380 px one
 LINE = 22  # the height of a line of text at TEXT
@@ -864,7 +862,7 @@ def figure_memory(report, theme):
             dec = r["levels"].get("decode", {}).get("rss")
             rows.append({"label": name(report, r["tool"]), "role": role, "enc": enc, "dec": dec["median"] if q(dec) else None})
         rows.sort(key=lambda r: (r["role"] != "zipir", r["role"] != "comparator", max(r["enc"] + [r["dec"] or 0])))
-        groups.append((c["name"], rows, mv.get("budget") or BUDGET.get(c["id"])))
+        groups.append((c["name"], rows, mv.get("budget")))
     if not groups:
         return None
     svg = Svg(t, 0, "")
@@ -884,7 +882,7 @@ def figure_memory(report, theme):
     svg.line(x0, yend, x1, yend, t.axis)
     svg.text(x0, yend + 44, "peak resident memory, MiB, log scale", t.tick)
     svg.text(CW, 14, "MiB: most / decode", t.tick, anchor="end")
-    # the budget for a DEFLATE-format stream, over the codecs it applies to
+    # the memory budget, over the codecs it applies to
     for (hd, rs, b), (_, y) in zip(groups, heads):
         if b:
             bottom = max(yc for r, yc in placed if r in rs) + 13

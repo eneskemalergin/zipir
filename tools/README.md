@@ -18,7 +18,7 @@ tools/bench.sh              # matched timing, then the report
 
 The default everywhere is the _prime_ peers at their three _lane_ levels on the sanity and small files. That is the daily set. `--peers all --levels all --full` times every peer at every level on every file; it takes hours.
 
-The scripts need Zig 0.16.0 exactly, `cc`, `c++`, `make`, `cmake`, `nasm`, `cargo` with `rustc`, `curl`, `sha256sum`, `python3`, `jq`, `taskset`, and `zebrac`, and stop with the name of the one that is missing. They fetch the sources of the peers, a Go toolchain, and the corpus from the network. The peers take about 1 GB of disk, the whole corpus about 4 GB.
+The scripts need Zig 0.16.0 exactly, `gcc`, `g++`, `clang`, `clang++`, `make`, `cmake`, `nasm`, `cargo` with `rustc`, `curl`, `sha256sum`, `python3`, `jq`, `taskset`, and `zebrac`, and stop with the name of the one that is missing. They fetch the sources of the peers, a Go toolchain, and the corpus from the network. The peers take about 1 GB of disk, the whole corpus about 4 GB.
 
 ## Files
 
@@ -89,7 +89,7 @@ Versions are pinned in `common.sh`. Levels are on each tool's own scale.
 | `golang-snappy`      | 1.0.0         | snappy  | extended | 1       | 1, 1, 1                       | streaming   | Go golang/snappy, GOAMD64=v3                  |
 | `snap`               | 1.1.2         | snappy  | extended | 1       | 1, 1, 1                       | streaming   | Rust crate                                    |
 
-All peers run single-threaded. Every peer of a format decodes the same corpus file: Python zlib level 6 for zlib and raw DEFLATE, `bgzip -l 6` (htslib with host zlib) for BGZF, the `zstd-cli -T1` level 1, 3, and 19 files for zstd and the `lz4-cli` level 1 and 9 files for LZ4 (each level file is its own decode input), and the `snzip` file for Snappy. `std-zlib` only decodes, and the standard library has no raw DEFLATE or BGZF peer. The zlib-API C adapter (`c/zlib_adapter.c`) and the libdeflate adapter serve both zlib and raw DEFLATE: `-DZIPIR_RAW` selects raw DEFLATE at build time.
+All peers run single-threaded. Each C and C++ peer is built with GCC or with Clang, whichever makes it faster over its lane levels and reading together; `CLANG_BUILT` in `install.sh` names those that Clang builds, and `TOOL_COMPILER=gcc` or `clang` builds all with one, to compare the two. Every peer of a format decodes the same corpus file: Python zlib level 6 for zlib and raw DEFLATE, `bgzip -l 6` (htslib with host zlib) for BGZF, the `zstd-cli -T1` level 1, 3, and 19 files for zstd and the `lz4-cli` level 1 and 9 files for LZ4 (each level file is its own decode input), and the `snzip` file for Snappy. `std-zlib` only decodes, and the standard library has no raw DEFLATE or BGZF peer. The zlib-API C adapter (`c/zlib_adapter.c`) and the libdeflate adapter serve both zlib and raw DEFLATE: `-DZIPIR_RAW` selects raw DEFLATE at build time.
 
 The two `bgzip` peers are what bioinformatics users run: htslib's `bgzip` with one thread, built once with libdeflate (the usual distribution build) and once with zlib-ng in zlib-compatible mode. Both use htslib's default compiler flags; the codec libraries are built with native instructions like the other peers. `bgzip -l` takes 0 to 9; with libdeflate, htslib maps it to libdeflate levels (1, 5, 9 become 1, 6, 12). By default `bgzip` ends blocks at line breaks for text input; `zipir-bgzf` follows the same rule as the zipir CLI (line breaks unless the first 64 KiB contain a NUL byte).
 

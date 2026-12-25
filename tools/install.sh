@@ -15,6 +15,13 @@ ORACLES=(bgzip)
 # Peers of a later tier that corpus.sh and qualify.sh decode with, so every set needs them.
 REFERENCES=(zstd-cli lz4-cli snzip)
 ALL_TARGETS=("${PEER_TOOLS[@]}" "${ORACLES[@]}")
+# Every C and C++ program is built with GCC, but for the peers that Clang makes faster: over their lanes, writing and
+# reading together. TOOL_COMPILER=gcc or TOOL_COMPILER=clang builds them all with one, to compare the two.
+C_PEERS=(zlib-ng zlib-ng-zlib zlib-ng-deflate igzip libdeflate-gzip libdeflate-zlib libdeflate-deflate system-zlib
+    system-deflate bgzip-libdeflate bgzip-zlib-ng libzstd liblz4 aocl-lz4 google-snappy)
+CLANG_BUILT=(igzip libdeflate-gzip libdeflate-zlib libdeflate-deflate bgzip-libdeflate bgzip-zlib-ng libzstd aocl-lz4
+    google-snappy)
+CC=gcc CXX=g++
 
 usage() {
     printf '%s\n' \
@@ -27,7 +34,7 @@ usage() {
         '' \
         'Linux x86_64 only. Host gzip and pigz stay at /usr/bin. libdeflate, igzip, and zlib-ng' \
         'are native CLIs under ignored tools/.local/. TOOL_JOBS defaults to 2; KEEP_TOOL_WORK=1' \
-        'keeps the work directory.'
+        'keeps the work directory. TOOL_COMPILER=gcc or clang builds every C and C++ peer with that compiler.'
 }
 
 cleanup_extra() {
@@ -88,8 +95,22 @@ zig_source_mtime() {
     find "${sources[@]}" -type f -printf '%T@\n' | sort -n | tail -1 | cut -d. -f1
 }
 
+# Sets CC and CXX for NAME; cmake, make and configure read them from the environment.
+use_compiler() {
+    local choice=gcc
+    if [[ " ${C_PEERS[*]} " == *" $1 "* ]]; then
+        [[ " ${CLANG_BUILT[*]} " != *" $1 "* ]] || choice=clang
+        choice="${TOOL_COMPILER:-$choice}"
+    fi
+    case "$choice" in
+        gcc) export CC=gcc CXX=g++ ;;
+        clang) export CC=clang CXX=clang++ ;;
+        *) die "TOOL_COMPILER must be gcc or clang" ;;
+    esac
+}
+
 cc_version() {
-    cc --version | awk 'NR==1{print $1, $NF}'
+    printf '%s %s\n' "$CC" "$("$CC" "$([[ "$CC" == gcc ]] && printf -- -dumpfullversion || printf -- -dumpversion)")"
 }
 
 # Points tools/bin/NAME at TARGET; an empty TARGET removes the link.
@@ -167,6 +188,9 @@ check_target() {
     grep -Fqx "version"$'\t'"$version" "$INSTALLS_DIR/$name/$version/receipt.tsv" || return 1
     [[ -z "$backend" ]] || grep -Fqx "backend"$'\t'"$backend" "$INSTALLS_DIR/$name/$version/receipt.tsv" ||
         { printf 'stale: %s was not built with %s; run tools/install.sh %s\n' "$name" "$backend" "$name" >&2 && return 1; }
+    use_compiler "$name"
+    [[ " ${C_PEERS[*]} " != *" $name "* ]] || grep -q "^compiler"$'\t'"$CC " "$INSTALLS_DIR/$name/$version/receipt.tsv" ||
+        { printf 'stale: %s was not built with %s; run tools/install.sh %s\n' "$name" "$CC" "$name" >&2 && return 1; }
     case "$name" in
         gnu-gzip | pigz)
             path="$(tool_path "$name")"
@@ -323,10 +347,10 @@ build_go() {
 # Built without zlib, lzma, and lz4, so it links no host compression library.
 build_zstd_cli() {
     local source="$LOCAL_DIR/build/zstd-$ZSTD_VERSION/source"
-    require_command make cc
+    require_command make "$CC"
     fetch_source "$ZSTD_URL" "$ZSTD_SHA256" "$source"
     printf 'build: libzstd %s CLI (no zlib, lzma, or lz4)\n' "$ZSTD_VERSION"
-    make -C "$source/programs" -j"$TOOL_JOBS" zstd HAVE_ZLIB=0 HAVE_LZMA=0 HAVE_LZ4=0 \
+    make -B -C "$source/programs" -j"$TOOL_JOBS" zstd HAVE_ZLIB=0 HAVE_LZMA=0 HAVE_LZ4=0 \
         CFLAGS="-O3 -march=native" >/dev/null
     publish zstd-cli "$source/programs/zstd" "$ZSTD_URL" "$(cc_version)" \
         'Release;static-libzstd;no-zlib;no-lzma;no-lz4;march=native;streaming;ST'
@@ -335,12 +359,12 @@ build_zstd_cli() {
 # libzstd through its C API: the adapter links the static library built from the same source tree.
 build_libzstd_api() {
     local source="$LOCAL_DIR/build/zstd-$ZSTD_VERSION/source" build="$LOCAL_DIR/build/zstd-$ZSTD_VERSION/api"
-    require_command make cc
+    require_command make "$CC"
     fetch_source "$ZSTD_URL" "$ZSTD_SHA256" "$source"
     mkdir -p "$build"
     printf 'build: libzstd %s static library and API adapter\n' "$ZSTD_VERSION"
-    make -C "$source/lib" -j"$TOOL_JOBS" libzstd.a CFLAGS="-O3 -march=native" >/dev/null
-    cc -O3 -march=native -std=c11 -I"$source/lib" "$TOOLS_DIR/c/libzstd_adapter.c" \
+    make -B -C "$source/lib" -j"$TOOL_JOBS" libzstd.a CFLAGS="-O3 -march=native" >/dev/null
+    "$CC" -O3 -march=native -std=c11 -I"$source/lib" "$TOOLS_DIR/c/libzstd_adapter.c" \
         "$source/lib/libzstd.a" -o "$build/libzstd"
     publish libzstd "$build/libzstd" "$ZSTD_URL" "$(cc_version)" \
         'Release;static;libzstd-api;streaming;march=native;ST;content-checksum'
@@ -349,10 +373,10 @@ build_libzstd_api() {
 # liblz4's command-line tool: the lz4-cli peer, and the LZ4 reference of the corpus and of qualify.
 build_lz4_cli() {
     local source="$LOCAL_DIR/build/lz4-$LZ4_VERSION/source"
-    require_command make cc
+    require_command make "$CC"
     fetch_source "$LZ4_URL" "$LZ4_SHA256" "$source"
     printf 'build: liblz4 %s CLI (one thread)\n' "$LZ4_VERSION"
-    make -C "$source/programs" -j"$TOOL_JOBS" lz4 HAVE_MULTITHREAD=0 CFLAGS="-O3 -march=native" >/dev/null
+    make -B -C "$source/programs" -j"$TOOL_JOBS" lz4 HAVE_MULTITHREAD=0 CFLAGS="-O3 -march=native" >/dev/null
     publish lz4-cli "$source/programs/lz4" "$LZ4_URL" "$(cc_version)" \
         'Release;static-liblz4;march=native;streaming;ST'
 }
@@ -360,12 +384,12 @@ build_lz4_cli() {
 # liblz4 through its frame API: the adapter links the static library built from the same source tree.
 build_liblz4_api() {
     local source="$LOCAL_DIR/build/lz4-$LZ4_VERSION/source" build="$LOCAL_DIR/build/lz4-$LZ4_VERSION/api"
-    require_command make cc
+    require_command make "$CC"
     fetch_source "$LZ4_URL" "$LZ4_SHA256" "$source"
     mkdir -p "$build"
     printf 'build: liblz4 %s static library and API adapter\n' "$LZ4_VERSION"
-    make -C "$source/lib" -j"$TOOL_JOBS" liblz4.a CFLAGS="-O3 -march=native" >/dev/null
-    cc -O3 -march=native -std=c11 -I"$source/lib" "$TOOLS_DIR/c/liblz4_adapter.c" \
+    make -B -C "$source/lib" -j"$TOOL_JOBS" liblz4.a CFLAGS="-O3 -march=native" >/dev/null
+    "$CC" -O3 -march=native -std=c11 -I"$source/lib" "$TOOLS_DIR/c/liblz4_adapter.c" \
         "$source/lib/liblz4.a" -o "$build/liblz4"
     publish liblz4 "$build/liblz4" "$LZ4_URL" "$(cc_version)" \
         'Release;static;liblz4-frame-api;streaming;march=native;ST;content-checksum'
@@ -374,14 +398,14 @@ build_liblz4_api() {
 # AMD's copy of liblz4 in AOCL-Compression, through the same frame API and adapter as liblz4. Built without the library's
 # other codecs. Its frame functions exclude AMD's changes to the slow levels, which then run liblz4's code.
 build_aocl_lz4() {
-    local work="$WORK/aocl" option options=(-DLZ4_FRAME_FORMAT_SUPPORT=ON -DBUILD_STATIC_LIBS=ON -DENABLE_STRICT_WARNINGS=OFF)
-    require_command cc c++
+    local work="$WORK/$CC/aocl" option options=(-DLZ4_FRAME_FORMAT_SUPPORT=ON -DBUILD_STATIC_LIBS=ON -DENABLE_STRICT_WARNINGS=OFF)
+    require_command "$CC" "$CXX"
     for option in BZIP2 LZMA SNAPPY ZLIB ZSTD; do options+=("-DAOCL_EXCLUDE_$option=ON"); done
     fetch_source "$AOCL_URL" "$AOCL_SHA256" "$work/source"
     printf 'build: AOCL-Compression %s, LZ4 only, and API adapter\n' "$AOCL_VERSION"
     cmake_install "$work/source" "$work/build" "$work/prefix" -DCMAKE_C_FLAGS=-march=native \
         -DCMAKE_CXX_FLAGS=-march=native "${options[@]}"
-    cc -O3 -march=native -std=c11 -DZIPIR_AOCL -I"$work/prefix/include" "$TOOLS_DIR/c/liblz4_adapter.c" \
+    "$CC" -O3 -march=native -std=c11 -DZIPIR_AOCL -I"$work/prefix/include" "$TOOLS_DIR/c/liblz4_adapter.c" \
         "$work/prefix/lib/libaocl_compression.a" -o "$work/aocl-lz4"
     publish aocl-lz4 "$work/aocl-lz4" "$AOCL_URL" "$(cc_version)" \
         'Release;static;liblz4-frame-api;streaming;march=native;ST;content-checksum;no-threads'
@@ -389,9 +413,9 @@ build_aocl_lz4() {
 
 # Google's snappy as a static library, built once per run.
 build_snappy() {
-    local work="$WORK/snappy"
+    local work="$WORK/$CC/snappy"
     [[ -f "$work/prefix/lib/libsnappy.a" ]] && return 0
-    require_command c++
+    require_command "$CXX"
     fetch_source "$SNAPPY_URL" "$SNAPPY_SHA256" "$work/source"
     printf 'build: snappy %s static library\n' "$SNAPPY_VERSION"
     cmake_install "$work/source" "$work/build" "$work/prefix" -DCMAKE_CXX_FLAGS=-march=native \
@@ -400,10 +424,10 @@ build_snappy() {
 
 # Google's snappy through its own API. It has no framing, so the adapter writes and reads that.
 build_google_snappy() {
-    local work="$WORK/snappy"
+    local work="$WORK/$CC/snappy"
     build_snappy
     printf 'build: snappy %s API adapter\n' "$SNAPPY_VERSION"
-    c++ -O3 -march=native -std=c++17 -I"$work/prefix/include" "$TOOLS_DIR/c/google_snappy_adapter.cc" \
+    "$CXX" -O3 -march=native -std=c++17 -I"$work/prefix/include" "$TOOLS_DIR/c/google_snappy_adapter.cc" \
         "$work/prefix/lib/libsnappy.a" -o "$work/google-snappy"
     publish google-snappy "$work/google-snappy" "$SNAPPY_URL" "$(cc_version)" \
         'Release;static;snappy-api;framed-by-adapter;streaming;march=native;ST'
@@ -412,14 +436,14 @@ build_google_snappy() {
 # snzip over Google's snappy, which has no framing of its own: the snzip peer, and the Snappy reference of the corpus
 # and of qualify. The library is linked statically, and built without run-time type information, as its own CMake does.
 build_snzip() {
-    local work="$WORK/snzip"
-    require_command make cc c++
+    local work="$WORK/$CC/snzip"
+    require_command make "$CC" "$CXX"
     build_snappy
     fetch_source "$SNZIP_URL" "$SNZIP_SHA256" "$work/source"
     printf 'build: snzip %s over snappy %s\n' "$SNZIP_VERSION" "$SNAPPY_VERSION"
     (
         cd "$work/source"
-        ./configure --with-snappy="$WORK/snappy/prefix" --with-static-snappy CFLAGS="-O3 -march=native" \
+        ./configure --with-snappy="$WORK/$CC/snappy/prefix" --with-static-snappy CFLAGS="-O3 -march=native" \
             CXXFLAGS="-O3 -march=native -fno-rtti" >/dev/null
         make -j"$TOOL_JOBS" >/dev/null
     )
@@ -429,7 +453,7 @@ build_snzip() {
 
 # libdeflate static library plus its gzip CLI, built once per run.
 build_libdeflate() {
-    local work="$WORK/libdeflate"
+    local work="$WORK/$CC/libdeflate"
     [[ -x "$work/prefix/bin/libdeflate-gzip" ]] && return 0
     fetch_source "$LIBDEFLATE_URL" "$LIBDEFLATE_SHA256" "$work/source"
     printf 'build: libdeflate %s static library and gzip CLI\n' "$LIBDEFLATE_VERSION"
@@ -441,7 +465,7 @@ build_libdeflate() {
 
 # zlib-ng configured for its minigzip CLI (cli), its native zlib API (api), or zlib compatibility (compat).
 build_zlib_ng_prefix() {
-    local kind="$1" work="$WORK/zlib-ng"
+    local kind="$1" work="$WORK/$CC/zlib-ng"
     fetch_source "$ZLIB_NG_URL" "$ZLIB_NG_SHA256" "$work/source"
     printf 'build: zlib-ng %s (%s)\n' "$ZLIB_NG_VERSION" "$kind"
     if [[ "$kind" == compat ]]; then
@@ -496,32 +520,32 @@ build_target() {
                 "host-native;ST;$([[ "$name" == pigz ]] && printf -- '-p1;')-n"
             ;;
         system-zlib | system-deflate)
-            require_command cc
+            require_command "$CC"
             mkdir -p "$WORK/$name"
-            cc -O3 -DNDEBUG -march=native -std=c11 "${raw[@]}" \
+            "$CC" -O3 -DNDEBUG -march=native -std=c11 "${raw[@]}" \
                 "$TOOLS_DIR/c/zlib_adapter.c" -lz -o "$WORK/$name/$name"
             publish "$name" "$WORK/$name/$name" 'host system libz' "$(cc_version)" \
                 "Release;dynamic;zlib-api;${name#system-};ST;march=native"
             ;;
         libdeflate-gzip)
             build_libdeflate
-            publish "$name" "$WORK/libdeflate/prefix/bin/libdeflate-gzip" "$LIBDEFLATE_URL" \
-                "cmake $(cmake --version | awk 'NR==1{print $3}')" 'Release;static;gzip-cli;ST;march=native;native-cli'
+            publish "$name" "$WORK/$CC/libdeflate/prefix/bin/libdeflate-gzip" "$LIBDEFLATE_URL" \
+                "$(cc_version)" 'Release;static;gzip-cli;ST;march=native;native-cli'
             ;;
         libdeflate-zlib | libdeflate-deflate)
-            require_command cc
+            require_command "$CC"
             build_libdeflate
-            work="$WORK/libdeflate"
+            work="$WORK/$CC/libdeflate"
             lib="$(find "$work/prefix" -type f -name 'libdeflate.a' -print -quit)"
             [[ -n "$lib" ]] || die "libdeflate static library missing after install"
-            cc -O3 -DNDEBUG -march=native -std=c11 -I"$work/prefix/include" "${raw[@]}" \
+            "$CC" -O3 -DNDEBUG -march=native -std=c11 -I"$work/prefix/include" "${raw[@]}" \
                 "$TOOLS_DIR/c/libdeflate_zlib_adapter.c" "$lib" -o "$work/$name"
-            publish "$name" "$work/$name" "$LIBDEFLATE_URL" "cc $(cc_version)" \
+            publish "$name" "$work/$name" "$LIBDEFLATE_URL" "$(cc_version)" \
                 "Release;static;$name;full-buffer;known-output-size;ST;march=native"
             ;;
         igzip)
             require_command nasm
-            work="$WORK/isal"
+            work="$WORK/$CC/isal"
             fetch_source "$ISAL_URL" "$ISAL_SHA256" "$work/source"
             printf 'build: ISA-L %s igzip CLI (static, no shim, no -T)\n' "$ISAL_VERSION"
             cmake_install "$work/source" "$work/build" "$work/prefix" \
@@ -529,28 +553,28 @@ build_target() {
                 -DBUILD_SHARED_LIBS=OFF -DISAL_BUILD_TESTS=OFF -DISAL_BUILD_PERF_TESTS=OFF \
                 -DISAL_BUILD_FUZZ_TESTS=OFF -DISAL_BUILD_ISAL_SHIM=OFF -DISAL_BUILD_IGZIP_CLI=ON
             publish "$name" "$work/prefix/bin/igzip" "$ISAL_URL" \
-                "cmake $(cmake --version | awk 'NR==1{print $3}'); nasm $(nasm -v | awk '{print $3}')" \
+                "$(cc_version); nasm $(nasm -v | awk '{print $3}')" \
                 'Release;static;igzip-cli;ST;no-shim;march=native;native-cli'
             ;;
         zlib-ng)
             build_zlib_ng_prefix cli
-            publish "$name" "$WORK/zlib-ng/prefix-cli/bin/minigzip" "$ZLIB_NG_URL" \
-                "cmake $(cmake --version | awk 'NR==1{print $3}')" 'Release;static;minigzip;ST;WITH_NATIVE_INSTRUCTIONS;native-cli'
+            publish "$name" "$WORK/$CC/zlib-ng/prefix-cli/bin/minigzip" "$ZLIB_NG_URL" \
+                "$(cc_version)" 'Release;static;minigzip;ST;WITH_NATIVE_INSTRUCTIONS;native-cli'
             ;;
         zlib-ng-zlib | zlib-ng-deflate)
-            require_command cc
+            require_command "$CC"
             build_zlib_ng_prefix api
-            work="$WORK/zlib-ng"
+            work="$WORK/$CC/zlib-ng"
             lib="$(find "$work/prefix-api" -type f \( -name 'libz-ng.a' -o -name 'libz.a' \) -print -quit)"
             [[ -n "$lib" ]] || die "zlib-ng native static library missing after install"
-            cc -O3 -DNDEBUG -march=native -std=c11 -DZIPIR_ZLIB_NG_NATIVE "${raw[@]}" \
+            "$CC" -O3 -DNDEBUG -march=native -std=c11 -DZIPIR_ZLIB_NG_NATIVE "${raw[@]}" \
                 -I"$work/prefix-api/include" "$TOOLS_DIR/c/zlib_adapter.c" "$lib" -o "$work/$name"
             publish "$name" "$work/$name" "$ZLIB_NG_URL" "$(cc_version)" \
                 'Release;static;zlib-ng-native-api;WITH_NATIVE_INSTRUCTIONS;default-strategies;ST;march=native'
             ;;
         bgzip)
-            require_command make cc
-            work="$WORK/htslib"
+            require_command make "$CC"
+            work="$WORK/$CC/htslib"
             fetch_source "$HTSLIB_URL" "$HTSLIB_SHA256" "$work/source"
             printf 'build: htslib %s bgzip (static libhts, host libz, no libdeflate)\n' "$HTSLIB_VERSION"
             # configure links libdeflate whenever its headers are installed; that would make
@@ -564,14 +588,14 @@ build_target() {
                 'configure;static-libhts;host-libz;no-libdeflate;no-bz2;no-lzma;no-libcurl;ST'
             ;;
         bgzip-libdeflate | bgzip-zlib-ng)
-            require_command make cc
+            require_command make "$CC"
             local backend cppflags ldflags configure_lib
             if [[ "$name" == bgzip-libdeflate ]]; then
                 build_libdeflate
-                backend="$WORK/libdeflate/prefix" configure_lib=--with-libdeflate
+                backend="$WORK/$CC/libdeflate/prefix" configure_lib=--with-libdeflate
             else
                 build_zlib_ng_prefix compat
-                backend="$WORK/zlib-ng/prefix-compat" configure_lib=--without-libdeflate
+                backend="$WORK/$CC/zlib-ng/prefix-compat" configure_lib=--without-libdeflate
             fi
             # Only static archives are installed in the backend prefix, so the linker takes them.
             cppflags="-I$backend/include" ldflags="-L$backend/lib -L$backend/lib64"
@@ -597,6 +621,7 @@ install_target() {
         link_bin "$name" "$(bin_target "$name")"
     else
         make_work tools
+        use_compiler "$name"
         build_target "$name"
     fi
     check_target "$name"

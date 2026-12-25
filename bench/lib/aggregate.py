@@ -20,9 +20,9 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 from paths import PEERS  # noqa: E402
 
-DEFLATE_BUDGET = 2_000_000  # peak RSS below 2 MB, as the API reference states
-DEFLATE_FORMATS = ("gzip", "zlib", "deflate", "bgzf")  # one engine with four framings: the budget is theirs
 FORMATS = ("gzip", "zlib", "deflate", "bgzf", "zstd", "lz4", "snappy")
+BUDGET = 2_000_000  # peak RSS below 2 MB in every format but zstd, whose frames bring their window (wiki, Formats and limits)
+BUDGET_FORMATS = tuple(f for f in FORMATS if f != "zstd")
 TITLE = {"gzip": "gzip", "zlib": "zlib", "deflate": "raw DEFLATE", "bgzf": "BGZF", "zstd": "zstd", "lz4": "LZ4",
          "snappy": "Snappy"}
 PRESETS = ("fast", "even", "dense")

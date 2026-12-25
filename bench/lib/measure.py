@@ -926,7 +926,8 @@ def run(name, spec, groups, cpu, jobs, zipir=None, sentinels=(), resume=None, ch
         + (f"zipir adapters: {zipir[3]} (the records adapters, for small items)\n" if zipir else "")
         + (f"sentinels: {len(sentinels)} stored peer subjects measured again\n" if sentinels else "")
         + "".join(f"tool {t}: {shown(Path(os.path.realpath(build.BIN / t)))} {build.stamp(Path(os.path.realpath(build.BIN / t)))}\n"
-                  for t in tools))
+                  for t in tools)
+        + "".join(f"compiler {t}: {c}\n" for t in tools if (c := installed_receipt(os.path.realpath(build.BIN / t)).get("compiler"))))
     # Where the tool definitions came from, and every input by content, so inputs built again by build.py can be
     # compared with what was timed.
     tools_head = subprocess.run(["git", "-C", str(ROOT), "rev-parse", "--short=12", "HEAD"],
@@ -986,6 +987,12 @@ def same_build_sources(commit, head):
     return r.returncode == 0
 
 
+def installed_receipt(binary):
+    """What tools/install.sh wrote down about a tool: {key: value} of the receipt beside its bin folder, or {}."""
+    receipt = Path(binary).resolve().parent.parent / "receipt.tsv"
+    return dict(l.split("\t", 1) for l in receipt.read_text().splitlines() if "\t" in l) if receipt.exists() else {}
+
+
 def require_qualified(groups):
     """Every peer a published run times must hold a passing tools/qualify.sh receipt of the current schema for its
     current binary, made on every category of the qualify corpus and at least its sanity and small classes (as
@@ -1030,9 +1037,7 @@ def require_qualified(groups):
         if n["records"] and rec.get("records") != "pass":
             problems.append(f"{tool}: its records mode was not qualified")
         binary = rec.get("binary", "").split(" ")[0]
-        installed = Path(binary).resolve().parent.parent / "receipt.tsv" if binary else None
-        inst = (dict(l.split("\t", 1) for l in installed.read_text().splitlines() if "\t" in l)
-                if installed and installed.exists() else {})
+        inst = installed_receipt(binary) if binary else {}
         if inst.get("suite_dirty") != "false" or not same_build_sources(inst.get("suite_commit", ""), head):
             problems.append(f"{tool}: installed from {inst.get('suite_commit', 'an unknown commit')[:12]}"
                             f"{' (dirty)' if inst.get('suite_dirty') == 'true' else ''}, whose build sources differ from {head[:12]}'s: "
