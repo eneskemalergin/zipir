@@ -34,7 +34,7 @@ import build as corpus  # noqa: E402
 import store  # noqa: E402
 from paths import DATA  # noqa: E402
 
-STARTUP_SHARE = 0.5   # an item batch whose start-up twin is this share of a tool's wall time or more is flagged
+STARTUP_SHARE = 0.5   # a small timing whose start-up twin is this share of its wall time or more is flagged
 NOISY_IQR = 0.5       # and one whose interquartile range is this share of its median or more
 
 
@@ -57,6 +57,13 @@ def label(tool, level):
 def stat(xs, digits=4):
     s = ag.spread(xs)
     return {k: round(v, digits) for k, v in s.items()} if s else None
+
+
+def flags(r):
+    """Why a small timing says too little: no net time, mostly start-up, or rounds far apart. Empty when it is sound."""
+    return [f for f, on in (("unusable", ag.net_wall(r) is None),
+                            ("start-up", r["twin_wall"] is not None and bool(r["wall"]) and r["twin_wall"] >= STARTUP_SHARE * r["wall"]),
+                            ("noisy", (ag.iqr_share(r) or 0) >= NOISY_IQR)) if on]
 
 
 def pair_standing(ratio, noise):
@@ -258,7 +265,7 @@ def frontier_block(rows, fmt):
 def scaling_block(rows, fmt):
     """The size ladder, one batch per rung: per shape, operation and lane, zipir against the anchor timed with it, as
     the anchor's net time over zipir's at each rung (the comparison the run supports), with each tool's net wall MB/s
-    and peak memory beside it as context (absolute speeds move with the run's batch spread)."""
+    and peak memory beside it as context (absolute speeds move with the run's batch spread). A flagged pair gives no point."""
     by = defaultdict(list)
     for r in rows:
         if r["fmt"] == fmt and r["part"] == "ladder" and ag.net_wall(r):
@@ -269,7 +276,7 @@ def scaling_block(rows, fmt):
         if not z:
             continue
         for r in rs:
-            if r is z:
+            if r is z or flags(r) or flags(z):
                 continue
             series[(z["shape"], z["op"], ag.batch_lane(b), r["tool"], r["level"], z["level"])].append((z, r))
     out = []
@@ -319,14 +326,11 @@ def items_block(rows, fmt, items_of):
 
         def entry(r):
             net = ag.net_wall(r)
-            flags = [f for f, on in (("unusable", net is None),
-                                     ("start-up", r["twin_wall"] is not None and bool(r["wall"]) and r["twin_wall"] >= STARTUP_SHARE * r["wall"]),
-                                     ("noisy", (ag.iqr_share(r) or 0) >= NOISY_IQR)) if on]
             ratio = ((r["plain_bytes"] - framing) / (r["out_bytes"] - framing)
                      if r["op"] == "compress-records" and r["out_bytes"] and r["out_bytes"] > framing else None)
             return {"tool": r["tool"], "level": r["level"], "ns_per_item": round(net / n, 1) if net else None,
                     "ns_per_item_raw": round(r["wall"] / n, 1) if r["wall"] else None,
-                    "ratio": round(ratio, 4) if ratio else None, "flags": flags}
+                    "ratio": round(ratio, 4) if ratio else None, "flags": flags(r)}
         z = next((r for r in rs if r["tool"].startswith("zipir-")), None)
         ze = entry(z) if z else None
         peers = []
@@ -384,6 +388,18 @@ def provenance_cpu(run):
         if line.startswith("host: "):
             return line[len("host: "):].split(";", 1)[0].strip()
     raise SystemExit(f"{run}: no host line in its provenance")
+
+
+def count_peaks(rows, run):
+    """Put the peaks of the run's peaks.tsv, which are exact, in place of zebrac's, which are rounded (peaks.py)."""
+    path = DATA / "results" / run / "peaks.tsv"
+    if not path.exists():
+        raise SystemExit(f"{run} has no peaks.tsv; count its memory first: python3 -I bench/lib/peaks.py {run}")
+    peaks = {(p["tool"], p["op"], p["level"], p["input"]): int(p["peak_bytes"]) for p in corpus.read_tsv(path)}
+    for r in rows:
+        whole = r["op"] == "decompress"
+        empty = f"empty/{r['fmt']}.{corpus.EXT[r['fmt']]}" if whole else "empty/plain"
+        r["rss"], r["twin_rss"] = (peaks[r["tool"], r["op"], r["level"], path] for path in (r["input"], empty))
 
 
 def measured_rows(rows, cpu, items_of):
@@ -502,6 +518,7 @@ def main():
         rows = ag.run_rows(db, a.run)
         if not rows:
             raise SystemExit(f"the store holds no rows of run {a.run}")
+        count_peaks(rows, a.run)
         table = measured_rows(rows, provenance_cpu(a.run), items_index())
         out.with_name("measurements.tsv").write_text("\t".join(MEASURED) + "\n" + "".join("\t".join(map(str, r)) + "\n" for r in table))
         out.with_name("run.tsv").write_text("field\tvalue\n" + "".join(f"{k}\t{v}\n" for k, v in run_lines(a.run)))

@@ -670,8 +670,8 @@ def figure_presets(report, c, theme):
             gy0, gy1 = min(m[1] for m in g), max(m[1] for m in g)
             found = None
             iw = (CW - mr) - ml
-            for pad in (90, 70, 55, 40, 30):
-                for ih in (300, 360, 420):
+            for pad in (90, 70, 55, 40, 30, 20):
+                for ih in (300, 360, 420, 480, 540):
                     fx0, fx1, fy0, fy1 = gx0 - pad, gx1 + pad, gy0 - pad, gy1 + pad
                     want = (fx1 - fx0) * ih / iw
                     if fy1 - fy0 < want:

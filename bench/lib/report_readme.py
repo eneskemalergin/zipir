@@ -214,7 +214,7 @@ def sentences(r):
             lane = scaling_lanes(c).get(p)
             if lane:
                 sc.append(f"{lane[0]['anchor_label']} {span([q['anchor_time'] for s in lane for q in s['points']], x)} in {c['name']}")
-        S[f"scaling_{p}"] = (f"At every input size timed, 1 to {top // MIB} MiB, against {p}: " + names([{"name": v} for v in sc]).replace(" in ", f" zipir {p}'s time in ", 1) + ".") if sc else ""
+        S[f"scaling_{p}"] = (f"At the input sizes timed, 1 to {top // MIB} MiB, against {p}: " + names([{"name": v} for v in sc]).replace(" in ", f" zipir {p}'s time in ", 1) + ".") if sc else ""
     it = []
     for c in codecs:
         s = c.get("items_summary")
@@ -324,13 +324,14 @@ def readme(r, here):
     out.append("- Every multiple is the comparator's figure over zipir's: above 1x, zipir is ahead. Median, p10 and p90 are the claim's over the compressible shapes; Time is the comparator's time at its own level.")
     out.append("- Standing is the claim's: level when its median lies within that pair's own measured noise (the median spread of the two tools' rounds inside one batch), so two near-equal figures can read differently when their pairs' noise differs" + near_pair(codecs) + ". The dashboard and `report.json` give the noise for every position."
                + (" Apart is a comparator that is faster and writes more, or slower and writes less, with no level at zipir's speed to decide by." if any(c["presets"][p]["own_level"]["standing"] == "apart" for c, p in own) else ""))
-    empty = {}  # what each comparator's process holds before any input
+    empty, ours = {}, []  # what each comparator's process, and zipir's, holds before any input
     for b in (c["presets"][p] for c in codecs for p in PRESETS):
         v = b["comparator_point"]
         if v["rss"] and v["rss_net"]:
             empty[r["tools"][b["comparator"]["tool"]]] = v["rss"]["median"] - v["rss_net"]["median"]
+            ours.append(b["zipir"]["rss"]["median"] - b["zipir"]["rss_net"]["median"])
     more_than_most = {t: v for t, v in empty.items() if v > 3 * MIB}
-    out.append("- Memory is the whole process's peak, its program and libraries included: about 0.6 MiB for statically linked zipir on an empty input, "
+    out.append(f"- Memory is the whole process's peak, its program and libraries included: {span(ours, mib)} for statically linked zipir on an empty input, "
                + names([{"name": v} for v in (f"{span([v for t, v in empty.items() if t not in more_than_most], mib)} for the comparators", *(f"{mib(v)} for {t}" for t, v in more_than_most.items()))]) + ".\n")
 
     out.append("## How the numbers are taken\n")
@@ -392,7 +393,7 @@ def readme(r, here):
 
     # Memory
     out.append("## Peak memory\n")
-    out.append("Peak resident memory of the whole process, its program and libraries included; nothing is subtracted. zipir allocates its fixed workspace before it reads any input and nothing after that; memory counts from the moment it is used, so a small input or a quick preset stays below the workspace's size.\n")
+    out.append("Peak resident memory of the whole process, its program and libraries included; nothing is subtracted. It is counted page by page in runs of their own ([`../lib/peaks.py`](../lib/peaks.py)), since the peak that Linux keeps for a process is rounded and can be several hundred KB too low. zipir allocates its fixed workspace before it reads any input and nothing after that; memory counts from the moment it is used, so a small input or a quick preset stays below the workspace's size.\n")
     out.append(picture("memory", n, "every tool's peak memory",
                        "Dot rows of each tool's peak memory in MiB, one dot per level, grouped by codec; zipir peaks at "
                        f"{span([c['presets'][p]['zipir']['rss']['median'] for c in budgeted(codecs)[0] for p in PRESETS], mib)} in {budget_words(codecs)}.",
@@ -414,7 +415,8 @@ def readme(r, here):
     timed = [p for p in PRESETS if any(p in scaling_lanes(c) for c in codecs)]
     out.append(f"Prefixes of {numword(len(ladder))} inputs from 1 MiB up. At each size, each preset ({names([{'name': p} for p in timed])}) is timed in its own batch "
                "beside its comparator, so the claim is that comparator's time over zipir's at each size"
-               + (f"; {names([{'name': p} for p in PRESETS if p not in timed])} {'was' if len(timed) == 2 else 'were'} timed without a comparator here" if len(timed) < 3 else "") + ".\n")
+               + (f"; {names([{'name': p} for p in PRESETS if p not in timed])} {'was' if len(timed) == 2 else 'were'} timed without a comparator here" if len(timed) < 3 else "")
+               + ". A size has no point where one of the two spent half its time or more starting up, or where the middle half of its rounds lie half the median apart.\n")
     for c in codecs:
         lanes = scaling_lanes(c)
         if not lanes:
