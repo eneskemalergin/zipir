@@ -173,6 +173,8 @@ test "[failure] - [snappy]: odd and damaged streams give their whole chunks, the
     const zeros = try arena.allocator().alloc(u8, PLAIN_MAX + 1);
     @memset(zeros, 0);
     const hello = try b.coded("\x10hello", "hello");
+    var singles: [(CODED_MAX + 1 - 3) / 2][2]u8 = undefined;
+    for (&singles, full[0..singles.len]) |*element, byte| element.* = .{ 0, byte };
     const Whole = struct { stream: []const u8, plain: []const u8 };
     const ten = "abcdefghij";
     const thirty = try arena.allocator().alloc(u8, 300);
@@ -234,7 +236,7 @@ test "[failure] - [snappy]: odd and damaged streams give their whole chunks, the
         .{ .rest = try b.chunk(0, "abcd\x05\x10hello\x00x"), .fault = error.BadBlock },
         .{ .rest = try b.chunk(0, "abcd\x09\x10hello\x01\x00"), .fault = error.BadOffset },
         .{ .rest = try b.chunk(0, "abcd\x09\x10hello\x0e\x1a\x00"), .fault = error.BadOffset },
-        .{ .rest = try b.chunk(0, try arena.allocator().alloc(u8, CHECKSUM + CODED_MAX + 1)), .fault = error.BadBlock },
+        .{ .rest = try b.coded(@ptrCast(&singles), full[0..singles.len]), .fault = error.BadBlock },
         .{ .rest = hello[0..2], .fault = error.Truncated },
         .{ .rest = hello[0..6], .fault = error.Truncated },
         .{ .rest = hello[0 .. hello.len - 1], .fault = error.Truncated },
@@ -400,15 +402,16 @@ test "[property] - [snappy]: a chunk read in pieces gives the bytes or the fault
         const cut = if (round % 8 >= 6) 14 + r.uintLessThan(usize, 6000) else 0;
         const given = stream.len - cut;
 
+        const options: snappy.DecompressOptions = if (round % 8 == 0) .{ .max_output_bytes = PLAIN_MAX + mixed.plain.len - 1 } else .{};
         var whole = std.Io.Reader.fixed(stream[0..given]);
-        checking.decoder.init(&whole, .{});
+        checking.decoder.init(&whole, options);
         var writer = std.Io.Writer.fixed(checking.output);
         const ended = checking.decoder.reader.streamRemaining(&writer);
         const fault = checking.decoder.err;
 
         const size = ([_]usize{ 0, 3, 100, 5000 })[round / 8 % 4];
         var source = support.Source.init(stream[0..given], checking.input[0..size], 1 + r.uintLessThan(usize, 7000));
-        checking.decoder.init(&source.reader, .{});
+        checking.decoder.init(&source.reader, options);
         const reader = &checking.decoder.reader;
         try reader.fill(PLAIN_MAX);
         reader.fillMore() catch |e| if (e == error.EndOfStream) return e;
@@ -590,6 +593,25 @@ test "[property] - [snappy writer]: an output of any buffer gets the same bytes,
             try support.expectBytes(output.buffered(), counted.bytes[0..counted.len]);
         }
     }
+}
+
+test "[edge] - [snappy writer]: a chunk is coded from where that saves an eighth, and stored before it" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const made = try Written.init(arena.allocator());
+    var random = std.Random.DefaultPrng.init(96);
+    for ([_]zipir.Preset{ .fast, .even, .dense }) |preset| for ([_]usize{ 8_400, 8_800 }, [_]u8{ 1, 0 }) |zeros, kind| {
+        const plain = made.plain[0..PLAIN_MAX];
+        random.fill(plain[zeros..]);
+        @memset(plain[0..zeros], 0);
+        var output = std.Io.Writer.fixed(made.stream);
+        try made.encoder.init(&output, .{ .preset = preset });
+        try made.encoder.writer.writeAll(plain);
+        _ = try made.encoder.finish();
+        var kinds: [1]u8 = undefined;
+        try testing.expectEqualSlices(u8, &.{kind}, try Written.chunks(output.buffered(), &kinds));
+        try Written.expectPlain(output.buffered(), plain, made.again);
+    };
 }
 
 test "[property] - [snappy writer]: a flush ends a chunk, so all bytes before it can be read, and adds nothing twice" {
@@ -799,9 +821,25 @@ test "[failure] - [snappy block]: each odd or damaged block, and its head, gives
         .{ "\x09\x10hello\x01\x00", 9, error.BadOffset, 9 },
         .{ "\x04\x01\x01", 9, error.BadOffset, 4 },
         .{ "\x09\x10hello\x01", 9, error.Truncated, 9 },
+        .{ "\x09\x10hello\x0e\x01", 9, error.Truncated, 9 },
+        .{ "\x09\x10hello\x0f\x01\x00\x00", 9, error.Truncated, 9 },
+        .{ "\x05", 4, error.OutputLimitExceeded, 5 },
+        .{ "\x85\x00\x10hello", 5, 5, 5 },
+        .{ "\x85\x80\x80\x80\x10\x10hello", 5, error.BadHeader, error.BadHeader },
+        .{ "\xff\xff\xff\xff\xff", 5, error.BadHeader, error.BadHeader },
+        .{ "\xff\xff\xff\xff", 5, error.Truncated, error.Truncated },
+        .{ "\x05\xfc\x04\x00\x00", 5, error.Truncated, 5 },
+        .{ "\x05\x0cabcd\x02\x04\x00", 5, 5, 5 },
+        .{ "\x14\x0cabcd\x09\x04\x12\x04\x00\x13\x04\x00\x00\x00", 20, 20, 20 },
+        .{ "\x06\x10hello", 9, error.Truncated, 6 },
+        .{ "\x04\x10hell", 9, error.Truncated, 4 },
+        .{ "\x03\x10hell", 9, error.ContentSizeMismatch, 3 },
+        .{ "\x05\x10hello\x01", 5, error.TrailingData, 5 },
+        .{ "\x06\x10hello\x01\x01", 9, error.ContentSizeMismatch, 6 },
+        .{ "\x06\x10hello\x01\x06", 9, error.BadOffset, 6 },
     };
     const decoder: snappy.BlockDecoder = .{};
-    var room: [16]u8 = undefined;
+    var room: [20]u8 = undefined;
     for (cases) |case| {
         const block, const len, const expected, const declared = case;
         try testing.expectEqualDeep(expected, decoder.decodeBlock(block, room[0..len]));

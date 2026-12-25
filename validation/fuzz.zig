@@ -1,14 +1,14 @@
 //! Coverage-guided fuzz targets over zipir's public parsers and codecs. Without `--fuzz` each target runs its seed
 //! inputs once; with `-Doptimize=ReleaseSafe --fuzz=N` it runs a campaign, and a found input is saved under
-//! `.zig-cache/f/` while the run still exits 0, so `fuzz.sh` checks for it. Properties: a decoder given any bytes,
-//! read sizes, and buffer sizes ends in success within its output limit or a documented error; the slice decoder and
-//! the reader agree (every format, and any bytes placed as one zstd block); a BGZF block decodes as its gzip member
-//! does (pair tables against none); zipir and std's flate give the same bytes where both decode; every compressor
-//! round-trips, and so do zstd frames of several blocks. The decoders' buffers end at a page without access (`Edge`),
-//! so a byte read or written past one ends the run in every build mode. `-Dplanted` builds only a target with a
-//! planted crash, which `fuzz.sh --self-check` requires a campaign to find. The structure-aware tar target is
-//! `fuzz_tar.zig`. Every seed is written as `std.testing.Smith` reads it, a slice as its length and bytes and each
-//! choice as eight bytes (`encodeSeed`, `encodeChoices`).
+//! `.zig-cache/f/` while the run still exits 0, so `fuzz.sh` checks for it. Properties: a decoder given any bytes, read
+//! sizes, and buffer sizes ends in success within its output limit or a documented error; the slice decoder and the
+//! reader agree (every format, and any bytes placed as one zstd block); a BGZF block decodes as its gzip member does
+//! (pair tables against none); zipir and std's flate give the same bytes where both decode; every compressor
+//! round-trips, and so do zstd frames of several blocks. Where a target takes its buffers from `edges`, they end at a
+//! page without access, so a byte read or written past one ends the run in every build mode. `-Dplanted` builds only a
+//! target with a planted crash, which `fuzz.sh --self-check` requires a campaign to find. The structure-aware tar
+//! target is `fuzz_tar.zig`. Every seed is written as `std.testing.Smith` reads it, a slice as its length and bytes and
+//! each choice as eight bytes (`encodeSeed`, `encodeChoices`).
 
 const std = @import("std");
 const zipir = @import("zipir");
@@ -17,6 +17,7 @@ const fixtures = @import("fixtures");
 const planted_build = @import("fuzz_options").planted;
 
 test {
+    _ = &plantedCrash;
     _ = @import("fuzz_tar.zig");
 }
 
@@ -598,7 +599,7 @@ fn planted(bytes: []const u8) void {
 
 fn plantedCrash(_: void, smith: *Smith) anyerror!void {
     var buffer: [64]u8 = undefined;
-    planted(input(smith, &buffer));
+    planted(try input(smith, &buffer));
 }
 
 test "[fuzz] - [runner]: a planted crash is found, which proves the runner and its coverage work" {

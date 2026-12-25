@@ -30,7 +30,7 @@ Changes by version, newest first. Before 1.0, a minor version may change the API
 - **zstd compression speed** (`zstd.Compressor`): small items compress much faster at every preset, and larger data slightly faster.
 - **Blocks as soon as they are full** (`bgzf.Compressor`, `bgzf.BlockSplitter`): with the `fill` split, a block is written once `BLOCK_INPUT` (65,280) bytes are there. Before, both waited for 128 KiB. The blocks are the same.
 - **Long runs of one byte** (`splatByteAll` on any compressor's writer): a run longer than the writer's buffer is taken many times faster. The output is the same.
-- **Smaller zstd frames** (`zstd.Compressor`): `dense` frames of up to 4 KiB take less space, most of all short pieces of DNA. At `fast`, frames of up to 1 KiB can be a few bytes smaller. At `even`, frames of up to 16 KiB can be slightly smaller or larger, mostly by less than 0.1%. All others are the same as before, and every zstd decoder reads them.
+- **Smaller zstd frames** (`zstd.Compressor`): `dense` frames of up to 4 KiB take about 2% less space on average, and short pieces of DNA much less. A single frame can be larger than before, mostly by a few bytes. At `even`, frames of up to 16 KiB can be smaller or larger, which adds up to less than 0.1%. At `fast`, some frames are a few bytes smaller, nearly all of them under 4 KiB. Larger frames are almost always the same as before, and otherwise a few bytes smaller. Every zstd decoder reads them.
 
 ### Fixed
 
@@ -51,6 +51,7 @@ Changes by version, newest first. Before 1.0, a minor version may change the API
 - **`zipir bgzf index`**: warns about a file without its EOF marker, and reads the file once instead of twice.
 - **Names in `zipir tar list`**: control characters are printed as GNU tar prints them. Before, a name could change the terminal or forge a line of the listing.
 - **CPUs that are not 64-bit and little-endian**, such as s390x and 32-bit x86: building zipir for one stops with an error that says so. Earlier versions built for big-endian CPUs without a word and wrote damaged files. No released binary is for such a CPU.
+- **Notices** (`NOTICE`): name the table and the rule of the DEFLATE encoder that come from libdeflate. Before, only the decoder's parts were named.
 - **BGZF blocks that are too large** (`bgzf.BlockEncoder.compressBlock`): more than `BLOCK_INPUT` (65,280) bytes is the error `BlockTooLarge`. Before, a release build wrote a damaged block when such data did not compress, and said nothing. The call can now fail, so it needs a `try` or a `catch`.
 
 ## [0.5.3] - 2026-12-12

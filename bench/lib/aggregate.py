@@ -171,9 +171,9 @@ def size_at_one(pts):
 def same_batch_positions(rows, fmt, comp, lanes):
     """Per preset, every shape's position against its comparator, from rows timed in the same batch:
     time (comparator net wall over zipir's), size (comparator bytes over zipir's), the pair's noise (the larger
-    interquartile share of the two), and for even and dense the comparator's bytes at zipir's speed. Each comparator
-    level's time is read against zipir in the level's own batch; a lanes batch holds another zipir preset, so its
-    ratio is carried to the preset through the zipir presets timed together in the shape's curve batch. Returns
+    interquartile share of the two), and for even and dense the comparator's bytes at zipir's speed, from its levels
+    beside the preset in the shape's curve batch. A lane level that this batch lacks is read against zipir in its lanes
+    batch, whose ratio is carried to the preset through the zipir presets of the curve batch. Returns
     {preset: [per-shape dicts]}."""
     by = defaultdict(dict)
     for r in rows:
@@ -211,9 +211,10 @@ def same_batch_positions(rows, fmt, comp, lanes):
                 P = cur.get((zt, ZIPIR_LEVEL[preset]))
                 pts_all, pts_lane = [], []
                 if P and net_wall(P):
+                    timed = {lv for (tool, lv), L in cur.items() if tool == c["tool"] and net_wall(L)}
                     for ln in PRESETS:
                         lb = lanes_b.get((shape, ln))
-                        if not lb:
+                        if not lb or lanes[c["tool"]][ln] in timed:
                             continue
                         L, Z, Zc = by[lb].get((c["tool"], lanes[c["tool"]][ln])), by[lb].get((zt, ZIPIR_LEVEL[ln])), cur.get((zt, ZIPIR_LEVEL[ln]))
                         if L and Z and Zc and net_wall(L) and net_wall(Z) and net_wall(Zc):
@@ -222,8 +223,11 @@ def same_batch_positions(rows, fmt, comp, lanes):
                             pts_lane.append(p)
                     lane_levels = {lanes[c["tool"]][ln] for ln in PRESETS}
                     for (tool, lv), L in cur.items():
-                        if tool == c["tool"] and lv not in lane_levels and net_wall(L):
-                            pts_all.append((net_wall(L) / net_wall(P), L["out_bytes"] / P["out_bytes"]))
+                        if tool == c["tool"] and lv in timed:
+                            p = (net_wall(L) / net_wall(P), L["out_bytes"] / P["out_bytes"])
+                            pts_all.append(p)
+                            if lv in lane_levels:
+                                pts_lane.append(p)
                     row["equal_speed"], row["where"], edge = size_at_one(pts_all)
                     if edge:
                         row["edge_time"], row["edge_size"] = edge

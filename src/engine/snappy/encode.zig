@@ -295,6 +295,19 @@ test "[property] - [snappy encode]: every length reads back, never outgrows one 
     }
 }
 
+test "[edge] - [snappy encode]: a block over 16 KiB that starts and ends in a repeat is read to its last byte, not past it" {
+    const trial = try Trial.init();
+    defer trial.deinit();
+    var plain: [16_400]u8 = undefined;
+    sample(.noise, &plain);
+    for (plain[1..120], 0..) |*byte, i| byte.* = "ab"[i % 2];
+    @memset(plain[1100..16_200], 0);
+    for ([_]usize{ 8, 9, 15, 16, 17, 40 }) |len| {
+        @memcpy(plain[plain.len - len ..], plain[1000..][0..len]);
+        inline for (0..3) |preset| _ = try trial.expect(preset, &plain);
+    }
+}
+
 fn smallest(plain: []const u8) usize {
     var after_copy: [201]usize = undefined;
     var any: [201]usize = undefined;
@@ -320,12 +333,11 @@ fn smallest(plain: []const u8) usize {
 }
 
 test "[property] - [snappy encode]: short dense blocks are within 1.6% of the least, with no copy in the last 8 bytes" {
-    const coder = try std.testing.allocator.create(Dense);
-    defer std.testing.allocator.destroy(coder);
+    const trial = try Trial.init();
+    defer trial.deinit();
     var prng = std.Random.DefaultPrng.init(97);
     const random = prng.random();
     var plain: [200]u8 = undefined;
-    var coded: [blockBound(200)]u8 = undefined;
     var size: usize = 0;
     var least: usize = 0;
     for (0..240) |round| {
@@ -336,7 +348,7 @@ test "[property] - [snappy encode]: short dense blocks are within 1.6% of the le
             2 => if (i >= 9 and random.uintLessThan(u8, 9) != 0) input[i - 9] else random.int(u8),
             else => if (i % 8 < 2) random.int(u8) & 7 else 0,
         };
-        size += try coder.block(input, &coded);
+        size += try trial.expect(2, input);
         least += smallest(input);
     }
     try std.testing.expect(size >= least and size - least <= least / 62);

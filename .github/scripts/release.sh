@@ -115,14 +115,17 @@ package_binary() {
         [[ "$("$binary" --version)" == "zipir $version" ]] || die "--version is not 'zipir $version'"
         # With a user-mode emulator on PATH: a CPU without the x86-64-v3 set gets the message and status 2.
         if [[ "$system" == linux-x86_64 ]]; then
+            older=skipped
             for emulator in qemu-x86_64 qemu-x86_64-static; do
                 command -v "$emulator" > /dev/null || continue
                 status=0
                 "$emulator" -cpu Nehalem "$binary" --version > /dev/null 2> older-cpu.err || status=$?
                 [[ "$status" -eq 2 ]] || die "on a CPU without x86-64-v3 the binary exits $status, not 2"
                 grep -q 'x86-64-v3' older-cpu.err || die "no message on a CPU without x86-64-v3"
+                older=passed
                 break
             done
+            printf 'check on a CPU without x86-64-v3: %s\n' "$older"
         fi
         awk 'BEGIN { for (i = 0; i < 40000; i++) printf "@read%d\nACGTACGTNNACGT%d\n+\nIIIIIIIIIIIIII\n", i, i % 97 }' > reads.fastq
         for format in gzip zlib deflate bgzf zstd lz4 snappy; do
@@ -133,6 +136,7 @@ package_binary() {
                 "$binary" compress --format "$format" "$preset" reads.fastq > reads.z
                 "$binary" decompress --format "$decode" reads.z > reads.out
                 cmp reads.fastq reads.out
+                case "$format" in gzip | bgzf) gzip -dc < reads.z | cmp reads.fastq - ;; esac
             done
         done
         "$binary" compress --format bgzf reads.fastq > reads.fastq.gz

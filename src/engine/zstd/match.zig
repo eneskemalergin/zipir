@@ -899,14 +899,15 @@ test "[unit] - [zstd match]: a refill enters the last 512 KiB before a block's e
     for (rows.rows) |row| {
         for (row[1..]) |entry| held += @intFromBool(entry != 0);
     }
-    const entered = rows.next - (end - Rows.REFILL);
-    try std.testing.expect(held <= entered and held * 10 > entered * 7);
+    try std.testing.expect(held * 10 > Rows.REFILL * 7);
     try std.testing.expect(rows.next + 16 > end and rows.next <= end);
-    var index: u32 = rows.next - 40_000;
-    while (index < rows.next) : (index += 101) {
-        const v = Rows.rowHash(&h, index);
-        const row = rows.rows[v >> Rows.TAG_BITS][1..];
-        try std.testing.expect(std.mem.indexOfScalar(u32, row, (v << POSITION_BITS) | index) != null);
+    for ([_][2]u32{ .{ 1, end - Rows.REFILL }, .{ rows.next - 40_000, rows.next } }) |range| {
+        var index = range[0];
+        while (index < range[1]) : (index += 101) {
+            const v = Rows.rowHash(&h, index);
+            const row = rows.rows[v >> Rows.TAG_BITS][1..];
+            try std.testing.expectEqual(range[0] != 1, std.mem.indexOfScalar(u32, row, (v << POSITION_BITS) | index) != null);
+        }
     }
 }
 

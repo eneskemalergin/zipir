@@ -61,6 +61,8 @@ const Plain = struct {
     at: usize = 0,
     output: []u8,
     len: usize = 0,
+    least_from_match: usize = std.math.maxInt(usize),
+    least_tail: usize = std.math.maxInt(usize),
 
     const Error = lz4.SliceError;
 
@@ -132,12 +134,21 @@ const Plain = struct {
         const whole = self.input;
         defer self.input = whole;
         self.input = whole[0..@min(end, whole.len)];
+        var match: ?usize = null;
         while (true) {
             const token = try self.byte();
+            const literals = self.len;
             for (0..try self.length(token >> 4)) |_| try self.put(try self.byte(), out_end);
-            if (self.at == end) return;
+            if (self.at == end) {
+                if (match) |from| {
+                    self.least_from_match = @min(self.least_from_match, self.len - from);
+                    self.least_tail = @min(self.least_tail, self.len - literals);
+                }
+                return;
+            }
             const distance = try self.number(u16);
             if (distance == 0 or distance > self.len - oldest) return error.BadOffset;
+            match = self.len;
             for (0..4 + try self.length(token & 15)) |_| try self.put(self.output[self.len - distance], out_end);
         }
     }
@@ -289,6 +300,11 @@ test "[property] - [lz4]: whole, damaged and cut-off frames give a plain reader'
         var written: std.Io.Writer.Allocating = .init(testing.allocator);
         defer written.deinit();
         for (0..1 + turn % 3) |_| {
+            if (random.uintLessThan(usize, 4) == 0) {
+                try written.writer.writeInt(u32, SKIPPABLE + random.int(u4), .little);
+                try written.writer.writeInt(u32, 9, .little);
+                try written.writer.writeAll("skip this");
+            }
             const part = plain[0..random.uintLessThan(usize, plain.len)];
             fill(random.enumValue(Sample), turn, part);
             const shape: Shape = .{
@@ -298,10 +314,6 @@ test "[property] - [lz4]: whole, damaged and cut-off frames give a plain reader'
                 .check = random.boolean(),
             };
             try writeFrame(&written.writer, part, shape, 1 + random.uintLessThan(usize, 400), random);
-            if (random.uintLessThan(usize, 4) != 0) continue;
-            try written.writer.writeInt(u32, SKIPPABLE + random.int(u4), .little);
-            try written.writer.writeInt(u32, 9, .little);
-            try written.writer.writeAll("skip this");
         }
         for (0..8) |change| {
             const stream = try testing.allocator.dupe(u8, written.written());
@@ -594,6 +606,27 @@ test "[edge] - [lz4]: a stored block that stands alone goes straight to a large 
     }
 }
 
+test "[edge] - [lz4]: blocks of all four sizes are read when they are full, and one byte more is BadBlock" {
+    const stream = try testing.allocator.alloc(u8, (4 << 20) + 16);
+    defer testing.allocator.free(stream);
+    const output = try testing.allocator.alloc(u8, 4 << 20);
+    defer testing.allocator.free(output);
+    for (4..8) |code| {
+        const most = @as(u32, 1) << @intCast(8 + 2 * code);
+        for ([_]u32{ most, most + 1 }) |len| {
+            var w: std.Io.Writer = .fixed(stream);
+            try writeHead(&w, 0x60, @intCast(code << 4), "");
+            try w.writeInt(u32, len | STORED, .little);
+            try w.splatByteAll('m', len);
+            try w.writeInt(u32, 0, .little);
+            var slicer: lz4.SliceDecoder = .{};
+            const sliced = slicer.decode(w.buffered(), output);
+            if (len == most) try testing.expectEqual(most, try sliced) else try testing.expectError(error.BadBlock, sliced);
+            try expectRead(w.buffered(), 1 << 20, most, if (len == most) most else 0, if (len == most) null else error.BadBlock);
+        }
+    }
+}
+
 test "[edge] - [lz4]: every output limit is met to the byte, and the input stands after the last frame" {
     var random_source = std.Random.DefaultPrng.init(95);
     const random = random_source.random();
@@ -882,6 +915,29 @@ test "[edge] - [lz4 writer]: each preset beats the last in size, and only a flag
     }
 }
 
+test "[property] - [lz4 writer]: the last match starts 12 bytes before a block's end or earlier, and 5 literals follow it" {
+    const writer = try testing.allocator.create(lz4.Compressor);
+    defer testing.allocator.destroy(writer);
+    var plain: [100]u8 = undefined;
+    var room: [plain.len]u8 = undefined;
+    var stream: [lz4.compressBound(plain.len)]u8 = undefined;
+    for (PRESETS) |preset| for ([_]Sample{ .zeros, .copies }) |kind| {
+        fill(kind, 99, &plain);
+        if (kind == .copies) @memcpy(plain[50..], plain[0..50]);
+        for (0..plain.len + 1) |len| {
+            var source = std.Io.Reader.fixed(plain[0..len]);
+            var output = std.Io.Writer.fixed(&stream);
+            _ = try support.compressAll(writer, &source, &output, .{ .preset = preset });
+            var reader: Plain = .{ .input = output.buffered(), .output = &room };
+            try reader.frames();
+            try support.expectBytes(plain[0..len], room[0..reader.len]);
+            try testing.expect(reader.least_from_match >= 12);
+            try testing.expect(reader.least_tail >= 5);
+            if (len == plain.len) try testing.expect(reader.least_tail < len);
+        }
+    };
+}
+
 test "[edge] - [lz4 writer]: noise fills the bound, which stops at the largest usize" {
     const noise = try testing.allocator.alloc(u8, 2 * BLOCK + 1);
     defer testing.allocator.free(noise);
@@ -1000,6 +1056,12 @@ test "[failure] - [lz4 block]: each odd or damaged block has its length or its d
         .{ "\x50hello", 9, 5 },
         .{ "\x50hello", 4, error.OutputLimitExceeded },
         .{ "\x50hel", 5, error.Truncated },
+        .{ "\x50hel", 3, error.Truncated },
+        .{ "\x50hel", 2, error.OutputLimitExceeded },
+        .{ "\xf0", 5, error.Truncated },
+        .{ "\x10a\x01\x00", 5, error.Truncated },
+        .{ "\x10a\x01\x00\x00", 4, error.OutputLimitExceeded },
+        .{ "\x1fa\x02\x00", 21, error.BadOffset },
         .{ "\x50hello\x00", 5, error.Truncated },
         .{ "\x50hello\x50world", 10, error.BadOffset },
         .{ "\x1fa\x00\x00\x01\x50vwxyz", 26, error.BadOffset },

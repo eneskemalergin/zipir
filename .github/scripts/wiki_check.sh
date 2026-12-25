@@ -87,7 +87,7 @@ for my $entry (@entries) {
     my $text = <$fh>;
     close($fh);
 
-    while ($text =~ /(?:src|srcset)="assets\/([^"]+)"/g) {
+    while ($text =~ /(?:(?:src|srcset)="|!\[[^\]]*\]\()assets\/([^")\s]+)/g) {
         if (!$assets{$1}) {
             print STDERR "$path shows a missing wiki image: assets/$1\n";
             $failed = 1;

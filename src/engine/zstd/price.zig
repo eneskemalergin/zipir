@@ -1,13 +1,14 @@
-//! Parses a small zstd block by price: of the ways to cover it with literals and matches it takes the cheapest found.
-//! A `way` is the best one to a position so far, in one word: its price in 1/1024 bit over the distance and length of
-//! the match that ends there, 0 for a literal, so the smaller word is the better way. A `state` holds the three repeat
-//! offsets on that way and the length of its literal run. Each position offers its repeat offsets and the places before
-//! it with the same four bytes, nearest first, at every length up to `TAKE`. A longer match is taken at once, unless a
-//! repeat offset gives nearly the same one place later, and a position is passed over when the next one costs no
-//! `WORTH` more. Prices need the counts of a block that does not exist yet. `Forecast` starts with those of a draft, an
-//! earlier parse, or of literals alone if they are smaller, and wherever all ways meet, `REFRESH` bytes apart or more,
-//! what is settled takes the draft's place. Nothing is kept between blocks, so a result depends on the block and its
-//! draft alone. A search may read 4 bytes past the block, which never change the result.
+//! Parses a small zstd block by price: of the ways to cover it with literals and matches it takes the cheapest found. A
+//! `way` is the best one to a position so far, in one word: its price in 1/1024 bit over the distance and length of the
+//! match that ends there, 0 for a literal, so the smaller word is the better way. A `state` holds the three repeat
+//! offsets on that way and the length of its literal run. Each position offers its repeat offsets and, of the last 15
+//! places in its row, the nearest with the same four bytes and those with the same fifth byte too, each at the lengths
+//! up to `TAKE` that no nearer one reached. Where a longer match ends the parse goes on, unless a repeat offset gives
+//! nearly the same one place later, and a position is passed over when the next one costs no `WORTH` more. Prices need
+//! the counts of a block that does not exist yet. `Forecast` starts with those of a draft, an earlier parse, or of
+//! literals alone if they are a sixteenth smaller, and wherever all ways meet, `REFRESH` bytes apart or more, what is
+//! settled takes the draft's place. Nothing is kept between blocks, so a result depends on the block and its draft
+//! alone. A search may read 4 bytes past the block, which never change the result.
 
 const std = @import("std");
 const encode = @import("encode.zig");

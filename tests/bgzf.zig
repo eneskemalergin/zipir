@@ -122,7 +122,39 @@ test "[failure] - [bgzf decompressor]: structure, size, and end-of-file errors a
     @memcpy(trailing[0..f.len], f.stream());
     @memcpy(trailing[f.len..][0..4], "junk");
     try std.testing.expectError(error.TrailingData, decode(reader, trailing[0 .. f.len + 4], 9, .{}, plain));
-    _ = try decode(reader, trailing[0 .. f.len + 4], 9, .{ .trailing_data = .leave }, plain);
+    for ([_]usize{ 27, 28 }) |capacity| {
+        var buffer: [28]u8 = undefined;
+        var source = support.Source.init(trailing[0 .. f.len + 4], buffer[0..capacity], 9);
+        reader.init(&source.reader, .{ .trailing_data = .leave });
+        const count = reader.reader.discardRemaining();
+        if (capacity == 27) {
+            try std.testing.expectError(error.ReadFailed, count);
+            try std.testing.expectEqual(@as(?bgzf.DecompressError, error.InputBufferTooSmall), reader.err);
+        } else {
+            try std.testing.expectEqual(plain.len, try count);
+            try std.testing.expectEqualStrings("junk", try source.reader.take(4));
+        }
+    }
+}
+
+test "[failure] - [bgzf]: a block size too small for a block, and an ISIZE over 65,536, fail in the scan and in both decoders" {
+    const reader = try std.testing.allocator.create(bgzf.Decompressor);
+    defer std.testing.allocator.destroy(reader);
+    const blocks = try std.testing.allocator.create(bgzf.BlockDecoder);
+    defer std.testing.allocator.destroy(blocks);
+    const out = try std.testing.allocator.create([bgzf.MAX_BLOCK]u8);
+    defer std.testing.allocator.destroy(out);
+    for ([_]usize{ 27, 28 }) |size| {
+        const small = size == 27;
+        var marker = bgzf.EOF_MARKER;
+        if (small) std.mem.writeInt(u16, marker[16..18], 26, .little) else std.mem.writeInt(u32, marker[24..28], 65_537, .little);
+        var input = std.Io.Reader.fixed(&marker);
+        var scanner = bgzf.scan(&input, .{});
+        try std.testing.expectError(@as(bgzf.DecompressError, if (small) error.BadBlockSize else error.BlockTooLarge), scanner.next());
+        const expected: bgzf.DecompressError = if (small) error.BadBlockSize else error.IsizeMismatch;
+        try std.testing.expectError(expected, blocks.decodeBlock(marker[0..size], out));
+        try std.testing.expectError(expected, decode(reader, &marker, 9, .{}, ""));
+    }
 }
 
 test "[failure] - [bgzf decompressor]: a block decoding past 65536 bytes is too large whatever its ISIZE claims" {
@@ -398,6 +430,7 @@ fn standardOffset(f: *const Fixture, at: u64) bgzf.VirtualOffset {
 }
 
 test "[property] - [bgzf decompressor]: tell gives each byte's virtual offset through reads, peeks and seeks" {
+    try std.testing.expectEqual(0x1234 << 16 | 56, @as(u64, @bitCast(bgzf.VirtualOffset{ .coffset = 0x1234, .uoffset = 56 })));
     const io = std.testing.io;
     const f = try standard();
     defer std.testing.allocator.destroy(f);
@@ -838,10 +871,12 @@ test "[failure] - [bgzf index]: a written index reads back, and damaged indexes 
     const Case = struct { bytes: []const u8, file_size: u64 };
     var backwards = bytes;
     std.mem.writeInt(u64, backwards[24..32], 50, .little);
+    var level = bytes;
+    std.mem.writeInt(u64, level[32..40], 65280, .little);
     var trailing: [41]u8 = undefined;
     @memcpy(trailing[0..40], &bytes);
     trailing[40] = 0;
-    for ([_]Case{ .{ .bytes = &backwards, .file_size = 300 }, .{ .bytes = &bytes, .file_size = 250 }, .{ .bytes = bytes[0..30], .file_size = 300 }, .{ .bytes = bytes[0..5], .file_size = 300 }, .{ .bytes = &trailing, .file_size = 300 } }) |case| {
+    for ([_]Case{ .{ .bytes = &backwards, .file_size = 300 }, .{ .bytes = &level, .file_size = 300 }, .{ .bytes = &bytes, .file_size = 250 }, .{ .bytes = bytes[0..30], .file_size = 300 }, .{ .bytes = bytes[0..5], .file_size = 300 }, .{ .bytes = &trailing, .file_size = 300 } }) |case| {
         var r = std.Io.Reader.fixed(case.bytes);
         const result = blk: {
             var ix = bgzf.IndexReader.init(&r, case.file_size) catch |err| break :blk err;

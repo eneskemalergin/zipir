@@ -208,10 +208,13 @@ jobs:
         if: matrix.extra
         run: zig build test -Dcpu=x86_64_v3 --summary all
 
-      # Ship mode on both Linux architectures: the fast decode loop's unchecked pointer walk runs as released.
-      - name: Test ReleaseFast
+      # The mode and the CPU of the released binaries, on both Linux architectures: the fast decode loop's unchecked
+      # pointer walk and, on ARM64, the portable checksums run as released.
+      - name: Test as released
         if: matrix.extra || matrix.ship
-        run: zig build test -Doptimize=ReleaseFast --summary all
+        env:
+          CPU: ${{ matrix.ship && 'baseline' || 'x86_64_v3' }}
+        run: zig build test -Doptimize=ReleaseFast -Dcpu="$CPU" --summary all
 
       - name: Install an emulator for the older-CPU check
         if: inputs.release && matrix.system == 'linux-x86_64'

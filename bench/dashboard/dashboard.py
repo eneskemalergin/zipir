@@ -385,7 +385,7 @@ def receipt(report, run_tsv, run_dir, published):
                             f"median subject, {100 * rs['p90']:.0f}% at the 90th percentile"))
     if bs:
         lines.append(("..", f"the same command timed in two batches differs by {100 * bs['median']:.1f}% at the median, {100 * bs['p90']:.0f}% at the "
-                            "90th percentile, as other work slowed whole batches; every ratio here compares tools inside one batch"))
+                            "90th percentile, with other work on the machine; every ratio here compares tools inside one batch"))
     if rd:
         lines.append(("..", f"rounds per batch {rd['min']} to {rd['max']}; load average {la.get('min', '?')} to {la.get('max', '?')}"))
     lines.append(("..", f"{len(meta.get('compressible') or [])} compressible shapes; {listing(meta.get('incompressible') or [])} apart"))

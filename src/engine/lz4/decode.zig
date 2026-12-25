@@ -580,37 +580,6 @@ test "[property] - [lz4 block]: built and damaged blocks give a plain decoder's 
     }
 }
 
-test "[failure] - [lz4 block]: each fault has its error, and what only writers must not do is accepted" {
-    const Case = struct { input: []const u8, room: usize = 64, result: Error!usize };
-    for ([_]Case{
-        .{ .input = "", .result = error.Truncated },
-        .{ .input = "\x00", .result = 0 },
-        .{ .input = "\x00", .room = 0, .result = 0 },
-        .{ .input = "\x30abc", .result = 3 },
-        .{ .input = "\x3Fabc", .result = 3 },
-        .{ .input = "\x30abc", .room = 2, .result = error.OutputLimitExceeded },
-        .{ .input = "\x40abc", .result = error.Truncated },
-        .{ .input = "\x40abc", .room = 3, .result = error.Truncated },
-        .{ .input = "\x40abc", .room = 2, .result = error.OutputLimitExceeded },
-        .{ .input = &("\x1Fa\x01\x00".* ++ @as([16]u8, @splat(0xFF)) ++ "\x00".*), .result = error.OutputLimitExceeded },
-        .{ .input = "\xF0", .result = error.Truncated },
-        .{ .input = "\xF0\xFF", .result = error.Truncated },
-        .{ .input = "\x10a\x01", .result = error.Truncated },
-        .{ .input = "\x10a\x01\x00", .result = error.Truncated },
-        .{ .input = "\x1Fa\x01\x00\xFF", .result = error.Truncated },
-        .{ .input = "\x10a\x00\x00\x00", .result = error.BadOffset },
-        .{ .input = "\x10a\x02\x00\x00", .result = error.BadOffset },
-        .{ .input = "\x1Fa\x02\x00", .result = error.BadOffset },
-        .{ .input = "\x10a\x01\x00\x00", .result = 5 },
-        .{ .input = "\x10a\x01\x00\x00", .room = 5, .result = 5 },
-        .{ .input = "\x10a\x01\x00\x00", .room = 4, .result = error.OutputLimitExceeded },
-        .{ .input = "\x10a\x01\x00\x10b", .result = 6 },
-    }) |case| {
-        var output: [64]u8 = undefined;
-        try std.testing.expectEqual(case.result, block(case.input, output[0..case.room]));
-    }
-}
-
 test "[edge] - [lz4 block]: lengths around each further byte are read whole, near the end of a block and far from it" {
     var random = std.Random.DefaultPrng.init(15);
     const r = random.random();

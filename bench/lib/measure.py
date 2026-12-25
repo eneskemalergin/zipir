@@ -6,7 +6,7 @@
     python3 -I bench/lib/measure.py run  [--plan demo] [--cpu 6] [--jobs 4]
     python3 -I bench/lib/measure.py check [--plan demo] [--jobs 4]  the checks alone, timed for the estimate
 
-This script measures nothing itself. Zebrac 0.6.2 times every command (wall time, peak RSS, cycles,
+This script measures nothing itself. Zebrac (0.6.2 to 0.7.x) times every command (wall time, peak RSS, cycles,
 instructions per sample), and every command line comes from `zebrac_cmd` in tools/common.sh, the
 same lines tools/bench.sh times. The corpus files come from index.tsv (build.py builds them).
 
@@ -1225,6 +1225,13 @@ def write_results(path, rows):
             f.write("\t".join(str(r[c]) for c in COLUMNS) + "\n")
 
 
+def require_zebrac():
+    """Stop unless zebrac is there in a version whose numbers hold: 0.6.0 and 0.6.1 count the CPU events of earlier runs too."""
+    version = subprocess.run([ZEBRAC, "--version"], capture_output=True, text=True).stdout.strip() if Path(ZEBRAC).exists() else "none"
+    if not re.fullmatch(r"zebrac 0\.(6\.[2-9]|7\.\d+)", version):
+        raise SystemExit(f"a run needs zebrac 0.6.2 to 0.7.x, found: {version or 'an unknown version'}")
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("command", choices=("plan", "run", "check"))
@@ -1238,6 +1245,8 @@ def main():
     ap.add_argument("--resume", metavar="RUN", help="continue run RUN (a folder under the data directory's results/): "
                     "its checks and finished batches are kept, the rest is timed")
     a = ap.parse_args()
+    if a.command == "run":
+        require_zebrac()
     if a.command in ("run", "check") and not os.environ.get("ZIPIR_MEASURE_SCOPE"):
         # every check, build and batch of a run inside one capped scope: as many cores as it runs checks at once
         # (the timed batches use one of them), and 4 GB; the batches add their own one-core scope inside it
@@ -1300,8 +1309,6 @@ def main():
           f"preparing this commit {prep / 60:.0f} min{' (its zipir build included)' if build_note else ''}, "
           f"once per commit")
     if a.command == "run":
-        if not Path(ZEBRAC).exists():
-            raise SystemExit("zebrac not found")
         not_timed = run(a.plan, spec, groups, a.cpu, a.jobs, zipir, sentinels, a.resume)
         return 1 if not_timed else 0
     if a.command == "check":

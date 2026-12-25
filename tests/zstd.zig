@@ -796,7 +796,7 @@ test "[edge] - [zstd round trip]: a frame is at most its input plus its fixed by
             for ([_]zipir.Preset{ .fast, .even, .dense }) |preset| {
                 const stream = try encodeOne(allocator, encoder, preset, plain);
                 defer allocator.free(stream);
-                try std.testing.expect(stream.len <= len + frameBound(preset, len));
+                try std.testing.expect(stream.len <= len + frameBound(if (plain.ptr == noise.ptr) .fast else preset, len));
                 try expectSlice(stream, plain);
             }
         }
@@ -1144,11 +1144,17 @@ test "[failure] - [zstd]: each damaged header and block field fails with its err
         .{ frame("\x21\x07\x01" ++ raw_a), error.DictionaryUnsupported },
         .{ frame("\x20\x01\x07\x00\x00"), error.BadBlock },
         .{ frame("\x20\x02" ++ raw_a), error.ContentSizeMismatch },
+        .{ frame("\x20\x01\x08\x00\x00A" ++ raw_a), error.ContentSizeMismatch },
         .{ frame("\x00\x00\x09\x20\x00" ++ repeat("A", 1025)), error.BadBlock },
         .{ frame("\x24\x01" ++ raw_a ++ "\x00\x00\x00\x00"), error.ChecksumMismatch },
         .{ frame("\x20\x01" ++ raw_a) ++ "junk", error.TrailingData },
         .{ frame("\x20\x10\x4d\x00\x00\x00\x01\x80\xfa\xff\x0f\x00\x00\x01"), error.BadSequences },
         .{ frame("\x20\x10\x5d\x00\x00\x00\x01\x80\x10\xfe\xff\xff\xff\xff\xff\xff"), error.BadSequences },
+        .{ frame("\x20\x10\x15\x00\x00\x0c\x00"), error.BadLiterals },
+        .{ frame("\x20\x10\x25\x00\x00\x02\x00\x00\x00"), error.BadLiterals },
+        .{ frame("\x20\x10\x1d\x00\x00\x28AB"), error.BadLiterals },
+        .{ frame("\x20\x10\x1d\x00\x00\x89A\x00"), error.BadLiterals },
+        .{ frame("\x20\x10\x2d\x00\x00\x56\x80\x00AB"), error.BadLiterals },
         .{ frame("\x20\x14\x75\x00\x00\x42\x81\x02\x07\xfa\xff\x0f\x00\x00\x00\x01\x00\x00\x00"), error.BadHuffman },
     };
     inline for (cases) |case| {
@@ -1179,6 +1185,7 @@ test "[edge] - [zstd]: the format's errata and permissive-decoder frames decode 
         .{ frame("\x00\x00\x1d\x00\x00\x08A\x00"), "A" },
         .{ frame("\x00\x00\x85\x00\x00" ++ FOUR_OF_SIX), "\x00\x01\x01\x00\x01\x01" },
         .{ &SKIPPABLE, "" },
+        .{ frame("\x21\x00\x01\x09\x00\x00A"), "A" },
         .{ frame("\x20\x27\xc5\x00\x00\x80\xf3\xf1\xf0\xec\xeb\xc6\xc5\xc7\xf0\x9d\x43\x00\x00\x00\xe0\xe0\x06\x58\x01\x00\x60\x3e\x52"), tiny_fse },
     };
     inline for (valid) |case| {

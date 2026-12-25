@@ -43,7 +43,10 @@ fn read(archive: []const u8, split: usize, visitor: *Transcript, names: tar.Name
     var reader: tar.Reader(Transcript) = .init(visitor, names);
     var at: usize = 0;
     while (at < archive.len) : (at += split) {
-        reader.writer.writeAll(archive[at..@min(archive.len, at + split)]) catch return reader.finish();
+        const bytes = archive[at..@min(archive.len, at + split)];
+        if (split <= 512 and at / split % 3 == 1) {
+            @memcpy(reader.writer.writableSlice(bytes.len) catch return reader.finish(), bytes);
+        } else reader.writer.writeAll(bytes) catch return reader.finish();
     }
     return reader.finish();
 }
@@ -192,7 +195,7 @@ test "[edge] - [tar reader]: the archive ends at its first zero block, and the e
 }
 
 test "[edge] - [tar reader]: kinds without data skip any size their header claims; unknown kinds carry data" {
-    var archive: [10 * 512]u8 = @splat(0);
+    var archive: [11 * 512]u8 = @splat(0);
     header(archive[0..512], "dir", '5', "00000001000");
     header(archive[512..1024], "sym", '2', "00000001000");
     header(archive[1024..1536], "old/", 0, "00000000000");
@@ -201,11 +204,12 @@ test "[edge] - [tar reader]: kinds without data skip any size their header claim
     header(archive[2560..3072], "././@LongLink", 'L', "00000000011");
     @memcpy(archive[3072..3081], "long\x00junk");
     header(archive[3584..4096], "short", '0', "00000000000");
+    header(archive[4096..4608], "contiguous", '7', "00000000000");
     var storage: [1024]u8 = undefined;
     for ([_]usize{ 1, 100 }) |split| {
         const result = try transcribe(&archive, split, &storage);
-        try std.testing.expectEqualStrings(std.fmt.comptimePrint("directory 0 644 {d} dir|;symlink 0 644 {d} sym|;directory 0 644 {d} old/|;other 3 644 {d} vendor|abc;file 0 644 {d} long|;", .{ MTIME, MTIME, MTIME, MTIME, MTIME }), result.transcript);
-        try std.testing.expectEqual(tar.Summary{ .entries = 5, .end_marker = true }, result.summary);
+        try std.testing.expectEqualStrings(std.fmt.comptimePrint("directory 0 644 {d} dir|;symlink 0 644 {d} sym|;directory 0 644 {d} old/|;other 3 644 {d} vendor|abc;file 0 644 {d} long|;file 0 644 {d} contiguous|;", .{ MTIME, MTIME, MTIME, MTIME, MTIME, MTIME }), result.transcript);
+        try std.testing.expectEqual(tar.Summary{ .entries = 6, .end_marker = true }, result.summary);
     }
 }
 

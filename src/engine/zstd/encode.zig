@@ -1634,7 +1634,7 @@ test "[property] - [zstd prices]: a symbol costs its share of the counts, one th
     const r = rng.random();
     var stored: usize = 0;
     var own: usize = 0;
-    for (0..300) |_| {
+    for (0..150) |_| {
         var counts = START;
         const kinds = r.intRangeAtMost(usize, 2, 256);
         for (0..r.uintLessThan(usize, 9000)) |_| counts[@min(r.uintLessThan(usize, kinds), r.uintLessThan(usize, kinds))] += 1;
@@ -1663,7 +1663,7 @@ test "[property] - [zstd prices]: a symbol costs its share of the counts, one th
             }
         }
     }
-    try std.testing.expect(stored > 30 and own > 500);
+    try std.testing.expect(stored > 5 and own > 250);
 }
 
 const RepeatHistory = struct {

@@ -137,6 +137,7 @@ pub const version: std.SemanticVersion = .{
 };
 
 test {
+    _ = @import("kernel/crc32c.zig");
     _ = @import("kernel/shuffle.zig");
     _ = gzip_format;
     _ = zlib;

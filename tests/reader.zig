@@ -387,6 +387,36 @@ test "[failure] - [reader]: a failed reader keeps its first reason, however it i
     }
 }
 
+test "[failure] - [reader]: a source that fails at any byte gives ReadFailed after the bytes before it, in every format" {
+    const allocator = std.testing.allocator;
+    const plain = support.repeat("a source may fail at any byte\n", 4);
+    inline for (.{ zipir.gzip, zipir.zlib, zipir.deflate, zipir.bgzf, zipir.zstd, zipir.lz4, zipir.snappy }) |Codec| {
+        const encoder = try allocator.create(Codec.Compressor);
+        defer allocator.destroy(encoder);
+        const decoder = try allocator.create(Codec.Decompressor);
+        defer allocator.destroy(decoder);
+        var stream: std.Io.Writer.Allocating = .init(allocator);
+        defer stream.deinit();
+        const members = if (Codec == zipir.zlib or Codec == zipir.deflate) 1 else 2;
+        for (0..members) |_| {
+            try encoder.init(&stream.writer, .{});
+            try encoder.writer.writeAll(plain);
+            _ = try encoder.finish();
+        }
+        for (0..stream.written().len) |at| {
+            var buffer: [100]u8 = undefined;
+            var source = support.Source.init(stream.written(), &buffer, 1 + at % 60);
+            source.fail_at = at;
+            decoder.init(&source.reader, .{});
+            var got: [members * plain.len]u8 = undefined;
+            var output = std.Io.Writer.fixed(&got);
+            try std.testing.expectError(error.ReadFailed, decoder.reader.streamRemaining(&output));
+            try std.testing.expectEqual(@as(anyerror, error.ReadFailed), decoder.err.?);
+            try std.testing.expect(std.mem.startsWith(u8, support.repeat(plain, members), output.buffered()));
+        }
+    }
+}
+
 test "[integration] - [reader]: a workspace restarts after an end, an error, and an abandoned stream" {
     const allocator = std.testing.allocator;
     const plain = try makePlain(allocator);
@@ -429,6 +459,23 @@ test "[edge] - [reader]: the input stands after the stream when trailing data is
         var discard: std.Io.Writer.Discarding = .init(&.{});
         try std.testing.expectError(error.ReadFailed, decoder.reader.streamRemaining(&discard.writer));
         try std.testing.expect(decoder.err.? == error.TrailingData);
+        const least: usize = switch (format) {
+            .lz4 => 4,
+            .zstd => 8,
+            else => 16,
+        };
+        for ([_]usize{ least - 1, least }) |capacity| {
+            var buffer: [16]u8 = undefined;
+            var source = support.Source.init(joined, buffer[0..capacity], 3);
+            decoder.init(&source.reader, .{ .trailing_data = .leave });
+            if (capacity < least) {
+                try std.testing.expectError(error.ReadFailed, decoder.reader.discardRemaining());
+                try std.testing.expect(decoder.err.? == error.InputBufferTooSmall);
+            } else {
+                try readAll(&decoder.reader, .borrow, plain);
+                try std.testing.expectEqualStrings("XYZ", try source.reader.take(3));
+            }
+        }
     }
 }
 

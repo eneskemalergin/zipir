@@ -530,6 +530,7 @@ comptime {
     std.debug.assert(@sizeOf(Decompressor) == 174_432);
     std.debug.assert(@sizeOf(Compressor) == 427_072);
     std.debug.assert(@sizeOf(BlockEncoder) == 262_784);
+    std.debug.assert(@sizeOf(SliceDecoder) == 0 and @sizeOf(BlockDecoder) == 0);
 }
 
 test {

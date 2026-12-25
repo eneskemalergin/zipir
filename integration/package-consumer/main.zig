@@ -22,7 +22,7 @@ fn roundTrip(comptime format: zipir.Format, preset: zipir.Preset) !void {
     decompressor.init(&source, .{});
     var plain: [TEXT.len]u8 = undefined;
     var out: std.Io.Writer = .fixed(&plain);
-    _ = decompressor.reader.streamRemaining(&out) catch return decompressor.err.?;
+    _ = decompressor.reader.streamRemaining(&out) catch |err| return decompressor.err orelse err;
     try std.testing.expectEqualStrings(TEXT, out.buffered());
 }
 
@@ -96,10 +96,10 @@ test "[integration] - [package]: a BGZF file written with an index reads back fr
     const decompressor = try allocator.create(zipir.bgzf.Decompressor);
     defer allocator.destroy(decompressor);
     decompressor.init(&reader.interface, .{});
-    const offset = 2 * TEXT.len + 5 * 30;
+    const offset = 2 * TEXT.len - 13;
     try decompressor.seekUncompressed(&reader, index.slice(), offset);
-    const line = decompressor.reader.takeDelimiterExclusive('\n') catch return decompressor.err.?;
-    try std.testing.expectEqualStrings("zipir from an outside package", line);
+    const line = decompressor.reader.takeDelimiterExclusive('\n') catch |err| return decompressor.err orelse err;
+    try std.testing.expectEqualStrings("side package", line);
 }
 
 const Source = struct {
@@ -158,7 +158,7 @@ test "[integration] - [package]: a tar archive inside gzip reads back entry for 
     var tar_reader: zipir.tar.Reader(Visitor) = .init(&visitor, .{ .name = &name, .link = &link });
     var gz: std.Io.Reader = .fixed(sink.buffered());
     decompressor.init(&gz, .{});
-    _ = decompressor.reader.streamRemaining(&tar_reader.writer) catch return decompressor.err.?;
+    _ = decompressor.reader.streamRemaining(&tar_reader.writer) catch |err| return decompressor.err orelse err;
     const summary = try tar_reader.finish();
     try std.testing.expectEqual(@as(u64, 1), summary.entries);
     try std.testing.expect(summary.end_marker);

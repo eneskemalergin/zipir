@@ -15,15 +15,15 @@ The published report, [bench/linux-x86-avx2](https://github.com/eneskemalergin/z
 
 Each preset has one comparator per codec, chosen by a rule rather than by the result, so a reader can predict it:
 
-- `fast` against the first level of the format's other tools, on time.
-- `even` against the middle of their level ladder, on size at zipir's speed.
-- `dense` against the highest level that still buys about 1% of size per doubling of time (the [Presets](Presets) page says how that level is found), on size at zipir's speed.
+- `fast` against the tool whose first level is the fastest, on time.
+- `dense` against the highest level that still buys about 1% of size per doubling of time (the [Presets](Presets) page says how that level is found), on size at zipir's speed. Of the tools, it is the one whose such level writes the least.
+- `even` against the middle level of the same tool, on size at zipir's speed.
 
-The comparator always streams, as zipir does. A tool that reads the whole input into memory first, such as zflate, appears in every table and figure of the report but is never a comparator: it does a different job from a reader and writer that work in fixed memory. Decoding is set against the fastest streaming decoder of the format.
+The comparator always streams, as zipir does. A tool that reads the whole input into memory first, such as zflate, is shown in the report's figures and interactive page but is never a comparator: it does a different job from a reader and writer that work in fixed memory. libdeflate is such a tool too: it is measured in BGZF, inside `bgzip`, where each block is a whole input, and not in gzip, zlib, or raw DEFLATE. Decoding is set against the fastest streaming decoder of the format.
 
 ## How the numbers are taken
 
-- **Correctness first.** Before anything is timed, every command runs once and its output is decoded by an independent decoder (GNU gzip, Python's zlib, or `zstd -d` from libzstd 1.5.7) and compared with the input. A tool is timed only on the inputs it got right; in the published run all 3,905 checks passed.
+- **Correctness first.** Before anything is timed, every command runs once and its output is decoded by an independent decoder (GNU gzip, Python's zlib, or `zstd -d`) and compared with the input. A tool is timed only on the inputs it got right; in the published run all 3,905 checks passed, those of the other tools included.
 - **Two tools, one batch.** Every tool for one input and operation runs in the same interleaved rounds, and each process is timed beside the same command on an empty input, whose time is subtracted. A position is the comparator's time over zipir's inside that batch, so load on the machine slows both alike. Absolute speeds are only context: the same command timed in two batches of the published run differs by 0.7% at the median and up to 2% at the 90th percentile.
 - **One figure per preset.** Each position is the median over the 14 compressible inputs, with its 10th to 90th percentile beside it. Random and already-compressed inputs, which an encoder can only store or enlarge, are reported apart and enter no median. A position within its pair's own noise of 1x is called level.
 - **Size and speed together.** A faster compressor often writes larger files, so `even` and `dense` are also read at equal speed: the comparator's size where its levels reach zipir's speed.
@@ -32,4 +32,4 @@ The comparator always streams, as zipir does. A tool that reads the whole input 
 
 ## Run it yourself
 
-The engine is in [`bench/`](https://github.com/eneskemalergin/zipir/tree/main/bench): it builds the pinned inputs, prints what a run will time and how long it will take, checks every command, times it, and writes the report. Its [README](https://github.com/eneskemalergin/zipir/blob/main/bench/README.md) gives the commands. The peers are built by [`tools/install.sh`](https://github.com/eneskemalergin/zipir/tree/main/tools), and timing uses [Zebrac](https://github.com/eneskemalergin/zebrac) 0.6.2 on Linux x86-64. The published set takes about 55 minutes of measuring on this host, plus a few minutes to build the tools once per commit.
+The engine is in [`bench/`](https://github.com/eneskemalergin/zipir/tree/main/bench): it builds the pinned inputs, prints what a run will time and how long it will take, checks every command, times it, and writes the report. Its [README](https://github.com/eneskemalergin/zipir/blob/main/bench/README.md) gives the commands. The peers are built by [`tools/install.sh`](https://github.com/eneskemalergin/zipir/tree/main/tools), and timing uses [Zebrac](https://github.com/eneskemalergin/zebrac) 0.6.2 to 0.7.x on Linux x86-64. The published set takes about 55 minutes of measuring on this host, plus a few minutes to build the tools once per commit.

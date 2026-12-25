@@ -13,7 +13,7 @@ zipir --version
 zipir --help
 ```
 
-`FORMAT` is `gzip`, `zlib`, `deflate`, `zstd`, `lz4`, `snappy`, or `bgzf`, and `tar` does not take `deflate`. `FILE` defaults to standard input, and `-` names it explicitly, except for `bgzf index`, which needs a file. Output goes to standard output, except the `.gzi` that `bgzf index` writes beside its input, and input files are never changed. The examples on this page share one file, `notes.txt`:
+`FORMAT` is `gzip`, `zlib`, `deflate`, `zstd`, `lz4`, `snappy`, or `bgzf`, and `tar` does not take `deflate`. `FILE` defaults to standard input, and `-` names it explicitly, except for `bgzf index`, which needs a file. Output goes to standard output, except the `.gzi` that `bgzf index` writes beside its input, and input files are never changed. `zipir` alone prints its version. The examples on this page share one file, `notes.txt`:
 
 <!-- file: notes.txt -->
 ```text
@@ -33,7 +33,7 @@ $ zipir decompress twice.txt.gz | wc -l
 
 - `--format` chooses `gzip`, `zlib`, `deflate` (raw DEFLATE, no header or check), `zstd`, `lz4` (LZ4 frames, as in `.lz4` files), `snappy` (the framing format, as in `.sz` files), or `bgzf`.
 - With `--format zstd`, the frame header records the input's size, as `zstd` writes it, so a reader can size its output before decoding. Input of up to 128 KiB always has it. Above that, a regular file has it, while standard input and a pipe have none, nor does a file that reports no size, as files under `/proc` do.
-- A regular file of 128 KiB or more that grows or shrinks while `--format zstd` reads it stops the command with `InputSizeChanged`, because the header already holds the size the file had at the start. Give a file that is still being written on standard input instead, where no such size is recorded: `zipir compress --format zstd < app.log`. A smaller file is compressed as it was read.
+- A regular file of 128 KiB or more that grows or shrinks while `--format zstd` reads it stops the command with `InputSizeChanged`, because the header already holds the size the file had at the start. Give a file that is still being written on standard input instead, where no such size is recorded: `zipir compress --format zstd < app.log`. A file under 128 KiB is compressed as it is read, whatever its size was before.
 - `--fast`, `--even`, and `--dense` choose the preset; `--level 1`, `--level 5`, and `--level 9` are older spellings of the same three. [Presets](Presets) says what each one promises, what it is compared with, and when its output bytes may change.
 - `--binary` cuts BGZF blocks at full size, 65,280 bytes of input each; with any other format it is a usage error. Without it, BGZF blocks end at text lines, as `bgzip`'s do, unless the first 64 KiB of input hold a NUL byte.
 
@@ -59,7 +59,7 @@ flowchart LR
 
 <p align="center"><sub><b>Figure 1.</b> How <code>--format auto</code> picks a decoder: the checks run in their numbered order, and the first that matches decides. Raw DEFLATE has no signature, so it never reaches a green outcome; empty input counts as gzip, which reports it <code>Truncated</code>.</sub></p>
 
-zstd and LZ4 share their skippable frames. When skippable frames of more than 32 KiB in all come before the first LZ4 frame, name the format with `--format lz4`.
+zstd and LZ4 share their skippable frames. When skippable frames of 32 KiB or more in all come before the first LZ4 frame, name the format with `--format lz4`.
 
 ```console
 $ zipir compress --format deflate notes.txt > notes.deflate
@@ -74,7 +74,7 @@ gzip, zlib, BGZF and zstd all start with bytes that say what they are.
 
 - `--format gzip` reads BGZF as ordinary gzip, since every BGZF block is a gzip member. `--format bgzf` refuses gzip that is not BGZF, with `NotBgzf`.
 - Concatenated gzip members decode as one stream, and so do concatenated Snappy streams, and zstd or LZ4 frames, with any skippable frames between them skipped.
-- A zstd frame whose window is over 8 MiB, which `zstd --long` and the `--ultra` levels write on large inputs, is `WindowTooLarge` ([Formats and limits](Formats-and-Limits#zstd)). The command adds a line saying so and naming `zstd -d`, or `zstd.SliceDecoder` in a program, which take any window.
+- A zstd frame whose window is over 8 MiB, which `zstd --long` and the `--ultra` levels write on large inputs, is `WindowTooLarge` ([Formats and limits](Formats-and-Limits#zstd)). The command adds a line saying so and naming `zstd -d`, or `zstd.SliceDecoder` in a program, which take larger ones.
 - `--max-output-bytes N` fails once the decoded output would pass `N` bytes, so a small file cannot expand without bound. What was decoded up to the limit has already been written:
 
 ```console
@@ -121,7 +121,7 @@ $ echo $?
 
 ## tar
 
-- `tar list` prints one line per entry: mode, size, time, and name, the columns of GNU `tar -tv --full-time` without the owner, with the time in UTC. Control characters, the backslash, and bytes that are not UTF-8 are printed as GNU `tar` prints them in a UTF-8 locale, such as `\n` and `\033`, so every entry stays on its own line.
+- `tar list` prints one line per entry: mode, size, time, and name, the columns of GNU `tar -tv --full-time` without the owner, with the time in UTC. The time is the header's own field; the finer or earlier one that a pax archive can hold besides is not read. Control characters, the backslash, and bytes that are not UTF-8 are printed as GNU `tar` prints them in a UTF-8 locale, such as `\n` and `\033`, so every entry stays on its own line.
 - `tar test` checks every header and the end-of-archive blocks and prints nothing.
 - For both, `--format auto` also detects a plain archive (`none`). An archive whose entries are whole but whose end blocks are missing is a warning for `list` and an error for `test`. An archive cut inside an entry is `Truncated` for both, and `list` first prints the entries it read up to the cut.
 - `tar create` archives each `PATH` and, for directories, their contents in byte order of names. Paths must be relative and must not have a `..` component. Symlinks are stored as links and never followed, not even one that takes the place of a file or folder while the command runs: the folder is packed as it was, and for a file the command stops; hardlinked files are stored whole. Every entry gets owner 0 and time 0, so the same names, contents and modes give the same archive. Other file types are skipped with a warning, and so is the archive itself when it is written into a folder that it packs. A file that changes while it is read is a warning, because the archive may hold a mix of old and new content; one that gets shorter is the error `SourceTooShort`.

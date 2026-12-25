@@ -384,6 +384,55 @@ test "[failure] - [writer]: every call fails after finish and after a failed out
     }
 }
 
+test "[failure] - [writer]: an output that is full at any byte of a stream makes the writer fail, in every format" {
+    const allocator = std.testing.allocator;
+    const plain = support.repeat("full at any byte\n", 6);
+    var stream: [4 * plain.len]u8 = undefined;
+    inline for (.{ zipir.gzip, zipir.zlib, zipir.deflate, zipir.bgzf, zipir.zstd, zipir.lz4, zipir.snappy }) |Codec| {
+        const encoder = try allocator.create(Codec.Compressor);
+        defer allocator.destroy(encoder);
+        var output = std.Io.Writer.fixed(&stream);
+        try writeWhole(encoder, &output, plain);
+        const len = output.end;
+        for (0..len + 1) |room| {
+            output = std.Io.Writer.fixed(stream[0..room]);
+            const written = writeWhole(encoder, &output, plain);
+            if (room < len) try std.testing.expectError(error.WriteFailed, written) else try written;
+        }
+    }
+}
+
+fn writeWhole(encoder: anytype, output: *std.Io.Writer, plain: []const u8) !void {
+    try encoder.init(output, .{});
+    try encoder.writer.writeAll(plain);
+    _ = try encoder.finish();
+}
+
+test "[property] - [writer]: room asked for with bytes to keep comes behind those bytes, or not at all" {
+    const allocator = std.testing.allocator;
+    const plain = try makePlain(allocator, 200_000);
+    defer allocator.free(plain);
+    inline for (.{ zipir.gzip, zipir.zlib, zipir.deflate, zipir.bgzf, zipir.zstd, zipir.lz4, zipir.snappy }) |Codec| {
+        const encoder = try allocator.create(Codec.Compressor);
+        defer allocator.destroy(encoder);
+        for ([_]usize{ 5_000, 20_000, 32_768 }) |n| for ([_]usize{ 1, 20_000, 32_768 }) |kept| {
+            var discard: std.Io.Writer.Discarding = .init(&.{});
+            try encoder.init(&discard.writer, .{ .preset = .fast });
+            const w = &encoder.writer;
+            var at: usize = 0;
+            while (at + n <= plain.len) : (at += n) {
+                const room = w.writableSliceGreedyPreserve(kept, n) catch |e| {
+                    try std.testing.expectEqual(error.WriteFailed, e);
+                    break;
+                };
+                try std.testing.expect(std.mem.endsWith(u8, w.buffer[0..w.end], plain[at -| kept..at]));
+                @memcpy(room[0..n], plain[at..][0..n]);
+                w.advance(n);
+            }
+        };
+    }
+}
+
 test "[property] - [writer]: BGZF output depends only on the bytes, and its errors are named" {
     const allocator = std.testing.allocator;
     const plain = try makePlain(allocator, 300_000);

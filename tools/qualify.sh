@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 # Check comparison peers against independent references (GNU gzip, Python zlib, and the BGZF
 # structure walker in common.sh) on the local corpus before they are timed. Writes tools/.local/qualify/TOOL/{checks,receipt}.tsv.
-# Not a project L2 gate.
 
 set -euo pipefail
 # shellcheck source=tools/common.sh

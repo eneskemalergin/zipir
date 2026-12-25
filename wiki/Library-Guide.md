@@ -28,7 +28,7 @@ To build against a local checkout without editing `build.zig.zon`, run `zig buil
 
 A workspace is large, from 11 KB for a slice decoder to 8.9 MB for a zstd decompressor, so allocate it once and reuse it; the [API reference](API#workspace-sizes) has each size. A zstd workspace is touched only as far as a frame or preset needs, so the part a stream does not use costs address space, not memory.
 
-`init` sets a workspace up in place and resets it, also after an error. The reader or writer lives inside it, so the workspace must not move while it is in use.
+`init` sets a workspace up in place and resets it, also after an error. The reader or writer lives inside it, so the workspace must not move while it is in use. Slice and block encoders and decoders have no `init`: `create` is enough.
 
 ## Which type to use
 
@@ -40,7 +40,7 @@ flowchart LR
     q2 -- "in order" --> dec([format.Decompressor])
     q2 -- "jump, a BGZF file" --> seek([bgzf.Decompressor<br/>with seek])
     q1 -- "whole, in memory" --> q3[which format?]
-    q3 -- "gzip, zlib,<br/>raw DEFLATE, zstd" --> slice([format.SliceDecoder])
+    q3 -- "any format<br/>but BGZF" --> slice([format.SliceDecoder])
     q3 -- "one BGZF block" --> block([bgzf.BlockDecoder])
     q3 -- "a whole<br/>BGZF file" --> fixed([bgzf.Decompressor<br/>over a fixed reader])
     classDef ok fill:#116329,stroke:#4ac26b,color:#ffffff
@@ -48,7 +48,7 @@ flowchart LR
     linkStyle default stroke:#8b949e
 ```
 
-<p align="center"><sub><b>Figure 1.</b> Reading; <code>format</code> stands for <code>gzip</code>, <code>zlib</code>, <code>deflate</code>, <code>zstd</code> or <code>bgzf</code>. A slice decoder needs the whole stream and a buffer for all of its output, and in return keeps only tables (11 KB, or 27 KB for zstd). A whole BGZF file has no slice decoder of its own; its reader runs over a fixed reader just as well.</sub></p>
+<p align="center"><sub><b>Figure 1.</b> Reading; <code>format</code> stands for <code>gzip</code>, <code>zlib</code>, <code>deflate</code>, <code>zstd</code>, <code>lz4</code>, <code>snappy</code> or <code>bgzf</code>. A slice decoder needs the whole stream and a buffer for all of its output, and in return keeps only tables (11 KB, 27 KB for zstd, nothing for LZ4 and Snappy). A whole BGZF file has no slice decoder of its own; its reader runs over a fixed reader just as well.</sub></p>
 
 Writing has one type per format, `format.Compressor`, plus `bgzf.BlockEncoder` for BGZF blocks you cut and place yourself ([BGZF, indexes, and seeking](#bgzf-indexes-and-seeking)).
 
@@ -70,7 +70,7 @@ while (decoder.reader.peekGreedy(1)) |chunk| {
 }
 ```
 
-A borrowed chunk is a view of the decompressor's own buffer, so this loop copies no decoded byte; the chunk stays valid until the next call on `decoder.reader`. Reading into a buffer of your own (`readSliceShort`, `readSliceAll`) copies each byte once more, and a record that spans two chunks can be taken whole, still borrowed, with `takeDelimiterInclusive` or `take(n)`, as long as it is at most 128 KiB (64 KiB for BGZF, LZ4, and Snappy): a peek of that size always fits. The same loop reads a connection that stays open: it gets everything the sender has flushed before it waits for more.
+A borrowed chunk is a view of the decompressor's own buffer, so this loop copies no decoded byte; the chunk stays valid until the next call on `decoder.reader`. Reading into a buffer of your own (`readSliceShort`, `readSliceAll`) copies each byte once more, and a record that spans two chunks can be taken whole, still borrowed, with `takeDelimiterInclusive` or `take(n)`, as long as it is at most 128 KiB (64 KiB for BGZF, LZ4, and Snappy): a peek of that size always fits. The same loop reads a connection that stays open: it gets everything the sender has flushed before it waits for more. A file that is still being written gives everything flushed so far as well, and then ends in `Truncated`.
 
 A failed read is always `error.ReadFailed`; `decoder.err` then holds the reason, such as `CrcMismatch`, `Truncated`, `TrailingData`, or the input reader's own `ReadFailed`. Bytes read before that error came before the failed check, so treat them as unverified until the end of the stream ([when decoded bytes become readable](Formats-and-Limits#when-decoded-bytes-become-readable)). To decode a whole stream into a writer, use one pump: `decoder.reader.streamRemaining(writer)`. The input reader's buffer can be any size, except that `trailing_data = .leave` needs 16 bytes (28 for BGZF, 8 for zstd, 4 for LZ4) to leave the following bytes in it.
 
@@ -93,7 +93,9 @@ _ = try encoder.finish();
 try out.interface.flush();
 ```
 
-`finish` writes the final block and the trailer and returns the number of plain bytes; the writer then fails until the next `init`. `encoder.writer.flush()` is a full flush: everything written so far can be decoded, and the next bytes start a new history. Neither flushes your output writer; flush it yourself. Give that writer a buffer of 4 KiB or more: gzip, zlib, and raw DEFLATE hand over their bytes a few at a time. A contiguous request of up to 32 KiB (`writableSlice`, `writeInt`, `print`) always fits.
+`finish` writes the final block and the trailer and returns the number of plain bytes; the writer then fails until the next `init`. `encoder.writer.flush()` is a full flush: everything written so far can be decoded, and the next bytes start a new history. Neither flushes your output writer; flush it yourself. Give that writer a buffer of 4 KiB or more: gzip, zlib, and raw DEFLATE hand over their bytes a few at a time. A contiguous request of up to 32 KiB (`writableSlice`, `writeInt`, `print`) always fits. `finish` alone is enough at the end: a `flush` just before it makes a small stream much slower to write, zstd and LZ4 most of all, because the compressor then has to expect more.
+
+A decoder that keeps its history in the buffer of the writer it writes to needs memory of its own here. `std.compress.flate.Decompress` does so when it is given no window, and then stops with `WriteFailed` after 64 to 160 KiB; give it a buffer of `std.compress.flate.max_window_len` bytes.
 
 To compress a slice into memory of your own, use `SliceEncoder`. With `compressBound` bytes of room it cannot run out, because no stream of that many plain bytes takes more, at any preset:
 
@@ -110,7 +112,7 @@ In a smaller buffer, `encode` fails with `OutputTooSmall` when the stream does n
 
 ## zlib and raw DEFLATE
 
-`zipir.gzip`, `zipir.zlib`, `zipir.deflate`, `zipir.zstd`, `zipir.lz4`, and `zipir.snappy` have the same `Decompressor`, `DecompressOptions`, `DecompressError`, `Compressor`, `CompressOptions`, `CompressError`, `SliceDecoder`, and `SliceEncoder`, so all of them read and write exactly as above; `zipir.bgzf` has the same names with options and results of its own ([BGZF, indexes, and seeking](#bgzf-indexes-and-seeking)). `zipir.Decompressor(.zlib)` and `zipir.Compressor(.zlib)` name the same types when the format is a comptime value. When only the data knows its format, `zipir.detect` looks at a reader's next bytes and consumes none of them:
+`zipir.gzip`, `zipir.zlib`, `zipir.deflate`, `zipir.zstd`, `zipir.lz4`, and `zipir.snappy` have the same `Decompressor`, `DecompressOptions`, `DecompressError`, `Compressor`, `CompressOptions`, `CompressError`, `SliceDecoder`, and `SliceEncoder`, so all of them read and write exactly as above; `zipir.bgzf` has the same names with options and results of its own ([BGZF, indexes, and seeking](#bgzf-indexes-and-seeking)). `zipir.Decompressor(.zlib)` and `zipir.Compressor(.zlib)` name the same types when the format is a comptime value. When only the data knows its format, `zipir.detect` looks at the next bytes of a reader with a buffer, and consumes none of them:
 
 ```zig
 // Any format that announces itself, read through one function.
@@ -125,7 +127,7 @@ switch (format) {
 }
 ```
 
-For many independent streams already in memory, such as the pages of a columnar file or the binary arrays of an mzML file, `SliceDecoder` decodes one complete gzip, zlib, or raw DEFLATE stream straight into a buffer you own, with an 11 KB workspace and up to about 16.3 KiB of stack:
+For many independent streams already in memory, such as the pages of a columnar file or the binary arrays of an mzML file, `SliceDecoder` decodes one complete gzip, zlib, or raw DEFLATE stream straight into a buffer you own, with an 11 KB workspace and about 21 KB of stack:
 
 ```zig
 // One whole zlib stream in memory, decoded into a buffer of the size you expect.
@@ -141,9 +143,9 @@ For zlib, `decode` checks the header and the Adler-32. For gzip it decodes every
 
 `zipir.zstd` reads and writes zstd frames (RFC 8878) through the same reader and writer as above. Its reader takes frames whose window is at most 8 MiB, which covers every level of the `zstd` command up to 19 without `--long`; [Formats and limits](Formats-and-Limits#zstd) has what it checks and rejects.
 
-The `Compressor` writes one frame with a content checksum; input of up to 128 KiB is written as a single frame segment that records its size. Unlike the DEFLATE compressors, `encoder.writer.flush()` ends the current block without restarting the history.
+The `Compressor` writes one frame with a content checksum; input of up to 128 KiB is written as a single frame segment that records its size, unless `flush` comes before `finish`. Unlike the DEFLATE compressors, `encoder.writer.flush()` ends the current block without restarting the history.
 
-For frames held whole in memory, `zstd.SliceDecoder` decodes every frame of a slice into a buffer you own. The buffer is also the history, so it takes frames of any window:
+For frames held whole in memory, `zstd.SliceDecoder` decodes every frame of a slice into a buffer you own. The buffer is also the history, so it takes frames of any window up to 2 GiB:
 
 ```zig
 // Every frame of a zstd stream in memory, decoded into a buffer of the size you expect.
@@ -190,9 +192,18 @@ try reader.seekUncompressed(&file_reader, index.slice(), 1_000_000);
 const line = try reader.reader.takeDelimiterExclusive('\n');
 ```
 
-The index storage is yours; when it is full, the compressor's writer fails and `writer.err` is `IndexFull`. `.split = .lines` gives exactly the block boundaries of `bgzip` 1.24 on text; `.fill` makes full blocks. `zipir.bgzf.IndexReader` reads a `.gzi` file back and rejects entries that do not increase strictly.
+The index storage is yours: one entry for each block but the first, so 4,096 are enough for 267 MB with `.fill`, and for a little less with `.lines`. When it is full, the compressor's writer fails and `writer.err` is `IndexFull`. `init` empties the builder, so one can serve file after file. `.split = .lines` gives exactly the block boundaries of `bgzip` 1.24 on text; `.fill` makes full blocks. `zipir.bgzf.IndexReader` reads a `.gzi` file back and rejects entries that do not increase strictly. It also wants the size of the BGZF file, to reject entries that point past its end:
 
-`reader.tell()` gives the virtual offset of the next byte a read returns, the offset a BAM index records for each record: call it before reading a record, and `seek` to it later to come back. Between blocks it names the start of the next block with data; htslib's `bgzf_tell` names the next block even when it is empty, so the two differ where an empty block sits between data blocks. It answers from the last 16 blocks with data the decompressor decoded, so `PositionUnavailable` means a single peek held more than 16 of them.
+```zig
+// The entries of reads.fastq.gz.gzi, for seeks in reads.fastq.gz.
+var entries: std.ArrayList(zipir.bgzf.IndexEntry) = .empty;
+defer entries.deinit(allocator);
+var index = try zipir.bgzf.IndexReader.init(&gzi_reader.interface, try file_reader.getSize());
+while (try index.next()) |entry| try entries.append(allocator, entry);
+try reader.seekUncompressed(&file_reader, entries.items, 1_000_000);
+```
+
+`reader.tell()` gives the virtual offset of the next byte a read returns, the offset a BAM index records for each record: call it before reading a record, and `seek` to it later to come back. Between blocks it names the start of the next block with data if that is decoded already, and otherwise the block that follows, as htslib's `bgzf_tell` always does. The two can differ where an empty block sits between data blocks, and a seek to either gives the same bytes. It answers from the last 16 blocks with data the decompressor decoded, so `PositionUnavailable` means a single peek held more than 16 of them.
 
 For work on single blocks, `zipir.bgzf.scan` walks block headers without decoding, `blockSize` tells a block's length from its first bytes, `BlockDecoder` decodes one whole block, and `BlockSplitter` with `BlockEncoder` write blocks one at a time.
 
@@ -226,35 +237,82 @@ To change the start of a BGZF file, such as a BAM header, without recompressing 
 var input: std.Io.Reader = .fixed(original);
 var scanner = zipir.bgzf.scan(&input, .{});
 const first = (try scanner.next()).?;
-const n = try block_decoder.decodeBlock(original[@intCast(first.coffset)..][0..first.size], &plain);
+const n = try block_decoder.decodeBlockInto(original[@intCast(first.coffset)..][0..first.size], &plain);
 // ... edit plain[0..n] ...
 try out.writeAll(block[0..try encoder.compressBlock(plain[0..n], &block, .even)]);
 try out.writeAll(original[first.size..]);
 ```
 
-`decodeBlock` writes `plain` only once the block's checks pass. When the caller discards its buffer on any error anyway, as a block cache does, `decodeBlockInto` decodes straight into it and saves the copy of every byte.
+`decodeBlockInto` decodes straight into `plain`, which holds nothing useful after an error. Where a buffer has to stay as it was when a block is damaged, `decodeBlock` writes it only once the block's checks have passed, at the cost of one more copy.
 
 ## tar through any format
 
-`zipir.tar.Writer(Source)` is a reader of the archive it builds, so a compressor pulls from it, and `zipir.tar.Reader(Visitor)` is a writer that calls the visitor per entry, so a decompressor pushes into it. A `.tar.gz` round trip:
+`zipir.tar.Writer(Source)` is a reader of the archive it builds, so a compressor pulls from it, and `zipir.tar.Reader(Visitor)` is a writer that calls the visitor per entry, so a decompressor pushes into it. You write both types, and the methods zipir calls have to be `pub`:
 
 ```zig
-// Source declares `next(*Source) !?zipir.tar.Entry` and `data(*Source) *std.Io.Reader`.
+// Hands out the entries of an archive, here from a list in memory.
+const Source = struct {
+    files: []const File,
+    at: usize = 0,
+    bytes: std.Io.Reader = .fixed(""),
+
+    const File = struct { name: []const u8, bytes: []const u8 };
+
+    pub fn next(self: *Source) error{}!?zipir.tar.Entry {
+        if (self.at == self.files.len) return null;
+        const file = self.files[self.at];
+        self.at += 1;
+        self.bytes = .fixed(file.bytes);
+        return .{ .name = file.name, .link_name = "", .kind = .file, .size = file.bytes.len, .mode = 0o644, .mtime = 0 };
+    }
+
+    pub fn data(self: *Source) *std.Io.Reader {
+        return &self.bytes;
+    }
+};
+
+// Adds up the bytes of all regular files.
+const Visitor = struct {
+    total: u64 = 0,
+
+    pub fn entry(_: *Visitor, found: zipir.tar.Entry) error{}!zipir.tar.Action {
+        return if (found.kind == .file) .read else .skip;
+    }
+
+    pub fn data(self: *Visitor, bytes: []const u8) error{}!void {
+        self.total += bytes.len;
+    }
+
+    pub fn entryEnd(_: *Visitor) error{}!void {}
+};
+```
+
+With them, a `.tar.gz` round trip:
+
+```zig
 var tar_buffer: [4096]u8 = undefined;
 var archive: zipir.tar.Writer(Source) = .init(&source, &tar_buffer, .{});
 try gz.init(&out.interface, .{});
-_ = try archive.reader.streamRemaining(&gz.writer);
+_ = archive.reader.streamRemaining(&gz.writer) catch |err| {
+    if (err == error.ReadFailed) _ = try archive.finish(); // the source's own error
+    return err;
+};
+const entries = try archive.finish();
 _ = try gz.finish();
 try out.interface.flush();
 
-// Visitor declares `entry(*Visitor, Entry) !Action`, `data(*Visitor, []const u8) !void`, and `entryEnd(*Visitor) !void`.
 var name: [zipir.tar.MAX_NAME + 1]u8 = undefined;
 var link: [zipir.tar.MAX_NAME + 1]u8 = undefined;
 var tar_reader: zipir.tar.Reader(Visitor) = .init(&visitor, .{ .name = &name, .link = &link });
 gunzip.init(&in.interface, .{});
-_ = try gunzip.reader.streamRemaining(&tar_reader.writer);
+_ = gunzip.reader.streamRemaining(&tar_reader.writer) catch |err| switch (err) {
+    error.ReadFailed => return gunzip.err.?,
+    error.WriteFailed => {}, // `finish` says why
+};
 const summary = try tar_reader.finish(); // entries, and whether the end blocks were there
 ```
+
+A plain `.tar` needs no codec: pump the file's own reader into `tar_reader.writer`, and `archive.reader` into the file's writer.
 
 `Source.data` must hand out exactly `Entry.size` bytes; fewer is `SourceTooShort`. The visitor's `entry` returns `.read` to receive the entry's bytes through `data`, or `.skip`. Entry names borrow the `Names` buffers until the next entry. Both `finish` calls return the cause of a failure, and `Truncated` when the archive is not complete.
 

@@ -175,7 +175,9 @@ test "[failure] - [gzip decompressor]: validates headers blocks CRC and ISIZE" {
     const cases = .{
         .{ 0, @as(u8, 1), error.BadHeader },
         .{ 2, @as(u8, 1), error.UnsupportedMethod },
-        .{ 3, @as(u8, 32), error.ReservedFlag },
+        .{ 3, @as(u8, 0x20), error.ReservedFlag },
+        .{ 3, @as(u8, 0x40), error.ReservedFlag },
+        .{ 3, @as(u8, 0x80), error.ReservedFlag },
         .{ 10, @as(u8, 2), error.BadBlock },
         .{ seed.len - 8, @as(u8, 1), error.CrcMismatch },
         .{ seed.len - 4, @as(u8, 1), error.IsizeMismatch },
@@ -187,6 +189,11 @@ test "[failure] - [gzip decompressor]: validates headers blocks CRC and ISIZE" {
         var writer: std.Io.Writer.Discarding = .init(&.{});
         try std.testing.expectError(case[2], support.decompressAll(decoder, &reader, &writer.writer, .{}));
     }
+    @memcpy(damaged, seed);
+    for (damaged[seed.len - 8 ..]) |*byte| byte.* ^= 1;
+    var reader = std.Io.Reader.fixed(damaged);
+    var writer: std.Io.Writer.Discarding = .init(&.{});
+    try std.testing.expectError(error.IsizeMismatch, support.decompressAll(decoder, &reader, &writer.writer, .{}));
 }
 
 test "[edge] - [gzip decompressor]: strict trailing data empty members and fixed output capacity" {

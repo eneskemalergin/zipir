@@ -427,11 +427,13 @@ PUBLIC_PATH = re.compile(r"(?:/[\w.+-]+)+/([\w.+-]+)|\btmp/(?:[\w.+-]+/)*([\w.+-
 
 def run_lines(run):
     """run.tsv: what a report page shows of the run beyond its measurements: how many of zipir's outputs decoded back
-    (checks.tsv, the empty start-up inputs left out) and the provenance lines, with every path cut to its last
+    (checks.tsv, the empty start-up inputs left out), how many of every tool's (with them), and the provenance lines, with every path cut to its last
     component, the tools checkout named only by its commit and the plan's private lines left out."""
     d = DATA / "results" / run
-    rows = [r for r in corpus.read_tsv(d / "checks.tsv") if r["tool"].startswith("zipir-") and not r["input"].startswith("empty")]
-    out = [("checks_zipir_ok", str(sum(r["ok"] == "yes" for r in rows))), ("checks_zipir_total", str(len(rows)))]
+    every = corpus.read_tsv(d / "checks.tsv")
+    rows = [r for r in every if r["tool"].startswith("zipir-") and not r["input"].startswith("empty")]
+    out = [(f"checks_{who}_{k}", str(v)) for who, rs in (("zipir", rows), ("all", every))
+           for k, v in (("ok", sum(r["ok"] == "yes" for r in rs)), ("total", len(rs)))]
     for line in (d / "provenance.txt").read_text().splitlines():
         if line.startswith("plan:"):
             continue
@@ -449,6 +451,7 @@ def build_report(rows):
     shapes = sorted({r["shape"] for r in rows if r["part"] == "lanes" and r["op"] == "compress"})
     loads = [r["load"] for r in rows if r["load"] is not None]
     rounds = [r["n"] for r in rows if r["part"] == "lanes" and r["n"]]
+    curve = [r["n"] for r in rows if r["part"] == "curve" and r["n"]]
     ghz = [r["cycles"] / r["wall"] for r in rows if r["cycles"] and r["wall"]]
     codecs = []
     for fmt in ag.FORMATS:
@@ -475,7 +478,8 @@ def build_report(rows):
             "incompressible": [s for s in shapes if s in ag.INCOMPRESSIBLE], "batch_spread": batch_spread(rows),
             "round_spread": round_spread(rows),
             "load_average": {"min": round(min(loads), 1), "max": round(max(loads), 1)} if loads else None,
-            "rounds": ({"min": min(rounds), "max": max(rounds), "share_at_min": round(sum(n == min(rounds) for n in rounds) / len(rounds), 3)}
+            "rounds": ({"min": min(rounds), "max": max(rounds), "share_at_min": round(sum(n == min(rounds) for n in rounds) / len(rounds), 3),
+                        "curve_share_at_min": round(sum(n == min(rounds) for n in curve) / len(curve), 3) if curve else None}
                        if rounds else None),
             "ghz_median": round(ag.median(ghz), 3) if ghz else None}
     report = {"meta": meta, "tools": {t: ag.short(t) for t in sorted({r["tool"] for r in rows})}, "codecs": codecs}

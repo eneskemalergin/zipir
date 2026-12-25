@@ -3,9 +3,11 @@
 # runner saves a crashing input and still exits 0, so the log and the saved input decide.
 #   validation/fuzz.sh RUNS [LOG]      a campaign of RUNS (zig build fuzz --fuzz=RUNS) in ReleaseSafe
 #   validation/fuzz.sh --self-check    builds the planted target and requires the campaign to find its crash
-# FUZZ_FILTER=TEXT limits a campaign to the targets whose test name contains TEXT.
+# FUZZ_FILTER=TEXT limits a campaign to the targets whose test name contains TEXT. A campaign that is not done after
+# 15 minutes is stopped and has failed: give it fewer runs.
 set -euo pipefail
 cd "$(dirname "$0")"
+LIMIT=900
 
 self_check=false
 if [[ "${1:-}" == --self-check ]]; then
@@ -28,7 +30,13 @@ filter=()
 if [[ -n "${FUZZ_FILTER:-}" ]]; then
     filter=("-Dfilter=$FUZZ_FILTER")
 fi
-zig build fuzz -Doptimize=ReleaseSafe -Dplanted="$self_check" "${filter[@]}" --fuzz="$runs" >"$log" 2>&1 || status=$?
+# timeout runs the campaign in a process group of its own, which a Ctrl-C does not reach: the trap passes it on.
+timeout --kill-after=30 "$LIMIT" \
+    zig build fuzz -Doptimize=ReleaseSafe -Dplanted="$self_check" "${filter[@]}" --fuzz="$runs" >"$log" 2>&1 &
+campaign=$!
+trap 'kill "$campaign"; exit 130' INT TERM
+wait "$campaign" || status=$?
+trap - INT TERM
 grep -E '^(Fuzz test|Runs|Unique runs|Coverage):' "$log" || true
 
 found=false
@@ -47,6 +55,10 @@ if [[ "$self_check" == true ]]; then
 fi
 if [[ "$found" == true ]]; then
     printf 'fuzz.sh: a target crashed; the input is %s and the log %s\n' "$crash" "$log" >&2
+    exit 1
+fi
+if [[ "$status" -eq 124 || "$status" -eq 137 ]]; then
+    printf 'fuzz.sh: not done after %d s; give it fewer runs (log %s)\n' "$LIMIT" "$log" >&2
     exit 1
 fi
 if [[ "$status" -ne 0 ]]; then

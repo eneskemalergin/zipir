@@ -12,6 +12,8 @@ TOOL_JOBS="${TOOL_JOBS:-2}"
 REBUILD=0
 STAGE=""
 ORACLES=(bgzip)
+# Peers of a later tier that corpus.sh and qualify.sh decode with, so every set needs them.
+REFERENCES=(zstd-cli lz4-cli snzip)
 ALL_TARGETS=("${PEER_TOOLS[@]}" "${ORACLES[@]}")
 
 usage() {
@@ -20,7 +22,8 @@ usage() {
         '       tools/install.sh --list' \
         '' \
         "names: ${ALL_TARGETS[*]}" \
-        'prime and extended are the tools/peers.tsv tiers plus the oracles; all is every target.' \
+        'prime and extended are the tools/peers.tsv tiers plus the oracles, and prime also has the peers that' \
+        'make and decode the corpus; all is every target.' \
         '' \
         'Linux x86_64 only. Host gzip and pigz stay at /usr/bin. libdeflate, igzip, and zlib-ng' \
         'are native CLIs under ignored tools/.local/. TOOL_JOBS defaults to 2; KEEP_TOOL_WORK=1' \
@@ -44,6 +47,7 @@ expand_target() {
         prime | extended)
             PEER_SET="$1" selected_tools
             printf '%s\n' "${ORACLES[@]}"
+            [[ "$1" == extended ]] || printf '%s\n' "${REFERENCES[@]}"
             ;;
         *)
             [[ " ${ALL_TARGETS[*]} " == *" $1 "* ]] || usage_error "unknown target: $1"

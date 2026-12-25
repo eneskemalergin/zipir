@@ -2,7 +2,7 @@
 
 A preset says what a stream is for, not how hard an algorithm should try, so `fast`, `even` and `dense` mean the same in gzip, zlib, raw DEFLATE, BGZF, zstd, LZ4 and Snappy, and at every input size:
 
-- **`fast`** puts speed first. Its only promise about size is that the output is never much larger than the input: data that does not compress is stored as it is, so a stream grows by a few fixed bytes per block and per stream ([Formats and limits](Formats-and-Limits#zstd) works the bound out for zstd).
+- **`fast`** puts speed first. Its only promise about size is that the output is never much larger than the input: data that does not compress is stored as it is, so a stream grows by a few fixed bytes, and by a few more for each 32 to 128 KiB ([`compressBound`](API#the-shared-shape) gives the most it can be, and [Formats and limits](Formats-and-Limits#zstd) works that out for zstd).
 - **`even`** is the default: fast enough for everyday use, and aiming to compress about as well as the middle levels of the format's other tools.
 - **`dense`** aims for the smallest output, with speed second: the size other tools reach at the highest level still worth its time, in no more than their time.
 

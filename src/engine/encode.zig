@@ -5,7 +5,8 @@
 //! any other clears every head. A block never takes more than its input stored, so a stream without a flush takes at
 //! most `streamBound` of its input: one stored header for each window begun, since a block covers at most two windows
 //! and a stored block of two needs two headers. The preset tags are the zlib levels the CLI's hidden `--level 1|5|9`
-//! alias maps to.
+//! alias maps to. At `dense`, the shortest match for the literals in use and the rule that prefers the next match are
+//! libdeflate's (MIT; its notice is in `NOTICE`).
 
 const std = @import("std");
 const copy = @import("../kernel/copy.zig");

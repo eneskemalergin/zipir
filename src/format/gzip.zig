@@ -207,6 +207,12 @@ pub fn readTrailer(br: *decode.BitReader, crc_value: u32, size: u64) DecompressE
     if (std.mem.readInt(u32, footer[0..4], .little) != crc_value) return error.CrcMismatch;
 }
 
+test "[edge] - [gzip]: a member over 4 GiB has its size modulo 2^32 in the trailer" {
+    var input = std.Io.Reader.fixed("\x01\x02\x03\x04\x05\x00\x00\x00");
+    var br: decode.BitReader = .{ .reader = &input };
+    try readTrailer(&br, 0x0403_0201, (3 << 32) + 5);
+}
+
 test {
     _ = crc;
 }

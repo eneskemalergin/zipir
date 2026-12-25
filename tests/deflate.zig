@@ -61,6 +61,26 @@ test "[property] - [raw deflate]: output equals the gzip payload and decodes wit
     }
 }
 
+test "[property] - [raw deflate]: what is written after a flush decodes without the bytes before it" {
+    const encoder = try std.testing.allocator.create(Compressor);
+    defer std.testing.allocator.destroy(encoder);
+    const decoder = try std.testing.allocator.create(Decompressor);
+    defer std.testing.allocator.destroy(decoder);
+    const plain = support.repeat("the same bytes before a flush and after it\n", 20);
+    for ([_]zipir.Preset{ .fast, .even, .dense }) |preset| {
+        var bytes: [2 * plain.len]u8 = undefined;
+        var writer = std.Io.Writer.fixed(&bytes);
+        try encoder.init(&writer, .{ .preset = preset });
+        try encoder.writer.writeAll(plain);
+        try encoder.writer.flush();
+        const flushed = writer.end;
+        try encoder.writer.writeAll(plain);
+        _ = try encoder.finish();
+        try decode(decoder, writer.buffered(), support.repeat(plain, 2), 9, .{});
+        try decode(decoder, writer.buffered()[flushed..], plain, 9, .{});
+    }
+}
+
 test "[integration] - [raw deflate decompressor]: streams from std's compressor decode through short I/O" {
     const decoder = try std.testing.allocator.create(Decompressor);
     defer std.testing.allocator.destroy(decoder);

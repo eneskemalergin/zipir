@@ -11,8 +11,10 @@ libdeflate 1.26 and 1.27 (https://github.com/ebiggers/libdeflate)
 
 The decoding table layout, the table builder, the entries that hold two
 symbols, and the decode loops in src/engine/decode.zig and
-src/kernel/huff_loop.zig are derived from libdeflate, under the following
-license, reproduced from its COPYING file:
+src/kernel/huff_loop.zig, and the shortest match lengths by the number of
+literals and the rule that prefers the next match in src/engine/encode.zig are
+derived from libdeflate, under the following license, reproduced from its
+COPYING file:
 
 Copyright 2016 Eric Biggers
 Copyright 2024 Google LLC

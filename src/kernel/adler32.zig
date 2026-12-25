@@ -117,9 +117,11 @@ fn updatePortableChunk(start: u32, bytes: []const u8) u32 {
     return a | (b << 16);
 }
 
-fn reference(bytes: []const u8) u32 {
-    var a: u64 = 1;
-    var b: u64 = 0;
+const LARGEST: u32 = (MODULUS - 1) << 16 | (MODULUS - 1);
+
+fn reference(start: u32, bytes: []const u8) u32 {
+    var a: u64 = start & 0xffff;
+    var b: u64 = start >> 16;
     for (bytes) |byte| {
         a = (a + byte) % MODULUS;
         b = (b + a) % MODULUS;
@@ -134,10 +136,11 @@ test "[unit] - [adler]: stream starts at the zlib Adler-32 value" {
     try std.testing.expectEqual(@as(usize, 4), @sizeOf(Adler32));
 }
 
-test "[property] - [adler]: stream matches an independent reference across partitions" {
+test "[property] - [adler]: stream matches an independent reference across partitions, also where the sums are largest" {
     var bytes: [NMAX * 2 + 64]u8 = undefined;
     var random = std.Random.DefaultPrng.init(0x1357_2468);
-    random.fill(&bytes);
+    random.fill(bytes[0..NMAX]);
+    @memset(bytes[NMAX..], 0xff);
 
     const chunk_sizes = [_]usize{
         1,        2,    7,        15,        16, 31, 64, 128,
@@ -151,8 +154,10 @@ test "[property] - [adler]: stream matches an independent reference across parti
             stream.state = updatePortableChunk(stream.state, bytes[offset .. offset + amount]);
             offset += amount;
         }
-        try std.testing.expectEqual(reference(&bytes), stream.final());
+        try std.testing.expectEqual(reference(1, &bytes), stream.final());
     }
+    const highest = bytes[NMAX..][0..NMAX];
+    try std.testing.expectEqual(reference(LARGEST, highest), updatePortableChunk(LARGEST, highest));
 }
 
 test "[property] - [adler]: portable and dispatched streams produce the same checksum" {
@@ -217,8 +222,12 @@ test "[property] - [adler]: the AVX2 backend matches an independent reference at
         }
     }
     var large: [3 * NMAX + 8193]u8 = undefined;
-    random.fill(&large);
-    for ([_]usize{ NMAX - 1, NMAX, NMAX + 1, 8191, 8192, 8193, large.len }) |length| {
-        try std.testing.expectEqual(reference(large[0..length]), avx2Update(1, large[0..length]));
+    for ([_]bool{ false, true }) |largest| {
+        if (largest) @memset(&large, 0xff) else random.fill(&large);
+        for ([_]usize{ NMAX - 1, NMAX, NMAX + 1, 8191, 8192, 8193, large.len }) |length| {
+            for ([_]u32{ 1, LARGEST }) |start| {
+                try std.testing.expectEqual(reference(start, large[0..length]), avx2Update(start, large[0..length]));
+            }
+        }
     }
 }

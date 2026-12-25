@@ -24,7 +24,6 @@ store.sqlite (in the data directory, paths.DATA) has three tables:
 import csv
 import hashlib
 import json
-import os
 import platform
 import re
 import sqlite3
