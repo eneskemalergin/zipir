@@ -267,7 +267,7 @@ pub fn Decompressor(comptime Framing: type) type {
         fn makeRoom(self: *Self, capacity: usize) std.Io.Reader.RebaseError!void {
             const r = &self.reader;
             if (whole_streams) r.buffer = &self.decoder.buffer;
-            r.seek -= self.session.rebase(r.seek);
+            r.seek -= self.session.rebaseKeeping(r.seek, if (whole_streams) 0 else codes.WINDOW);
             r.end = self.session.out_pos;
             if (r.buffer.len - r.seek < capacity and self.phase != .done) return face.fail(self, error.PeekTooLarge);
         }

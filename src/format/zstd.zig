@@ -259,9 +259,7 @@ pub const Decompressor = struct {
         const before = self.pos;
         switch (block.kind) {
             0 => {
-                const bytes = try self.obtain(block.size);
-                @memcpy(self.buffer[before..][0..block.size], bytes);
-                self.release(bytes);
+                src.readSliceAll(self.buffer[before..][0..block.size]) catch |e| return inputError(e);
                 self.pos += block.size;
             },
             1 => {
@@ -371,7 +369,7 @@ const SMALL_MIN = [3][6]u32{
 const SMALL_SHAPES = .{
     .{ Preset.fast, 8, 6 },   .{ Preset.fast, 10, 6 }, .{ Preset.fast, 12, 6 }, .{ Preset.fast, 12, 5 },
     .{ Preset.fast, 8, 5 },   .{ Preset.fast, 10, 5 }, .{ Preset.even, 8, 5 },  .{ Preset.even, 10, 5 },
-    .{ Preset.even, 12, 5 },  .{ Preset.even, 14, 5 }, .{ Preset.even, 16, 6 }, .{ Preset.dense, 14, 5 },
+    .{ Preset.even, 12, 5 },  .{ Preset.even, 14, 5 }, .{ Preset.even, 14, 6 }, .{ Preset.dense, 14, 5 },
     .{ Preset.dense, 16, 5 },
 };
 
@@ -380,11 +378,12 @@ comptime {
     for (SMALL_LIMIT) |limit| std.debug.assert(std.math.isPowerOfTwo(limit));
     for (std.enums.values(Preset)) |preset| for (0..18) |k| {
         const n = 1 << k;
-        const least = smallMin(preset, n);
-        if (least == 0 or preset == .dense and n <= price.MAX) continue;
+        const search = if (preset == .dense and n <= price.MAX) .even else preset;
+        const least = smallMin(search, n);
+        if (least == 0) continue;
         for ([_]u32{ least, if (preset == .fast and n <= SMALL_LIMIT[0]) 5 else least }) |m| {
             for (SMALL_SHAPES) |s| {
-                if (preset == s[0] and smallLog(n) == s[1] and m == s[2]) break;
+                if (search == s[0] and smallLog(preset, n) == s[1] and m == s[2]) break;
             } else @compileError("a small block has no shape");
         }
     };
@@ -417,9 +416,9 @@ fn eightByteValues(bytes: []const u8) bool {
     return @popCount(runs8 & ~runs4) >= VALUE_RUNS;
 }
 
-fn smallLog(n: u32) u32 {
+fn smallLog(preset: Preset, n: u32) u32 {
     const bits: u32 = 32 - @clz(@as(u32, @max(n, 2)) - 1);
-    const want = bits + 1;
+    const want = if (preset == .even) bits else bits + 1;
     return std.math.clamp(want + (want & 1), 8, 16);
 }
 
@@ -582,7 +581,7 @@ pub const Compressor = struct {
     }
 
     fn compressSmall(self: *Compressor, preset: Preset, h: *const match.History, n: u32, store: *match.Store) u32 {
-        const log = smallLog(n);
+        const log = smallLog(self.preset, n);
         const values = preset == .fast and n <= SMALL_LIMIT[0] and eightByteValues(h.prefix(0)[0..n]);
         const m: u32 = if (values) 5 else smallMin(preset, n);
         inline for (SMALL_SHAPES) |s| {

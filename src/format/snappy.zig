@@ -401,18 +401,28 @@ pub const Compressor = struct {
     }
 
     fn writeChunk(self: *Compressor, plain: []const u8) format.CompressError!void {
-        const head = self.coded[0 .. HEADER + CHECKSUM];
+        const out = self.output;
+        if (out.buffer.len - out.end >= plain.len + (self.coded.len - PLAIN_MAX)) {
+            const coded = self.codeChunk(plain, out.buffer[out.end..]);
+            out.end += HEADER + CHECKSUM + (coded orelse 0);
+            return if (coded == null) out.writeAll(plain);
+        }
+        if (self.codeChunk(plain, &self.coded)) |size| return out.writeAll(self.coded[0 .. HEADER + CHECKSUM + size]);
+        var parts = [_][]const u8{ self.coded[0 .. HEADER + CHECKSUM], plain };
+        return out.writeVecAll(&parts);
+    }
+
+    inline fn codeChunk(self: *Compressor, plain: []const u8, room: []u8) ?usize {
+        const head = room[0 .. HEADER + CHECKSUM];
         const most = plain.len - plain.len / 8;
         const coded = switch (self.options.preset) {
-            inline else => |preset| self.search.of(preset).shrink(plain, self.coded[head.len..], most),
+            inline else => |preset| self.search.of(preset).shrink(plain, room[head.len..], most),
         };
         head[0] = @intFromBool(coded == null);
         std.mem.writeInt(u24, head[1..HEADER], @intCast(CHECKSUM + (coded orelse plain.len)), .little);
         std.mem.writeInt(u32, head[HEADER..], masked(plain), .little);
         self.total += plain.len;
-        if (coded) |size| return self.output.writeAll(self.coded[0 .. head.len + size]);
-        var parts = [_][]const u8{ head, plain };
-        return self.output.writeVecAll(&parts);
+        return coded;
     }
 
     fn drain(w: *std.Io.Writer, data: []const []const u8, splat: usize) format.CompressError!usize {

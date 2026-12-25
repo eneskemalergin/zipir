@@ -53,7 +53,7 @@ Every decoder of the DEFLATE family can fail with `Truncated`, `BadHuffman`, `Ba
 - `scan(reader, options: ScanOptions) Scanner`; `Scanner.next() DecompressError!?Block`; `Block`: `coffset: u64`, `size: u32`, `data_size: u32`; `ScanOptions`: `trailing_data`, `require_eof_marker`. The scanner reads block headers and trailers without decoding.
 - `blockSize(head: []const u8) error{NotBgzf}!?u32`: the size of the block that starts with `head`, or null while `head` is too short to tell. 18 bytes are enough when BGZF's own field comes first, as `bgzip` and htslib write it. `NotBgzf` for any other gzip member.
 - `BlockDecoder`: `decodeBlock(self, block: []const u8, out: *[MAX_BLOCK]u8) DecompressError!usize` decodes one whole block and writes `out` only once the block's checks pass. `decodeBlockInto(self, block, out)` decodes the same block straight into `out`, without the copy, and leaves `out` unspecified after an error. `block` and `out` must not overlap there.
-- `BlockSplitter`: `init(split)`, `next(self, available: []const u8, at_end: bool) ?usize` returns the length of the next block, never 0; `LOOKAHEAD`.
+- `BlockSplitter`: `init(split)`, `next(self, available: []const u8, at_end: bool) ?usize` returns the length of the next block, never 0, or null while `available` is shorter than `BLOCK_INPUT` for `.fill` or `LOOKAHEAD` for `.lines` and `at_end` is false; `LOOKAHEAD`.
 - `BlockEncoder`: `compressBlock(self, input: []const u8, out: *[MAX_BLOCK]u8, preset) error{BlockTooLarge}!usize` encodes at most `BLOCK_INPUT` bytes of input as one block; more is `BlockTooLarge`.
 - `IndexEntry`: `coffset: u64`, `uoffset: u64`. `IndexBuilder`: `init(entries: []IndexEntry)`, `add(self, coffset, data_size) error{IndexFull}!void`, `slice(self)`. `writeIndex(writer, entries)`. `IndexReader`: `init(reader, file_size) DecompressError!IndexReader`, `next(self) DecompressError!?IndexEntry`.
 - Constants: `MAX_BLOCK = 65536`, `BLOCK_INPUT = 65280`, `EOF_MARKER` (the 28-byte empty block).
@@ -131,7 +131,7 @@ Every workspace has a fixed size, checked at compile time, on the supported 64-b
 | `snappy.BlockEncoder`                       |    262,784 |
 
 - A `SliceEncoder` is as large as the `Compressor` of its format. The `SliceDecoder` and `BlockDecoder` of `lz4` and `snappy` hold nothing.
-- The gzip, zlib, and deflate `SliceDecoder.decode` also use about 16.3 KiB of stack for outputs under 16 KiB, and `dense` in LZ4 and Snappy about 17 KiB while it codes a block.
+- The gzip, zlib, and deflate `SliceDecoder.decode` also use about 16.3 KiB of stack for outputs under 16 KiB, and `dense` in LZ4 and Snappy up to about 23 KiB while it codes a block.
 - A zstd workspace is touched only as far as a frame or preset needs: a frame's window plus two or three blocks for `zstd.Decompressor`, and one preset's window, block, and tables for `zstd.Compressor`.
 - A release that changes one of these sizes says so in the changelog.
 

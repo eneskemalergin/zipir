@@ -550,6 +550,48 @@ test "[property] - [snappy writer]: a stream reads back and depends on its bytes
     }
 }
 
+test "[property] - [snappy writer]: an output of any buffer gets the same bytes, and at most one call for each chunk" {
+    const Counted = struct {
+        writer: std.Io.Writer,
+        bytes: []u8,
+        len: usize = 0,
+        calls: usize = 0,
+
+        fn drain(w: *std.Io.Writer, data: []const []const u8, splat: usize) std.Io.Writer.Error!usize {
+            const self: *@This() = @alignCast(@fieldParentPtr("writer", w));
+            self.calls += 1;
+            var all = std.Io.Writer.fixed(self.bytes[self.len..]);
+            try all.writeAll(w.buffered());
+            const held = all.end;
+            _ = try all.writeSplat(data, splat);
+            self.len += all.end;
+            w.end = 0;
+            return all.end - held;
+        }
+    };
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const made = try Written.init(arena.allocator());
+    const held = try arena.allocator().alloc(u8, 200_000);
+    for ([_]snappy.CompressOptions{ .{ .preset = .fast }, .{ .preset = .even }, .{ .preset = .dense } }) |options| {
+        var output = std.Io.Writer.fixed(made.stream);
+        try made.encoder.init(&output, options);
+        try made.encoder.writer.writeAll(made.plain);
+        _ = try made.encoder.finish();
+        var kinds: [8]u8 = undefined;
+        const chunks = (try Written.chunks(output.buffered(), &kinds)).len;
+        for ([_]usize{ 0, 1, 10, 1_000, 66_599, 66_600, 66_610, 200_000 }) |size| {
+            var counted: Counted = .{ .writer = .{ .vtable = &.{ .drain = Counted.drain }, .buffer = held[0..size] }, .bytes = made.again };
+            try made.encoder.init(&counted.writer, options);
+            try made.encoder.writer.writeAll(made.plain);
+            _ = try made.encoder.finish();
+            try testing.expect(counted.calls <= chunks + 1);
+            try counted.writer.flush();
+            try support.expectBytes(output.buffered(), counted.bytes[0..counted.len]);
+        }
+    }
+}
+
 test "[property] - [snappy writer]: a flush ends a chunk, so all bytes before it can be read, and adds nothing twice" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();

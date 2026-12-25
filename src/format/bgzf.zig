@@ -194,11 +194,15 @@ pub const BlockSplitter = struct {
 
     pub fn next(self: *BlockSplitter, available: []const u8, at_end: bool) ?usize {
         if (available.len == 0) return null;
-        if (!at_end and available.len < LOOKAHEAD) return null;
+        if (!at_end and available.len < self.least()) return null;
         return switch (self.split) {
             .fill => @min(available.len, BLOCK_INPUT),
             .lines => self.lines(available, at_end),
         };
+    }
+
+    fn least(self: *const BlockSplitter) usize {
+        return if (self.split == .fill) BLOCK_INPUT else LOOKAHEAD;
     }
 
     fn reset(self: *BlockSplitter) void {
@@ -352,16 +356,17 @@ pub const Compressor = struct {
 
     fn emitReady(self: *Compressor, comptime at_end: bool) std.Io.Writer.Error!void {
         const w = &self.writer;
-        while (at_end or w.end >= BlockSplitter.LOOKAHEAD) {
-            const len = self.splitter.next(self.staging[0..w.end], at_end) orelse return;
-            const size = self.encoder.compressBlock(self.staging[0..len], &self.block, self.preset) catch unreachable;
+        var at: usize = 0;
+        while (self.splitter.next(self.staging[at..w.end], at_end)) |len| {
+            const size = self.encoder.compressBlock(self.staging[at..][0..len], &self.block, self.preset) catch unreachable;
             self.out.writeAll(self.block[0..size]) catch return self.fail(error.WriteFailed);
             if (self.index) |index| index.add(self.compressed, @intCast(len)) catch |err| return self.fail(err);
             self.compressed += size;
             self.uncompressed += len;
-            @memmove(self.staging[0 .. w.end - len], self.staging[len..w.end]);
-            w.end -= len;
+            at += len;
         }
+        @memmove(self.staging[0 .. w.end - at], self.staging[at..w.end]);
+        w.end -= at;
     }
 
     fn endBlock(self: *Compressor) std.Io.Writer.Error!void {
@@ -379,7 +384,7 @@ pub const Compressor = struct {
     fn rebase(w: *std.Io.Writer, preserve: usize, capacity: usize) std.Io.Writer.Error!void {
         const self = parent(w);
         if (w.buffer.len - w.end >= capacity) return;
-        if (preserve != 0 or w.end < BlockSplitter.LOOKAHEAD) return error.WriteFailed;
+        if (preserve != 0 or w.end < self.splitter.least()) return error.WriteFailed;
         try self.emitReady(false);
         if (w.buffer.len - w.end < capacity) return error.WriteFailed;
     }

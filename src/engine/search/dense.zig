@@ -82,7 +82,8 @@ pub fn Dense(comptime Format: type) type {
 
         pub fn block(self: *Self, window: []const u8, start: usize, out: *Format) void {
             std.debug.assert(!self.small or window.len <= 1 << SMALL_LOG);
-            if (self.small) self.code(Links, window, start, out) else self.code(Rows, window, start, out);
+            var nodes: Nodes = undefined;
+            if (self.small) self.code(Links, window, start, out, &nodes) else self.code(Rows, window, start, out, &nodes);
         }
 
         inline fn holding(self: *Self, comptime Places: type) *Places {
@@ -90,14 +91,13 @@ pub fn Dense(comptime Format: type) type {
             return @ptrCast(&self.memory);
         }
 
-        fn code(self: *Self, comptime Places: type, window: []const u8, start: usize, out: *Format) void {
+        fn code(self: *Self, comptime Places: type, window: []const u8, start: usize, out: *Format, nodes: *Nodes) void {
             const places = self.holding(Places);
             const base = window.ptr;
             const size = window.len;
             const least = @max(Format.START, 8);
             if (size - start <= least) return out.end(base + start, size - start);
             var sink = out.*;
-            var nodes: Nodes = undefined;
             var job: Job = .{
                 .base = base,
                 .size = size,
@@ -105,7 +105,7 @@ pub fn Dense(comptime Format: type) type {
                 .stop = size - Format.LAST,
                 .anchor = start,
                 .out = &sink,
-                .nodes = &nodes,
+                .nodes = nodes,
             };
             var here = start;
             const noise = size - start >= NOISE_LEAST and isNoise(window[start..]);

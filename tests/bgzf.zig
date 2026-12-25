@@ -704,7 +704,7 @@ test "[property] - [bgzf compressor]: splitter plus block encoder writes exactly
     }
 }
 
-test "[unit] - [bgzf splitter]: line mode gives header lines their own blocks and ends blocks after a newline" {
+test "[unit] - [bgzf splitter]: line mode gives header lines their own blocks and ends blocks after a newline, and fill waits for one full block" {
     var sizes: [8]usize = undefined;
     const cases = .{
         .{ "#one\n#two\nrow 1\nrow 2\n", &[_]usize{ 10, 12 } },
@@ -726,6 +726,11 @@ test "[unit] - [bgzf splitter]: line mode gives header lines their own blocks an
     var fill: bgzf.BlockSplitter = .init(.fill);
     try std.testing.expectEqual(@as(?usize, null), fill.next("short", false));
     try std.testing.expectEqual(@as(?usize, 5), fill.next("short", true));
+    const full: [bgzf.BLOCK_INPUT + 1]u8 = @splat('x');
+    try std.testing.expectEqual(@as(?usize, null), fill.next(full[0 .. bgzf.BLOCK_INPUT - 1], false));
+    for ([_]usize{ bgzf.BLOCK_INPUT, bgzf.BLOCK_INPUT + 1 }) |n| {
+        try std.testing.expectEqual(@as(?usize, bgzf.BLOCK_INPUT), fill.next(full[0..n], false));
+    }
     var lines: bgzf.BlockSplitter = .init(.lines);
     try std.testing.expectEqual(@as(?usize, null), lines.next("#h\nrow\n", false));
     try std.testing.expectEqual(@as(?usize, 3), lines.next("#h\nrow\n", true));
@@ -754,10 +759,11 @@ test "[edge] - [bgzf compressor]: noise over 244 byte values is coded, not store
     var decoded: [bgzf.MAX_BLOCK]u8 = undefined;
     for ([_]zipir.Preset{ .fast, .even, .dense }) |preset| {
         for ([_]usize{ plain.len, 40_006, 40_007 }) |n| {
-            const stream = try compress(writer, plain[0..n], .{ .preset = preset }, 4099, &out);
+            const part = plain[plain.len - n ..];
+            const stream = try compress(writer, part, .{ .preset = preset }, 4099, &out);
             try std.testing.expect(stream.len - EOF.len < n);
             try std.testing.expectEqual(n, try decoder.decodeBlock(stream[0 .. stream.len - EOF.len], &decoded));
-            try std.testing.expectEqualSlices(u8, plain[0..n], decoded[0..n]);
+            try std.testing.expectEqualSlices(u8, part, decoded[0..n]);
         }
     }
 }

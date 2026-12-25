@@ -212,7 +212,7 @@ while (splitter.next(rest, true)) |n| {
 try out.writeAll(&zipir.bgzf.EOF_MARKER);
 ```
 
-`next(available, at_end)` returns `null` until it has `BlockSplitter.LOOKAHEAD` bytes or the input has ended, so a caller that streams keeps that much input ahead. Because blocks are independent, a program that wants several cores can give each thread its own `BlockEncoder`, compress blocks there, and write them in order on one thread; zipir itself starts no threads.
+`next(available, at_end)` returns `null` until it has `BLOCK_INPUT` bytes for `.fill`, `BlockSplitter.LOOKAHEAD` bytes for `.lines`, or the end of the input, so a caller that streams keeps that much input ahead. Because blocks are independent, a program that wants several cores can give each thread its own `BlockEncoder`, compress blocks there, and write them in order on one thread; zipir itself starts no threads.
 
 ### Many outputs through one encoder
 

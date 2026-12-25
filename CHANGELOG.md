@@ -26,10 +26,11 @@ Changes by version, newest first. Before 1.0, a minor version may change the API
 - **Trailing data behind zstd** (`trailing_data = .leave`): needs an input reader with a buffer of 8 bytes, before 4.
 - **Workspace sizes**: `zstd.Decompressor` is 131,072 bytes larger, `deflate.Compressor` 16 bytes smaller, and the other DEFLATE and BGZF compressors, `bgzf.BlockEncoder`, and `bgzf.Decompressor` 8 bytes smaller.
 - **zstd decoding speed** (`zstd.SliceDecoder`, `zstd.Decompressor`): small items such as arrays, records, and pages decode much faster, and larger data somewhat faster. Decoded bytes and errors are the same.
-- **Compression speed** (gzip, zlib, raw DEFLATE, BGZF): `even` compresses faster, and so do streams of up to 1 KiB at every preset. The output is the same.
+- **Compression speed** (gzip, zlib, raw DEFLATE, BGZF): `even` and `dense` compress faster, and so do streams of up to 1 KiB at every preset. BGZF gains the most, with small blocks and with data that does not compress. The output is the same.
 - **zstd compression speed** (`zstd.Compressor`): small items compress much faster at every preset, and larger data slightly faster.
+- **Blocks as soon as they are full** (`bgzf.Compressor`, `bgzf.BlockSplitter`): with the `fill` split, a block is written once `BLOCK_INPUT` (65,280) bytes are there. Before, both waited for 128 KiB. The blocks are the same.
 - **Long runs of one byte** (`splatByteAll` on any compressor's writer): a run longer than the writer's buffer is taken many times faster. The output is the same.
-- **Smaller zstd frames** (`zstd.Compressor`): `dense` frames of up to 4 KiB take less space, most of all short pieces of DNA. At `fast` and `even`, frames of up to 1 KiB can be a few bytes smaller, and all others are the same as before. Every zstd decoder reads them.
+- **Smaller zstd frames** (`zstd.Compressor`): `dense` frames of up to 4 KiB take less space, most of all short pieces of DNA. At `fast`, frames of up to 1 KiB can be a few bytes smaller. At `even`, frames of up to 16 KiB can be slightly smaller or larger, mostly by less than 0.1%. All others are the same as before, and every zstd decoder reads them.
 
 ### Fixed
 
