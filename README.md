@@ -43,13 +43,13 @@ The library has no external dependencies, does not create threads, and does not 
     <picture>
       <source media="(prefers-color-scheme: dark)" srcset="bench/linux-x86-avx2/figures/summary-dark.png">
       <source media="(prefers-color-scheme: light)" srcset="bench/linux-x86-avx2/figures/summary-light.png">
-      <img src="bench/linux-x86-avx2/figures/summary-light.png" alt="For gzip, zlib, raw DEFLATE, BGZF and zstd, each zipir preset against its comparator: the comparator's time, size and memory as multiples of zipir's" width="100%">
+      <img src="bench/linux-x86-avx2/figures/summary-light.png" alt="For gzip, zlib, raw DEFLATE, BGZF, zstd, LZ4 and Snappy, each zipir preset against its comparator: the comparator's time, size and memory as multiples of zipir's" width="100%">
     </picture>
   </a>
 </p>
 <p align="center"><sub>Each codec and preset against the one tool it is measured with, on one core of a Linux x86-64 host (AMD Ryzen 9 3950X). Right of 1x, zipir is ahead: the comparator takes more time, writes more bytes, or holds more memory. For <code>even</code> and <code>dense</code> the size is read at zipir's speed. The <a href="bench/linux-x86-avx2/README.md">benchmark report</a> has every codec in detail.</sub></p>
 
-zipir holds each stream in a workspace of fixed size, allocated before it reads any input: 428,624 bytes for the gzip and zlib compressors and 8 fewer for raw DEFLATE, 427,072 for LZ4, 427,776 for Snappy, 657,544 for BGZF, and 5,013,952 for zstd, whose window is larger. The whole `zipir` process peaks at 0.62 to 0.77 MiB in the DEFLATE formats and at 4.83 MiB for zstd `dense`.
+zipir holds each stream in a workspace of fixed size, allocated before it reads any input: 428,624 bytes for the gzip and zlib compressors and 8 fewer for raw DEFLATE, 427,072 for LZ4, 427,776 for Snappy, 657,544 for BGZF, and 5,013,952 for zstd, whose window is larger. Compressing, the whole `zipir` process peaks at 0.71 to 1.12 MiB in every format but zstd, and at 1.56 MiB for zstd `fast`, 3.84 MiB for `even`, and 5.08 MiB for `dense`.
 
 ## A few honest tradeoffs
 
@@ -58,7 +58,7 @@ zipir holds each stream in a workspace of fixed size, allocated before it reads 
 >
 > Acceleration is x86-64 first. The kernels for CRC-32 and CRC-32C (PCLMUL, SSE4.2), for Adler-32 (AVX2), and for the decode loops of DEFLATE (BMI2) and Snappy (AVX2) are compiled in when the build targets a CPU that has them, as a default build does for its own, and chosen at run time otherwise. Every speed number I publish is from Linux x86-64 with AVX2. On ARM64, the Snappy loop uses NEON, and both CRCs use the ARMv8 instructions when the build targets a CPU that has them; the rest runs on the portable path. Every accelerated kernel keeps a portable fallback, so no feature depends on the CPU, only speed does.
 
-The benchmark report measures version 0.5.0 on one host and one core: every number comes from one run in which zipir and every peer were checked for correctness first and then timed in the same rounds. Since then, most formats have come to compress and decompress faster, zstd `dense` writes smaller frames on some inputs, and LZ4 and Snappy are new; the report shows none of this yet. It does not cover ARM64 or macOS.
+The benchmark report covers every format on one host and one core: every number comes from one run in which zipir and every peer were checked for correctness first and then timed in the same rounds. It does not cover ARM64 or macOS.
 
 zipir lists, tests, and creates tar archives, but it does not extract them: writing files named by an archive needs a filesystem-safety policy, and GNU tar already has one. zstd and LZ4 dictionaries are not supported.
 

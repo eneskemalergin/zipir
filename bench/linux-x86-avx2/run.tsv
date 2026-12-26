@@ -1,30 +1,62 @@
 field	value
-checks_zipir_ok	972
-checks_zipir_total	972
-provenance	run: 20261202-095321-publish-next-5ae58dc
-provenance	commit: 5ae58dc (clean src, build.zig, tools)
-provenance	engine: sha256 59bd9965502c1b15adaaf942d017d40ab8fb2044dbfaabf79c12975495a938c9 over 12 files of bench/lib, bench/corpus; a copy is in engine/
-provenance	host: AMD Ryzen 9 3950X 16-Core Processor; Linux 7.3.6-200.fc44.x86_64
-provenance	zebrac: zebrac 0.6.2; pinned CPU 6; 1 warm-up round; rounds scaled to 3.0 s a batch, 5 to 10
+checks_zipir_ok	1399
+checks_zipir_total	1399
+checks_all_ok	5658
+checks_all_total	5658
+provenance	run: 20261231-211550-publish-6f96c58
+provenance	commit: 6f96c58 (clean src, build.zig, tools)
+provenance	landed: a1f602c, the same tree as 6f96c58
+provenance	engine: sha256 a6bd5bdebf347b7ffe58949eb77a82ee369ca03d4cdf708172580409ca6c6cb9 over 12 files of bench/lib, bench/corpus; a copy is in engine/
+provenance	host: AMD Ryzen 9 3950X 16-Core Processor; Linux 7.3.10-300.fc45.x86_64
+provenance	zebrac: zebrac 0.7.0; pinned CPU 14; 1 warm-up round; rounds scaled to 3.0 s a batch, 5 to 10
 provenance	peers: tier prime, command lines from tools/common.sh zebrac_cmd
-provenance	zipir: zipir@5ae58dc25343 zipir (the zipir CLI, working tree 5ae58dc25343)
-provenance	zipir adapters: zipir@5ae58dc25343#adapters-2ee9975e (the records adapters, for small items)
-provenance	tool bgzip-libdeflate: bgzip-libdeflate 966488:1796229615133511766
-provenance	tool bgzip-zlib-ng: bgzip-zlib-ng 937760:1796229647614701254
-provenance	tool igzip: igzip 335552:1796229653790071233
-provenance	tool klauspost-zstd: klauspost-zstd 2516472:1796229654214451588
-provenance	tool libzstd: libzstd 1198864:1796229654707197089
-provenance	tool std-gzip: std-gzip 209776:1796229654929692162
-provenance	tool std-zlib: std-zlib 197392:1796229655151096750
-provenance	tool std-zstd: std-zstd 277712:1796229655374992080
-provenance	tool structured-zstd: structured-zstd 3619672:1796229655695764046
-provenance	tool zefiro: zefiro 556792:1796229655858231504
-provenance	tool zflate-bgzf: zflate-bgzf 573920:1796229661551557775
-provenance	tool zlib-ng: zlib-ng 101232:1796229672439181705
-provenance	tool zlib-ng-deflate: zlib-ng-deflate 88856:1796229682943904794
-provenance	tool zlib-ng-zlib: zlib-ng-zlib 88856:1796229695853768439
-provenance	tool zrip: zrip 781944:1796229696025121041
-provenance	tools: the checkout at 5ae58dc25343
+provenance	zipir: zipir@6f96c58668d6 datazipir (the zipir CLI, working tree 6f96c58668d6)
+provenance	zipir adapters: zipir@6f96c58668d6#adapters-a709a99e (the records adapters, for small items)
+provenance	tool aocl-lz4: toolsaocl-lz4 285720:1798775194389081600
+provenance	tool bgzip-libdeflate: toolsbgzip-libdeflate 876208:1798775357932893457
+provenance	tool bgzip-zlib-ng: toolsbgzip-zlib-ng 867936:1798775258701478358
+provenance	tool fastcompress-lz4: toolsfastcompress-lz4 1882104:1798775485933459437
+provenance	tool google-snappy: toolsgoogle-snappy 48056:1798775276845949195
+provenance	tool igzip: toolsigzip 280064:1798775291939397412
+provenance	tool klauspost-snappy: toolsklauspost-snappy 2317208:1798775552187875034
+provenance	tool klauspost-zstd: toolsklauspost-zstd 2516472:1798775406966633166
+provenance	tool liblz4: toolsliblz4 305896:1798775118231155906
+provenance	tool libzstd: toolslibzstd 584464:1798775002058488472
+provenance	tool lz4rip: toolslz4rip 523824:1798775470101485799
+provenance	tool snipsnap: toolssnipsnap 401088:1798775577115457190
+provenance	tool std-gzip: toolsstd-gzip 209776:1798775343535515140
+provenance	tool std-zlib: toolsstd-zlib 197408:1798775537825105771
+provenance	tool std-zstd: toolsstd-zstd 277696:1798775548935086433
+provenance	tool structured-zstd: toolsstructured-zstd 3619240:1798775111383833208
+provenance	tool zefiro: toolszefiro 556648:1798775592322185358
+provenance	tool zflate-bgzf: toolszflate-bgzf 574064:1798775274843099677
+provenance	tool zlib-ng: toolszlib-ng 101192:1798775007054310129
+provenance	tool zlib-ng-deflate: toolszlib-ng-deflate 92912:1798775174050237171
+provenance	tool zlib-ng-zlib: toolszlib-ng-zlib 92912:1798775108377488062
+provenance	tool zrip: toolszrip 781640:1798775218587818515
+provenance	compiler aocl-lz4: clang 23.1.8
+provenance	compiler bgzip-libdeflate: clang 23.1.8
+provenance	compiler bgzip-zlib-ng: clang 23.1.8
+provenance	compiler fastcompress-lz4: go 1.27.4
+provenance	compiler google-snappy: clang 23.1.8
+provenance	compiler igzip: clang 23.1.8; nasm 3.02
+provenance	compiler klauspost-snappy: go 1.27.4
+provenance	compiler klauspost-zstd: go 1.27.4
+provenance	compiler liblz4: gcc 16.2.1
+provenance	compiler libzstd: clang 23.1.8
+provenance	compiler lz4rip: rustc 1.98.0 (88d9e12ae 2026-08-18)
+provenance	compiler snipsnap: rustc 1.98.0 (88d9e12ae 2026-08-18)
+provenance	compiler std-gzip: 0.16.0
+provenance	compiler std-zlib: 0.16.0
+provenance	compiler std-zstd: 0.16.0
+provenance	compiler structured-zstd: rustc 1.98.0 (88d9e12ae 2026-08-18)
+provenance	compiler zefiro: rustc 1.98.0 (88d9e12ae 2026-08-18)
+provenance	compiler zflate-bgzf: rustc 1.98.0 (88d9e12ae 2026-08-18)
+provenance	compiler zlib-ng: gcc 16.2.1
+provenance	compiler zlib-ng-deflate: gcc 16.2.1
+provenance	compiler zlib-ng-zlib: gcc 16.2.1
+provenance	compiler zrip: rustc 1.98.0 (88d9e12ae 2026-08-18)
+provenance	tools: the checkout at 6f96c58668d6
 provenance	input bd62698787c3d50731d6ad73608a1df3f81afc9d83364c1a5a47e287bd629269 2840981 enc16M.bgzip-libdeflate-1.gz
 provenance	input 5988124bd234c99c50735ed723b690e6b44a5967a3c8bd5efbd23d910d956a8f 2574776 enc16M.bgzip-libdeflate-5.gz
 provenance	input 46a7eebfbbe84a84b9bb8265899d5de98ed0b421d05a1095c4c6b86553afd129 2416184 enc16M.bgzip-libdeflate-8.gz
@@ -272,6 +304,163 @@ provenance	input 070a6b46bb356b0be2f814a05a6b063abc53f71893512923dc4a0bace1f85df
 provenance	input 5b20eb92456a83aeb7013ec5868f6585440f70a5b5270c16a201af3b51d47045 1183192 encall.zlib-ng-1.gz
 provenance	input c0f0ca5bc25b8ae5a6e05318c155f9d76efa0718abc7514823e09ea47c838e5f 701141 encall.zlib-ng-5.gz
 provenance	input 49fec5cb3f7159600cd7773e38272ffe0d4ed8f1d709f9fdfe32ff6017f8f049 670669 encall.zlib-ng-7.gz
+provenance	input dccb7ddee9bcd8342fba26614ab7b57b29e4b926ab418892625b9fd4aeee2b45 3928738 enc16M.lz4-cli-1.lz4
+provenance	input 392fa21660af63de83d62317dbbcc625eedc035b8c40eef721e35c13495b1398 3496255 enc16M.lz4-cli-2.lz4
+provenance	input 3924fc9d5dcef0fef51a0ad0578f3616e2853a1814cbb987464d2c22e2c4f9b5 2814836 enc16M.lz4-cli-8.lz4
+provenance	input 694f3755e018eaf5322da9b398884cf268edd682cd5a6c7761a2cc77c568928f 355019 enc1M.lz4-cli-2.lz4
+provenance	input 355bb93e9dfc5568a6c84716d833f14edf900fef60b56f03bc9ad3de8504d41a 1119024 enc4M.lz4-cli-2.lz4
+provenance	input 4d90b32394ed86fff6e988831443c4600972321d15ee614272231a463770beef 15416264 enc64M.lz4-cli-2.lz4
+provenance	input ce9c1eefab9d85507ca7cb10060740376e125910d4af47c78fa2f34687ce192c 10668027 encall.lz4-cli-1.lz4
+provenance	input 8860732506edcf7b3b7973cb320ab110d177b6a2cd78af40d7ce3960409fe7b3 5246205 encall.lz4-cli-1.lz4
+provenance	input 4cbc2eaec51dfe1c6903840a29d913c124d9ff7f99d5d82291c86b4dbd58c4bc 4226440 encall.lz4-cli-2.lz4
+provenance	input 779f0d3288c2a3dbf7709c5ac54ef73c1c8de05a073ddba1a31241a920ba39fd 3987969 encall.lz4-cli-8.lz4
+provenance	input d86848342d2fc8b6d111aecb02642af11821c5c92849f3f337523671e77863c9 8673069 enc16M.lz4-cli-1.lz4
+provenance	input 09d06c220de5744752c9f6d97ac6a3927dd86adfa7b048369ff3fd986b2a4701 7805822 enc16M.lz4-cli-2.lz4
+provenance	input 0eb6923590f74f22a513f2a67b143bf7095d79daf690f528f2b81f913355eb74 7021314 enc16M.lz4-cli-8.lz4
+provenance	input 27b40944fc6916ffefa89ea105d9af0473a2d610c5721dacc55a462931128cc0 4486750 enc16M.lz4-cli-1.lz4
+provenance	input 32c0635632b9bfa4ad68474df45d8b2344ff756331cf9e573c77bd201c3bf7fb 3847506 enc16M.lz4-cli-2.lz4
+provenance	input 8e90a2c0ca86fe510c3b45c0419ec960b6c3db158bd0051fe671f2ee6b95951d 3207090 enc16M.lz4-cli-8.lz4
+provenance	input cab12dad33b330caebe6f5568900bde061e7e4238b406b2231a89fb9db86407d 4862601 enc16M.lz4-cli-1.lz4
+provenance	input 287a87b5bb216586a902450bd777b6b0c6a2ab0cc3b8cbd3f0871c4360bc51ba 4185961 enc16M.lz4-cli-2.lz4
+provenance	input d57bf8218e25e8f499879f516a5fc339c53f1c2605bdec7e8aa4b41b9b5c9eb0 3509593 enc16M.lz4-cli-8.lz4
+provenance	input e160ef6dc15fd892ebb86dc4f8569d2e6b99c823b283adc041cec7adb06aaaa7 264725 enc1M.lz4-cli-2.lz4
+provenance	input f11aa5d6a491b56f23a6154369fae92f6ff446adf84f944fc76233c2e41e8b5c 1050137 enc4M.lz4-cli-2.lz4
+provenance	input 6762759c680b09c382f169ab45f0dee3a43b6a56de2e559067b7ffcf0140859e 16752781 enc64M.lz4-cli-2.lz4
+provenance	input 005cfa17fdeddebfb76d75d30c80f762bf9b70f2ca89d49a03cbc3b92ba2d7c3 16777247 enc16M.lz4-cli-1.lz4
+provenance	input cd4f89a507728ffa1d8b1c53436b0d57d96fa2b67338d3c018e5bd4878ffa13f 16629934 enc16M.lz4-cli-2.lz4
+provenance	input 0ad2294bbdc37bd5539dc55cf7d86a56836209759451162512cb3293482d653a 16396907 enc16M.lz4-cli-8.lz4
+provenance	input 295727de262e16c68dd7eadfd70b23098a08514fa0f0af2009df66572c72eab8 10070555 encall.lz4-cli-1.lz4
+provenance	input 03232495ea7fabde644bad871be0d2879d5a6f5e6e83ae152402cc02146e2bb5 8520124 encall.lz4-cli-2.lz4
+provenance	input bc0aa013baf6f8c45a3e647c9f32b6792531335aeeb681de23b4ba2e36ddd516 7625848 encall.lz4-cli-8.lz4
+provenance	input a74e49484a8bd57261558af516c721a97297b3a2167e7ac152ec7dd31e0749bc 8387340 encall.lz4-cli-1.lz4
+provenance	input 7f71ba448fb0af963643ee25f5edd898e737a56e5d01a1f764e74bea9772bd2d 7741374 encall.lz4-cli-2.lz4
+provenance	input f878b8fb0a5d0a022e3ec46db844c1b20b0a0977834ff98877e684824edf4984 7182311 encall.lz4-cli-8.lz4
+provenance	input d7b13443aa7da231669f4b1d5e839caabd5acb543d0e2f2764048f255288875c 7237625 enc16M.lz4-cli-1.lz4
+provenance	input 7bc0670c440a1b6da7c013999b45994d896b97abbaaa824965cd0102bf068ef0 7021440 enc16M.lz4-cli-2.lz4
+provenance	input 81e89f3f174782c67f966abb65d5a95fd21271c5936cf3ce53bf5e3232b07e90 6667132 enc16M.lz4-cli-8.lz4
+provenance	input 73857c5750a78d6a6cc32803555a7263952b0c8371346f24375f18a3d6095826 493214 enc1M.lz4-cli-2.lz4
+provenance	input 90ddae46ad3df1eb5b328882a85b5727dbacc519961a30f356ea8c50ada486aa 1966980 enc4M.lz4-cli-2.lz4
+provenance	input b9fc8d74f5a31edca247b2969553c40e21bd6339c4efd9b16a2d4965e8a41b47 29293166 enc64M.lz4-cli-2.lz4
+provenance	input a13785894f66998be612c749b2a702ffd912f908976110fe239f3c399f6d0514 10148562 enc16M.lz4-cli-1.lz4
+provenance	input 7a6db9fb707a20248de1f5699b5f3d6e28bab4922392dc05cd9d368cf407f275 8552216 enc16M.lz4-cli-2.lz4
+provenance	input ed76533917ac676b96d6ad47e803a7545e60a85fbb15c3733f7b9006496b2fc0 7556547 enc16M.lz4-cli-8.lz4
+provenance	input 883c58839c48bcd8a343807af0fa984a1da852767a046483cb523867e3f66198 16777247 enc16M.lz4-cli-1.lz4
+provenance	input 91f1bf508e8297da0711cf955476e2c1a9367abf70a34242e732436965f2ebad 453320 enc16K-1M.liblz4-1.rec
+provenance	input 3eb6d6b49bd2c03c5bab0a4840be7e0c4ea591fb93b19e01e876d6d6f0e8a3a6 411529 enc16K-1M.liblz4-2.rec
+provenance	input 3e676807945e5249ad0e11d65ac9a12f08c2257d2630d5b2567dacbd703ba747 372131 enc16K-1M.liblz4-8.rec
+provenance	input 86df6ce2692edd3b9b422d1feaddf2bd375c6c5bc202634793fb8c2d46f4f463 679756 enc1K-1M.liblz4-1.rec
+provenance	input f40ecca47f4e50cee354750670268c6bdc7731cd67353f3d9975c80f8de10860 663378 enc1K-1M.liblz4-2.rec
+provenance	input afb035eaa0d1d6dde68ccbd6f195ad528bdc64f7e8e7e81be4c7bf11f5c3218f 648467 enc1K-1M.liblz4-8.rec
+provenance	input 4bb368ead6cf116c8f33695777919f05ffddf90a332b7fc92654e59717dde43e 963556 enc256-1M.liblz4-1.rec
+provenance	input a5b3a7cb92c9a8087de0652b9ad47a3c02874600fbb133db2d2c9ebd353b722d 953834 enc256-1M.liblz4-2.rec
+provenance	input ac21bdd3ae91b001074133fc2a45f8f8bf74bbce2f57a20f026d0357d7c04b0b 944451 enc256-1M.liblz4-8.rec
+provenance	input 4dbcfcea3433a63d521f3e4a3f8c448cab2f68dc39ab9d806a3d5715e1c38b63 516405 enc4K-1M.liblz4-1.rec
+provenance	input 8285aef5e419fe118affbf05d67673c8a437380599cb303e5172c475ca7db798 486982 enc4K-1M.liblz4-2.rec
+provenance	input a63a56f30d10a698eda15d67514b6fedd4b051f10922aa4da20b433e35ee4da0 460712 enc4K-1M.liblz4-8.rec
+provenance	input 863ebbe9eb0e3f6383355763c4f8dfcf14ac2655d2c23779a3fc2a2d7ab53e02 427726 enc64K-1M.liblz4-1.rec
+provenance	input 8ac51af1c662a8760b8d2f0b48da9fe7dfe5d08e44e583e2d3085c4bd1f0c5e7 373485 enc64K-1M.liblz4-2.rec
+provenance	input 5e257da985f043ea46b7a2e211bab985a9575b1ee2806b03d42c6496a7a4feba 322011 enc64K-1M.liblz4-8.rec
+provenance	input 143fa1a7de67c6569ac4b81f4311012431d1a245cc68a1d91a328902fce862e5 186958 encnatural-1M.liblz4-1.rec
+provenance	input a6c58bbbfa126541f92a22a5007dbc24f5b583a78dffeb6305f57031c8e0efef 160011 encnatural-1M.liblz4-2.rec
+provenance	input 30a4280f9e21ef8b248fdb8f82e37612d23411c7ab5ae1772e222c4e7b4a988c 139038 encnatural-1M.liblz4-8.rec
+provenance	input fb5063a45e2a75d6cb1b0a6cdce3ac00cd640200cac60396ebd347d1bd7dd1de 333384 enc16K-1M.liblz4-1.rec
+provenance	input 3d649a29078d22c744504e5eb28aeab7087c1d2da30dcfe51881741cfd562d26 298283 enc16K-1M.liblz4-2.rec
+provenance	input 3a17cce59d023ebf8a55479f0566ecb77667b3b97a1b1d5ebf172af2b7ef2caa 272807 enc16K-1M.liblz4-8.rec
+provenance	input 14c44ef73f761cb54b848b7e10c9bd1babe2d6dba19c088e33463de294348843 543980 enc1K-1M.liblz4-1.rec
+provenance	input b60eedf3b5405aef7625c018a69604fdf2bc50a6f0bd29f199dd28fdd0aadbc6 535954 enc1K-1M.liblz4-2.rec
+provenance	input dbb7deaca8534577f853a05387abd32d90cdb7ebd44e3d4d390310794855cbf4 523799 enc1K-1M.liblz4-8.rec
+provenance	input 25900ee71da471169b26579739f1347b73b7c0ddf0baacf7223bbbd9ac874575 964892 enc256-1M.liblz4-1.rec
+provenance	input 37856d8a0d54abcc4edea7c3e1aa372a2e2cf045ab96dfff4310da666d66b4df 959891 enc256-1M.liblz4-2.rec
+provenance	input 619f054568192bc9e4885e6093760ed570c10dd0b373d7128d354aa50f1a8639 954340 enc256-1M.liblz4-8.rec
+provenance	input 5c382e5cf2c0e58ff59dafecee707dc2fcd7f11a08a79fd4e4e51e7c1557a9a0 398127 enc4K-1M.liblz4-1.rec
+provenance	input dddc40608f97b571bf4dc1f3a15cd0b133b3702154e6386e1b8bffec4bf6559e 379475 enc4K-1M.liblz4-2.rec
+provenance	input ba9c575c15d5c49272676970932177f70c1e29124e41852e873ef12d9a9d5219 359112 enc4K-1M.liblz4-8.rec
+provenance	input ff719be17905ee5cda0ac0f73ba8d483c0997457530df887d81b17652e698281 304840 enc64K-1M.liblz4-1.rec
+provenance	input e0329b0698803a26b63f82d9f9151461b48e5f9339b7af9287d738a2effb3dd3 258429 enc64K-1M.liblz4-2.rec
+provenance	input d7f25c83f9c42c72cb89d9c65db15cae54239fdd4765382944fbd0a275085c06 225664 enc64K-1M.liblz4-8.rec
+provenance	input c54915f362280aa851fae7d99ff1186de08b13a079ad753fce8541f12f18fa12 423849 encnatural-1M.liblz4-1.rec
+provenance	input 77c3b04db46a4601c6c3584d2e2e5da7a34d3ba58b1594a9508c34ffa85e27bc 367297 encnatural-1M.liblz4-2.rec
+provenance	input 7d8e98dbda161e945b22125578f92abddd09cb535cf00ad954adb30911f4c427 328809 encnatural-1M.liblz4-8.rec
+provenance	input e054cbf6aa2dd811560307fba5f19f248bc08d25fec065f183de70d67bda87dd 706567 enc16K-1M.liblz4-1.rec
+provenance	input 067595a40de9e26a2b0ec99b31540df52dc9667154a1837393e26536c536426d 652090 enc16K-1M.liblz4-2.rec
+provenance	input 1728295b9138fb3450d6b421fb85f32a7ac7b2d3860a4d03a510335016b958d7 615372 enc16K-1M.liblz4-8.rec
+provenance	input 16965404f1dff3602eaff6e78cf7b7f369003896e29e763634431544ff86bca2 915583 enc1K-1M.liblz4-1.rec
+provenance	input 21cfc8bd601d1213686741639575550da7f250777fcc20f9852ad5960a127407 902620 enc1K-1M.liblz4-2.rec
+provenance	input f3a5ceb4df8b8127b92fff20a11d00b3b2f70bb3c555fda7c709e2e507e4036d 893837 enc1K-1M.liblz4-8.rec
+provenance	input 966f9402234024b9c1017f7819d704ae30643b5eca6537aa38a1ec9d2cb22e0b 1086931 enc256-1M.liblz4-1.rec
+provenance	input d3f93d9d4f663505aac1131bf37b4cd73d8853f1f43d25259307676a7e974a9a 1083214 enc256-1M.liblz4-2.rec
+provenance	input 8c326d2bc6ea21ecc45c1c21d74a06710a1038411889373ebd1844e938b39068 1081175 enc256-1M.liblz4-8.rec
+provenance	input fa87fc7ee1585f9772fda1447f0f1b83ee70be0af53cf3169cafcec66498f2dd 793903 enc4K-1M.liblz4-1.rec
+provenance	input 619faf5c511819c83f2a27f19fa98fa2c55b6157da30e53aa6286d7cf01b4a93 763909 enc4K-1M.liblz4-2.rec
+provenance	input ea7ea2d46549580bbb435dbdc9d8e231908df483037d757b3c279118d07d3b94 742850 enc4K-1M.liblz4-8.rec
+provenance	input 252ce26c42807bd3deae8fb5a73942f01ba2dda4e151c1017b18d8b0da912abc 650897 enc64K-1M.liblz4-1.rec
+provenance	input 550b3c653636c1f7339a0cc57008cf3bdb10f1b7be75549af8cf6bc34ead1d97 570434 enc64K-1M.liblz4-2.rec
+provenance	input a84f092e7f1996440c6e4dcf071b43f8302e78f0231fc8dc759dc648afdb7916 509522 enc64K-1M.liblz4-8.rec
+provenance	input 6b869ad2dfbcac52b7ab41eb20fb214fb53f3762ef252e058690df7028b40c5d 5531171 enc16M.lz4-cli-1.lz4
+provenance	input e08f41e2adcafee77df36b91d4f9e986ef5862ae314093b875a0f3de272d6268 4821979 enc16M.lz4-cli-2.lz4
+provenance	input e01e5242ee9da947ac0474d592a31c7d620c9d60d87ac8e1faf95cf0da490247 4166492 enc16M.lz4-cli-8.lz4
+provenance	input 95263bff7d8e0feda6c5c0f18235760f0b6423f78e80fff1ce09756f3fe05ad3 292016 enc1M.lz4-cli-2.lz4
+provenance	input 007db043376cb976f216956df043b4f014429f2c2345f1a358706e51b6e3d5ac 1034830 enc4M.lz4-cli-2.lz4
+provenance	input 9eae9c4f781b2d76a707dd53d3649eaf4ea0d5c629c39d729ffdb651b27249c4 19107485 enc64M.lz4-cli-2.lz4
+provenance	input 45551f8972aadd98b621606e144d4f8b388575ea78b3e6cd661b102c298a6cdd 6405331 encall.lz4-cli-1.lz4
+provenance	input a7ce83b4775c85e6e468d67cd61034ea121464a8ee354a196536dcb746c78329 5305463 encall.lz4-cli-2.lz4
+provenance	input dc2de764300b4dcec6cb457da60a4bf3849603d595743201d0582c85232055e9 4444742 encall.lz4-cli-8.lz4
+provenance	input f9acc577c2337b142de09dc5e6927f0a99f08309b10eb3f8503b353b017e0c8b 4317660 encall.lz4-cli-1.lz4
+provenance	input cd5ef8a9223a77edd1918f636777df011a9ab57a5aa017c45456b28767a50b29 3386679 encall.lz4-cli-2.lz4
+provenance	input 0fdd110cd8e71a855e8ba2d2c6cecdb44f634886fb2f15d3a8f98798e34b8405 2629958 encall.lz4-cli-8.lz4
+provenance	input a14248b3939e8e174eccd3e8c1a32e189cf6a4276f3a3838d6761844103a5d32 1176903 encall.lz4-cli-1.lz4
+provenance	input 43e92cf7dc0db21266515876e119d3d37035404aa3f2363dac78c08752280d27 1033574 encall.lz4-cli-2.lz4
+provenance	input 561162f3fc7def35aba4e72cbf2eb57a1cb93e8a5129468a80535d044a6baaee 772663 encall.lz4-cli-8.lz4
+provenance	input 613b91bf03a78db614259894a80ef11e4a4c6c16e6ef07de2c1729f0c86ee1ad 4197335 enc16M.snzip-1.sz
+provenance	input 52e135aac3c77926db36f55de832b6eaf0d0dd66e7bc378cb79ec955ee16c456 10669314 encall.snzip-1.sz
+provenance	input 84c56e59a895fbb0bebb65cc928b7e95549ff3daf750e53613a78fc3d0938a23 5337877 encall.snzip-1.sz
+provenance	input d33ba96216cde43d252a6abe0df80e3fd9f150366e7fb20e0c0caae82b313a5e 8854088 enc16M.snzip-1.sz
+provenance	input 89debc4f6088f6221249ca06afdf778d4758af342095fafd9f1fc46f87e0dfdf 5099755 enc16M.snzip-1.sz
+provenance	input 77dec238e1904288e9b5844dc9fb8da11d682ff8303215d6e587abf76fa78773 4733878 enc16M.snzip-1.sz
+provenance	input dcfa12f176219a90239688a7c53d42a89a2056bd4244131e7adb2d3e65766adc 16779274 enc16M.snzip-1.sz
+provenance	input 9812a4f38adee5748325c5eafe099647d280453a5d8305a82614dc8aeca3d562 10051873 encall.snzip-1.sz
+provenance	input 873d0f6f557636cd8a1b47555d7aa939823a6c362af6e5193173b75ade5f3e13 8475290 encall.snzip-1.sz
+provenance	input 8628ec1bfd3ed7161cbeb73ddfca95f914ef9f6ea75659322622c6cca57528ab 7835730 enc16M.snzip-1.sz
+provenance	input 1b06ecad4fccf335857963cc15dcd629d1c3c3863eb3effaff9542ed75ffb05d 10309042 enc16M.snzip-1.sz
+provenance	input 403e84f51ec95227f9f00672ba449dc4e51246df8d056b482cfc76de979738cc 16779274 enc16M.snzip-1.sz
+provenance	input 77c0818afb8ed754c163487ed37ba2807b155cd42d60afd35c5d81b93b1ff88a 427536 enc16K-1M.google-snappy-1.rec
+provenance	input 57a7ef8bfca5b0a9ed22095a58050de887a4e9267fb3d9c1d2d1866fc09e984c 396115 enc16K-1M.google-snappy-2.rec
+provenance	input e53c0f0863ae94b550482b69250b79636db58690bca18675cfdfe894109728b0 673456 enc1K-1M.google-snappy-1.rec
+provenance	input 05f2c6070c24d24d570c5fc2afad5190381f98d317ce0a534215e634b6c52fb9 653409 enc1K-1M.google-snappy-2.rec
+provenance	input 9f5efa4ceb0d55da332ec59347fc95c86a501a241dcab67eb082f7cbc0249d1a 1009267 enc256-1M.google-snappy-1.rec
+provenance	input a3593ddea3ca55cf4ee57337907045f3841525b1c6f45c46014030b011119325 981417 enc256-1M.google-snappy-2.rec
+provenance	input 554a9c28741f65e9122ca9c3c7b6f9380db7340a449ac0be8e15652da81ed071 491422 enc4K-1M.google-snappy-1.rec
+provenance	input 3b1e8dcd0494d063e9b84e152ab752a6b6a80e3a57caeed56a31610474aa3e8e 466381 enc4K-1M.google-snappy-2.rec
+provenance	input f1b30bd2d562b8e06a944af6714fadf9b6fa1e8ccdfbd2158df04312c7a1a6ec 400112 enc64K-1M.google-snappy-1.rec
+provenance	input 846e74c1b7889e5f3e8579ddcba4a47aef4a5953264ac0144b143cf242113ade 362758 enc64K-1M.google-snappy-2.rec
+provenance	input be7aee3e33d028fecd48f431c39ac0519b4e8deb30faa479d98056e1bbb7b7da 181853 encnatural-1M.google-snappy-1.rec
+provenance	input 5ee42e84adad97df22f5b9a450eb8c0c799f443ed956df1c37173cb91ab94d9a 167868 encnatural-1M.google-snappy-2.rec
+provenance	input dba65d85ba2b339775350e2fc0d4d4893e7e67333a4d530b7f9d8be9d90228c7 346014 enc16K-1M.google-snappy-1.rec
+provenance	input c5217e340742519cdf0e2de4923ad02ec7eda20b111263955940fcd9f3057b69 314662 enc16K-1M.google-snappy-2.rec
+provenance	input d9c585cfd8f290bb5448ccd8d8c309d5e7729e28eae41e2b85f90b12b831b6f6 555278 enc1K-1M.google-snappy-1.rec
+provenance	input cd3b69d481474f2c7247ee52d1535610e40b9ef6d49cb88f07b257a98096f537 539066 enc1K-1M.google-snappy-2.rec
+provenance	input 110e0215013f84a83e78b57313e73a69b5ca1249b0eacebba48a3ed19513dd7f 1013422 enc256-1M.google-snappy-1.rec
+provenance	input 3747c2414d263b1a9319cbe9d89b057c049ef60aaddeb20d0114ad8b2a6a2168 980235 enc256-1M.google-snappy-2.rec
+provenance	input d1a73c89f4c1d7c4eafb5642c006c82e2f3102109e31f4e88e74c61eaec8fd87 403461 enc4K-1M.google-snappy-1.rec
+provenance	input 510b62b8a41328f34e8fcf634d3d88558f23d508f2c36c487249dc73cabc5f7c 383900 enc4K-1M.google-snappy-2.rec
+provenance	input e074e76b53c50bb076814af802da6c4233ef20fa545877391fef4f2b7781f52b 318855 enc64K-1M.google-snappy-1.rec
+provenance	input 0f637f18b0c0a97b2fda90bc3a2a480b5d651921356cde09e2cc4949fe74c37f 279167 enc64K-1M.google-snappy-2.rec
+provenance	input 4d8ae46ef9bcef482b65d26a608207c381c4fa80d236e1c829a6c03856da3857 406735 encnatural-1M.google-snappy-1.rec
+provenance	input afd881bcfa0f5c0d6d3ef0271b4f36305e999de9c8d4ca12c2c8acc2130f9a9a 366391 encnatural-1M.google-snappy-2.rec
+provenance	input 81e1d4f0132da9e9b1ab8b2412988d4449a3739a70c6f1a6a9f51b921af37dfd 693342 enc16K-1M.google-snappy-1.rec
+provenance	input df2793298c54ff6813d9d498545a035a6a20325f41165cdd6891d05065fb93dd 651245 enc16K-1M.google-snappy-2.rec
+provenance	input 2c4c93e6e301856c8856f243ca8e3172d362ac05c9f68d3cf032c643d7b0af48 942981 enc1K-1M.google-snappy-1.rec
+provenance	input 07f1b4d51c9751752204199b419a0e52e9b09a930cae1ddb92abc66f0f81a369 908749 enc1K-1M.google-snappy-2.rec
+provenance	input 9a29faa908f82c30c2ad44b4a527382b5bad9cd103c37c7fcd7c425b4f6a436e 1134880 enc256-1M.google-snappy-1.rec
+provenance	input d89a5fbc6769a000bea0828b93ef328334d7e741d56a068fc5ae070a0fa01f1a 1133160 enc256-1M.google-snappy-2.rec
+provenance	input fcb77aeceda82da54c577892b3ed035284750e7fdaee7ebf7137c748157b1c59 778391 enc4K-1M.google-snappy-1.rec
+provenance	input d41f39357b0225066d56cb1e8cf7bf6fc80fa012a07399e9ec9ecb9857a888cd 750942 enc4K-1M.google-snappy-2.rec
+provenance	input 3dfd2675f1a51a0f6007f4d0651c10613088cc4db88c1b2fafec88b542152f86 630006 enc64K-1M.google-snappy-1.rec
+provenance	input 095711428ab71adab0f8a0f4a8515a95837d9c6ab3448796ea87a9461aba4c1d 577136 enc64K-1M.google-snappy-2.rec
+provenance	input e1c8320d2828a0466674ee8ec3f4d73dffd4e9a113e9c349ce98dd485740820d 5797785 enc16M.snzip-1.sz
+provenance	input a6c81df2a5ebf2597907543e229896bbd815e1c0c15b54a0bd704dfe13de0694 6271399 encall.snzip-1.sz
+provenance	input 7cf6f29c65d7555612970b15708dd06a4ffca5ea25f296ef6b1521bedc7e6ad9 4436249 encall.snzip-1.sz
+provenance	input 104b56ab02b093542ad9800f4fd54f50ecefe140734266855143d7071d90364a 1301334 encall.snzip-1.sz
 provenance	input ee337330394341dfdbef0539490789cc76cdce40644e087c3de5468bb691c4c4 3974842 enc16M.zlib-ng-zlib-1.zlib
 provenance	input 5b2b7df35b48e1d65ca7b6ecb30f363de1150e7ff62679050e74d0d9a1733f40 2446850 enc16M.zlib-ng-zlib-5.zlib
 provenance	input eeba6bc45f70cf6400353841c14f3580b6eeee722a1415e6b4d61479b2e5fdc8 2373203 enc16M.zlib-ng-zlib-7.zlib

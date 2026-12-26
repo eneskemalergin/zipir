@@ -163,4 +163,4 @@ BGZF and Snappy are the exceptions: their readers make a block readable only aft
 
 ## Memory
 
-Each workspace has a fixed size that does not grow with input, output, header fields, or block count; the exact sizes are in the [API reference](API#workspace-sizes). The `zipir` command is designed to stay below 2 MiB of peak memory in every format but zstd; a zstd frame adds its window, as any zstd decoder must hold it; the [benchmark report](https://github.com/eneskemalergin/zipir/blob/main/bench/linux-x86-avx2/README.md) shows the measured peaks of the formats it covers.
+Each workspace has a fixed size that does not grow with input, output, header fields, or block count; the exact sizes are in the [API reference](API#workspace-sizes). The `zipir` command is designed to stay below 2 MiB of peak memory in every format but zstd; a zstd frame adds its window, as any zstd decoder must hold it; the [benchmark report](https://github.com/eneskemalergin/zipir/blob/main/bench/linux-x86-avx2/README.md) shows the measured peaks.

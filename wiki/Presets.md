@@ -28,12 +28,14 @@ for n in range(20_000):
 $ python3 make_reads.py > reads.fastq
 $ wc -c reads.fastq
 6428890 reads.fastq
-$ for format in gzip zlib deflate bgzf zstd; do printf '%-8s' $format; for preset in fast even dense; do printf ' %9d' $(zipir compress --format $format --$preset reads.fastq | wc -c); done; echo; done
+$ for format in gzip zlib deflate bgzf zstd lz4 snappy; do printf '%-8s' $format; for preset in fast even dense; do printf ' %9d' $(zipir compress --format $format --$preset reads.fastq | wc -c); done; echo; done
 gzip       1977289   1669078   1611528
 zlib       1977277   1669066   1611516
 deflate    1977271   1669060   1611510
 bgzf       1876790   1715138   1675891
 zstd       1850696   1291117   1035446
+lz4        3035509   2308415   1903657
+snappy     2940244   2357902   2023532
 ```
 
 Each row is one format, and its three numbers are the bytes `fast`, `even` and `dense` write.
