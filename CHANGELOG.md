@@ -4,55 +4,67 @@ Changes by version, newest first. Before 1.0, a minor version may change the API
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-25
+
+zipir reads and writes LZ4 and Snappy, in the files of their own tools and as the bare blocks that databases and Parquet store. It can compress one slice of memory into another and recognizes the format of a stream. Compressing to gzip, zlib, raw DEFLATE, and BGZF takes less time, and so does decompressing zstd. Readers, writers, and the command report several failures that they passed over in silence before. gzip, zlib, raw DEFLATE, BGZF, and tar output is the same as in 0.5.3. zstd frames can differ slightly in size, and every zstd decoder reads them. Files written by earlier versions read as before.
+
+Nine changes need action:
+
+- **Put `try` or `catch` before `bgzf.BlockEncoder.compressBlock`.** The call now fails for blocks that are too large. Before, a release build could write a damaged block for them, so check files that your program wrote with more than 65,280 bytes in a block.
+- **Name `lz4` and `snappy` wherever a `switch` covers every `Format`**, and `Truncated` wherever one covers `tar.WriteError`.
+- **Catch `StreamTooLong` for lines longer than the buffer** in BGZF and zstd readers. They returned `ReadFailed`, and the reader was done.
+- **Flush your own writer after you flush a `zstd.Compressor`.** It no longer does that for you, as in every other format.
+- **Give a zstd reader that leaves trailing data an input buffer of at least 8 bytes.** It was 4.
+- **Create archives again that `zipir tar create` wrote into the folder it packed.** They hold a cut copy of themselves, and unpacking them in the same folder replaces the archive by that copy.
+- **Change scripts that compare the command's messages word for word.** They name the file and the reason now.
+- **Do not use files that earlier versions wrote on a big-endian CPU**, such as s390x. They are damaged. No released binary was for such a CPU.
+- **Handle `UnsupportedEntry` for sparse files in pax archives.** Before, they were read with the wrong content and size.
+
 ### Added
 
-- **LZ4** (`zipir.lz4`, `--format lz4`): reads and writes LZ4 frames, which `.lz4` files hold, with the three presets of every format, in fixed workspaces that do not grow with the size of a frame's blocks. The `lz4` tool reads what zipir writes, and zipir reads every frame the tool writes but those with a dictionary and the legacy format.
-- **Snappy** (`zipir.snappy`, `--format snappy`): reads and writes Snappy's framing format, which `.sz` files hold, with the three presets of every format. No byte of a chunk can be read before its checksum has passed.
-- **Bare LZ4 and Snappy blocks** (`BlockDecoder` and `BlockEncoder` of `zipir.lz4` and `zipir.snappy`): the blocks that databases, Parquet, Avro and other formats store inside their own files, read and written in memory.
-- **Slices into slices** (`SliceEncoder` in `gzip`, `zlib`, `deflate`, `zstd`, `lz4`, and `snappy`): compresses a slice straight into a buffer of your own, and says `OutputTooSmall` when the stream does not fit.
-- **Which format is it?** (`zipir.detect`): names the format that a reader's next bytes announce, without consuming any, as `--format auto` does in the command.
-- **The size of a BGZF block** (`bgzf.blockSize`): read from the first bytes of the block, so a program that reads single blocks no longer has to parse the header itself.
-- **`--format bgzf` for `decompress` and `test`**: refuses gzip that is not BGZF, with `NotBgzf`.
+- **LZ4** (`zipir.lz4`, `--format lz4`): reads and writes LZ4 frames, which `.lz4` files hold, at the three presets of every format. The workspaces do not grow with the size of a frame's blocks. Dictionaries and the legacy format are not supported.
+- **Snappy** (`zipir.snappy`, `--format snappy`): reads and writes Snappy's framing format, which `.sz` files hold, at the same presets. No byte can be read before its checksum has passed.
+- **Bare LZ4 and Snappy blocks** (`BlockDecoder`, `BlockEncoder`): read and write in memory the blocks that databases, Parquet, and Avro store inside their own files.
+- **Compressing a slice into a slice** (`SliceEncoder` in every format but BGZF): writes straight into your buffer, and returns `OutputTooSmall` when the stream does not fit.
+- **Recognizing a format** (`zipir.detect`): names the format of the next bytes of a reader without consuming any, as `--format auto` does.
+- **Size of a BGZF block** (`bgzf.blockSize`): read from the block's first bytes, for programs that read single blocks from a file.
+- **Strict BGZF** (`zipir decompress`, `zipir test`): `--format bgzf` refuses gzip that is not BGZF.
 
 ### Changed
 
-- **`Format`** has two new members, `lz4` and `snappy`, so a `switch` that names every format needs both.
-- **`flush` of a zstd compressor** (`zstd.Compressor`): hands its bytes to your output writer and no longer flushes that writer, as in every other format. A program that relied on it calls `flush` on its own writer too.
-- **Lines longer than the buffer** (`bgzf.Decompressor`, `zstd.Decompressor`): `takeDelimiter` and its relatives return `StreamTooLong`, as with gzip and every reader of the standard library, and reading can go on from the start of the line. Before, they returned `ReadFailed` with `PeekTooLarge` in `err`, and the reader was done. A program that caught that case has to catch `StreamTooLong` now.
-- **Messages of the command**: name the file and the reason, as in `zipir: reads.fastq.gz: Truncated`, or the argument that is wrong. The help is printed when an argument is missing. A script that compares the whole line has to change.
-- **An archive that is not whole** (`tar.Writer.finish`): returns the new error `Truncated` when the archive was not read to its end, also because its output failed. Before, it gave a number of entries. A `switch` over `tar.WriteError` needs the new name.
-- **Wrong use stops with a message** in every build: an output that overlaps the input of a slice call, of a bare block's call, or of `bgzf.BlockDecoder.decodeBlockInto`, `seek` with another file than `init` got, and `pledge` after the first write. In a release build, these did something undefined.
-- **A request for too much room** (`writableSlice` over 32 KiB on a `zstd.Compressor`): is `WriteFailed` as before, and no longer closes the compressor.
-- **Trailing data behind zstd** (`trailing_data = .leave`): needs an input reader with a buffer of 8 bytes, before 4.
-- **Workspace sizes**: `zstd.Decompressor` is 131,072 bytes larger, `deflate.Compressor` 16 bytes smaller, and the other DEFLATE and BGZF compressors, `bgzf.BlockEncoder`, and `bgzf.Decompressor` 8 bytes smaller.
-- **zstd decoding speed** (`zstd.SliceDecoder`, `zstd.Decompressor`): small items such as arrays, records, and pages decode much faster, and larger data somewhat faster. Decoded bytes and errors are the same.
-- **Compression speed** (gzip, zlib, raw DEFLATE, BGZF): `even` and `dense` compress faster, and so do streams of up to 1 KiB at every preset. BGZF gains the most, with small blocks and with data that does not compress. The output is the same.
-- **zstd compression speed** (`zstd.Compressor`): small items compress much faster at every preset, and larger data slightly faster.
-- **Blocks as soon as they are full** (`bgzf.Compressor`, `bgzf.BlockSplitter`): with the `fill` split, a block is written once `BLOCK_INPUT` (65,280) bytes are there. Before, both waited for 128 KiB. The blocks are the same.
-- **Long runs of one byte** (`splatByteAll` on any compressor's writer): a run longer than the writer's buffer is taken many times faster. The output is the same.
-- **Smaller zstd frames** (`zstd.Compressor`): `dense` frames of up to 4 KiB take about 2% less space on average, and short pieces of DNA much less. A single frame can be larger than before, mostly by a few bytes. At `even`, frames of up to 16 KiB can be smaller or larger, which adds up to less than 0.1%. At `fast`, some frames are a few bytes smaller, nearly all of them under 4 KiB. Larger frames are almost always the same as before, and otherwise a few bytes smaller. Every zstd decoder reads them.
+- **Compression speed:**
+  - gzip, zlib, raw DEFLATE, and BGZF compress faster at `even` and `dense`, and small streams at every preset. BGZF gains the most.
+  - zstd compresses small items much faster at `fast` and `even`. At `dense`, the smallest items are faster, and items of about 4 KiB take longer, because their frames are made smaller. Larger data takes as long as before.
+  - Long runs of one byte (`splatByteAll`) are taken many times faster.
+- **zstd decompression speed:** small items and larger data both take less time.
+- **zstd frame sizes** (`zstd.Compressor`): `dense` frames of up to 4 KiB are smaller on average, most of all for DNA, though a single frame can be a few bytes larger. `even` frames of up to 16 KiB can differ slightly in both directions. Larger frames are nearly always the same.
+- **BGZF blocks as soon as they are full** (`bgzf.Compressor`, `bgzf.BlockSplitter`): with the `fill` split, a block is written once its bytes are there, not only after twice as many.
+- **Wrong calls stop the program with a message** in every build. That is an output that overlaps its input, `seek` with another file than the reader was given, and `pledge` after the first write. In a release build, these were undefined.
+- **Requests for too much room** (`zstd.Compressor`): still fail, and no longer close the compressor.
+- **Unfinished archives** (`tar.Writer.finish`): return `Truncated` instead of a number of entries.
+- **Workspace sizes**: `zstd.Decompressor` is 131,072 bytes larger. The DEFLATE and BGZF compressors, `bgzf.BlockEncoder`, and `bgzf.Decompressor` are 8 or 16 bytes smaller.
+- **CPUs**: building for a CPU that is not 64-bit and little-endian stops with an error that says so.
+- **Notices** (`NOTICE`): name the parts of the DEFLATE encoder that come from libdeflate.
 
 ### Fixed
 
-- **zstd files of many small blocks** (`zstd.Decompressor`): a file that was flushed often, such as a log, was slow to read by lines or with `peek` and `take`, and a file made for the purpose could keep a reader busy for seconds with 100 KB. Both are read at normal speed now. Every version since 0.5.0 has the fault.
-- **zstd readers that hung or stopped the program** (`zstd.Decompressor`): a skippable frame behind an input reader with a very small buffer hung, and after some failures `err` was null, so a program that looked for the reason crashed.
-- **Failed readers** (`gzip`, `zlib`, `deflate`, `bgzf`, `zstd`): a reader that has failed gives the same error again however it is asked. Before, `err` could change, and a DEFLATE reader could stop a program built in Debug or ReleaseSafe.
-- **BGZF seeks that are refused** (`seek`, `seekUncompressed`): the reader has failed, and reads nothing until the next seek. Before, the next read gave bytes from the wrong place.
-- **Writers after a failure**: `flush` after a failed output is `WriteFailed`, and a second `finish` on a BGZF compressor is refused. Before, one succeeded and the other wrote again.
-- **One index builder for several files** (`bgzf.IndexBuilder`): the compressor's `init` empties it. Before, the second index held the entries of the first.
-- **tar archives that ended early** (`tar.Writer`): a source whose `next` fails with `EndOfStream` or `WriteFailed` is reported. Before, the archive ended there without its end blocks, and nothing said so.
-- **Plain tar files** (`tar.Reader`): the file's own reader can be pumped into it with `streamRemaining`. Before, that hung.
-- **Sparse files in pax archives** (`tar.Reader`, `zipir tar list`): are `UnsupportedEntry`, as those in GNU tar's own format are. Before, the packed pieces were read as if they were the file, with the wrong size and often a wrong name, and nothing said so.
-- **A damaged checksum in a tar header** (`tar.Reader`): is always `BadHeaderChecksum`.
+- **zstd readers** (`zstd.Decompressor`):
+  - Files of many small blocks, such as a log that was flushed often, are read at normal speed by lines and with `peek` and `take`. A file made for the purpose could keep a reader busy for seconds. Every version since 0.5.0 had this fault.
+  - A skippable frame no longer hangs a reader whose input buffer holds fewer than 8 bytes.
+- **Errors of readers** (every format): a reader that has failed gives the same error again, however it is asked. Before, the error could change or be missing, and a debug build could stop.
+- **Refused BGZF seeks** (`seek`, `seekUncompressed`): leave nothing to read until the next seek. Before, the next read returned bytes from the wrong place.
+- **Writers after a failure**: `flush` fails after the output has failed, and a second `finish` on a BGZF compressor is refused.
+- **BGZF indexes of several files** (`bgzf.IndexBuilder`): each file starts an empty index when the builder is used again. Before, the second index held the entries of the first.
+- **tar in the library** (`tar.Writer`, `tar.Reader`):
+  - A source that fails with `EndOfStream` or `WriteFailed` is reported. Before, the archive ended there, and nothing said so.
+  - A plain tar file can be read with `streamRemaining` from its own reader. Before, that hung.
+  - A damaged header checksum is always `BadHeaderChecksum`.
 - **`zipir tar create`**:
-  - An archive written into the folder that it packs leaves itself out. Before, it held a cut copy of itself, and unpacking it in the same folder replaced the archive by that copy.
-  - A symbolic link that takes the place of a file or a folder during the run is not followed: the folder is packed as it was, and for a file the command stops. Before, files from outside the folder could get into the archive.
-  - A file that changes while it is packed is a warning. Before, the archive could hold a mix of old and new content, and nothing said so. A file that gets shorter is an error, as it was.
-- **`zipir bgzf index`**: warns about a file without its EOF marker, and reads the file once instead of twice.
-- **Names in `zipir tar list`**: control characters are printed as GNU tar prints them. Before, a name could change the terminal or forge a line of the listing.
-- **CPUs that are not 64-bit and little-endian**, such as s390x and 32-bit x86: building zipir for one stops with an error that says so. Earlier versions built for big-endian CPUs without a word and wrote damaged files. No released binary is for such a CPU.
-- **Notices** (`NOTICE`): name the table and the rule of the DEFLATE encoder that come from libdeflate. Before, only the decoder's parts were named.
-- **BGZF blocks that are too large** (`bgzf.BlockEncoder.compressBlock`): more than `BLOCK_INPUT` (65,280) bytes is the error `BlockTooLarge`. Before, a release build wrote a damaged block when such data did not compress, and said nothing. The call can now fail, so it needs a `try` or a `catch`.
+  - An archive that is written into the folder it packs leaves itself out.
+  - Symbolic links that appear in place of files or folders during the run are not followed. Before, files from outside the folder could get into the archive.
+  - A file that changes while it is packed is a warning.
+- **`zipir tar list`**: prints control characters in names as GNU tar does. Before, a name could change the terminal or forge a line of the listing.
+- **`zipir bgzf index`**: warns about a file without its end marker, and reads the file only once.
 
 ## [0.5.3] - 2026-12-12
 
@@ -272,7 +284,8 @@ The first version under the name zipir (it began as z-flate). It was tagged but 
 - Streaming zlib decompression with RFC 1950 header checks, Adler-32 (an AVX2 kernel when the CPU has it), a trailing-data policy, and an output limit.
 - The `zipir compress`, `decompress`, and `test` commands for gzip.
 
-[Unreleased]: https://github.com/eneskemalergin/zipir/compare/v0.5.3...HEAD
+[Unreleased]: https://github.com/eneskemalergin/zipir/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/eneskemalergin/zipir/compare/v0.5.3...v0.6.0
 [0.5.3]: https://github.com/eneskemalergin/zipir/compare/v0.5.2...v0.5.3
 [0.5.2]: https://github.com/eneskemalergin/zipir/compare/v0.5.1...v0.5.2
 [0.5.1]: https://github.com/eneskemalergin/zipir/compare/v0.5.0...v0.5.1

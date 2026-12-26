@@ -6,10 +6,10 @@ The published report, [bench/linux-x86-avx2](https://github.com/eneskemalergin/z
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/eneskemalergin/zipir/main/bench/linux-x86-avx2/figures/summary-dark.png">
     <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/eneskemalergin/zipir/main/bench/linux-x86-avx2/figures/summary-light.png">
-    <img alt="For each codec and preset, the comparator's time, size and memory as multiples of zipir's; to the right of 1x zipir is ahead." src="https://raw.githubusercontent.com/eneskemalergin/zipir/main/bench/linux-x86-avx2/figures/summary-light.png">
+    <img alt="For each codec and preset, the comparator's time and size as multiples of zipir's; to the right of 1x zipir is ahead." src="https://raw.githubusercontent.com/eneskemalergin/zipir/main/bench/linux-x86-avx2/figures/summary-light.png">
   </picture>
 </p>
-<p align="center"><sub><b>Figure 1.</b> Each row is one codec and preset, set against its comparator. A mark right of 1x means the comparator needs more time, writes more bytes, or holds more memory than zipir; for <code>even</code> and <code>dense</code> the size is read at zipir's speed, so a faster zipir is not credited with the comparator's slower, smaller setting.</sub></p>
+<p align="center"><sub><b>Figure 1.</b> Each row is one codec and preset, set against its comparator. A mark right of 1x means the comparator needs more time or writes more bytes than zipir; for <code>even</code> and <code>dense</code> the size is read at zipir's speed, so a faster zipir is not credited with the comparator's slower, smaller setting.</sub></p>
 
 ## Which tool a preset is measured against
 

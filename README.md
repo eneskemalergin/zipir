@@ -9,7 +9,7 @@
   <p><strong>Streaming compression for Zig, in fixed memory.</strong></p>
   <p>
     <a href="https://github.com/eneskemalergin/zipir/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/eneskemalergin/zipir/ci.yml?branch=main&amp;style=flat-square&amp;label=CI&amp;logo=githubactions" alt="CI status"></a>
-    <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/version-0.5.3-2C8EBB?style=flat-square" alt="Version 0.5.3"></a>
+    <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/version-0.6.0-2C8EBB?style=flat-square" alt="Version 0.6.0"></a>
     <a href="https://ziglang.org/download/"><img src="https://img.shields.io/badge/Zig-0.16%20and%200.17-F7A41D?style=flat-square&amp;logo=zig&amp;logoColor=white" alt="Zig 0.16 and 0.17"></a>
     <a href="#a-few-honest-tradeoffs"><img src="https://img.shields.io/badge/status-development-4B9D6E?style=flat-square" alt="Status: development"></a>
     <img src="https://img.shields.io/badge/dependencies-none-2D7D46?style=flat-square" alt="No external dependencies">
@@ -43,11 +43,11 @@ The library has no external dependencies, does not create threads, and does not 
     <picture>
       <source media="(prefers-color-scheme: dark)" srcset="bench/linux-x86-avx2/figures/summary-dark.png">
       <source media="(prefers-color-scheme: light)" srcset="bench/linux-x86-avx2/figures/summary-light.png">
-      <img src="bench/linux-x86-avx2/figures/summary-light.png" alt="For gzip, zlib, raw DEFLATE, BGZF, zstd, LZ4 and Snappy, each zipir preset against its comparator: the comparator's time, size and memory as multiples of zipir's" width="100%">
+      <img src="bench/linux-x86-avx2/figures/summary-light.png" alt="For gzip, zlib, raw DEFLATE, BGZF, zstd, LZ4 and Snappy, each zipir preset against its comparator: the comparator's time and size as multiples of zipir's" width="100%">
     </picture>
   </a>
 </p>
-<p align="center"><sub>Each codec and preset against the one tool it is measured with, on one core of a Linux x86-64 host (AMD Ryzen 9 3950X). Right of 1x, zipir is ahead: the comparator takes more time, writes more bytes, or holds more memory. For <code>even</code> and <code>dense</code> the size is read at zipir's speed. The <a href="bench/linux-x86-avx2/README.md">benchmark report</a> has every codec in detail.</sub></p>
+<p align="center"><sub>Each codec and preset against the one tool it is measured with, on one core of a Linux x86-64 host (AMD Ryzen 9 3950X). Right of 1x, zipir is ahead: the comparator takes more time or writes more bytes. For <code>even</code> and <code>dense</code> the size is read at zipir's speed. The <a href="bench/linux-x86-avx2/README.md">benchmark report</a> has every codec in detail.</sub></p>
 
 zipir holds each stream in a workspace of fixed size, allocated before it reads any input: 428,624 bytes for the gzip and zlib compressors and 8 fewer for raw DEFLATE, 427,072 for LZ4, 427,776 for Snappy, 657,544 for BGZF, and 5,013,952 for zstd, whose window is larger. Compressing, the whole `zipir` process peaks at 0.71 to 1.12 MiB in every format but zstd, and at 1.56 MiB for zstd `fast`, 3.84 MiB for `even`, and 5.08 MiB for `dense`.
 
