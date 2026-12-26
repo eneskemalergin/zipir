@@ -416,6 +416,52 @@ fn eightByteValues(bytes: []const u8) bool {
     return @popCount(runs8 & ~runs4) >= VALUE_RUNS;
 }
 
+const VALUE = 8;
+const VALUE_VIEW = VALUE + 32;
+const VALUE_PLACES = 4;
+const VALUE_VOTES = 2;
+const VALUE_TRIAL = 128;
+const VALUE_MISSED = 64;
+
+fn valuesAt(bytes: *const [VALUE_VIEW]u8) bool {
+    const equal: u32 = @bitCast(@as(@Vector(32, u8), bytes[VALUE..].*) == @as(@Vector(32, u8), bytes[0..32].*));
+    const pairs = equal & equal >> 1;
+    const fours = pairs & pairs >> 2;
+    const sixes = fours & pairs >> 4;
+    return fours & fours >> VALUE & fours >> 2 * VALUE != 0 and sixes == 0;
+}
+
+fn firstValues(bytes: []const u8) ?u32 {
+    const part = bytes.len / VALUE_PLACES;
+    if (part < VALUE_VIEW + VALUE_TRIAL) return null;
+    var votes: usize = 0;
+    var found: usize = undefined;
+    for (0..VALUE_PLACES) |place| {
+        if (!valuesAt(bytes[part * place ..][0..VALUE_VIEW])) continue;
+        if (votes == 0) found = part * place;
+        votes += 1;
+    }
+    if (votes < VALUE_VOTES) return null;
+    var at = found -| part;
+    while (at < found and !valuesAt(bytes[at..][0..VALUE_VIEW])) at += 32;
+    return @intCast(@min(at, found));
+}
+
+noinline fn parseValues(search: anytype, h: *const match.History, start: u32, n: u32, first: u32, store: *match.Store) u32 {
+    const end = start + n;
+    const block = h.prefix(start)[0..n];
+    var at = first + VALUE_TRIAL;
+    const anchor = search.parse(h, start, start + at, store);
+    if (store.rep[0] == VALUE or anchor + VALUE_MISSED > start + at) return search.parse(h, anchor, end, store);
+    while (!std.mem.eql(u8, block[at..][0..4], block[at - VALUE ..][0..4])) {
+        at += 1;
+        if (at + 4 > n) return search.parse(h, anchor, end, store);
+    }
+    const len: u32 = @intCast(match.count(block[at..].ptr, block[at - VALUE ..].ptr, n - at));
+    store.add(block[anchor - start .. at], VALUE, len);
+    return search.parse(h, start + at + len, end, store);
+}
+
 fn smallLog(preset: Preset, n: u32) u32 {
     const bits: u32 = 32 - @clz(@as(u32, @max(n, 2)) - 1);
     const want = if (preset == .even) bits else bits + 1;
@@ -597,6 +643,15 @@ pub const Compressor = struct {
             else => match.Lazy(shape[1] - 4, shape[2]),
         });
         t.clear();
+        if (shape[0] == .even and shape[2] > 5) {
+            const Small = struct {
+                finder: @TypeOf(t),
+                fn parse(search: @This(), past: *const match.History, from: u32, to: u32, out: *match.Store) u32 {
+                    return search.finder.parse(false, past, from, to, out);
+                }
+            };
+            if (firstValues(h.prefix(0)[0..n])) |first| return parseValues(Small{ .finder = t }, h, 0, n, first, store);
+        }
         return if (shape[0] == .dense) t.parse(false, false, h, 0, n, store) else t.parse(false, h, 0, n, store);
     }
 
@@ -699,19 +754,29 @@ pub const Compressor = struct {
         return self.writeCoded(last, input, self.block[0..size]);
     }
 
+    const Whole = struct {
+        compressor: *Compressor,
+        two: bool,
+
+        fn parse(search: Whole, h: *const match.History, from: u32, to: u32, store: *match.Store) u32 {
+            const self = search.compressor;
+            if (self.preset == .dense) return self.keyedParse(search.two, h, from, to - from, store);
+            return if (search.two) self.whole(DoubleFinder).parse(true, h, from, to, store) else self.whole(DoubleFinder).parse(false, h, from, to, store);
+        }
+    };
+
     fn parse(self: *Compressor, h: *const match.History, n: u32, last: bool, store: *match.Store) u32 {
         const start = self.block_start;
         const two = self.ext_lo < self.prefix_lo;
-        switch (self.preset) {
-            .fast => return if (two) self.whole(FastFinder).parse(true, h, start, start + n, store) else self.whole(FastFinder).parse(false, h, start, start + n, store),
-            .even => return if (two) self.whole(DoubleFinder).parse(true, h, start, start + n, store) else self.whole(DoubleFinder).parse(false, h, start, start + n, store),
-            .dense => {},
-        }
+        if (self.preset == .fast) return if (two) self.whole(FastFinder).parse(true, h, start, start + n, store) else self.whole(FastFinder).parse(false, h, start, start + n, store);
+        const search: Whole = .{ .compressor = self, .two = two };
+        const values = if (store.rep[0] == VALUE) null else firstValues(h.prefix(start)[0..n]);
+        var anchor = if (values) |first| parseValues(search, h, start, n, first, store) else search.parse(h, start, start + n, store);
+        if (self.preset == .even) return anchor;
         defer self.blocks +%= 1;
-        var anchor = self.keyedParse(two, h, start, n, store);
         if (self.turnKey(self.seqs[0..store.n])) {
             store.* = self.emptyStore();
-            anchor = self.keyedParse(two, h, start, n, store);
+            anchor = if (values) |first| parseValues(search, h, start, n, first, store) else search.parse(h, start, start + n, store);
         }
         if (!last and !self.short_key and self.whole(LazyFinder).blockDone(self.seqs[0..store.n])) self.whole(LongKeyFinder).refill(h, start + n);
         return anchor;
@@ -979,6 +1044,33 @@ test "[edge] - [zstd compressor]: at fast a repeat is not taken across the end o
     var decoder: SliceDecoder = .{};
     try std.testing.expectEqual(plain.len, try decoder.decode(coded.written(), back));
     try std.testing.expectEqualSlices(u8, plain, back);
+}
+
+test "[unit] - [zstd compressor]: values of 8 bytes are found at most one step after they start, and only repeats shorter than a key count" {
+    var bytes: [3000]u8 = undefined;
+    var prng = std.Random.DefaultPrng.init(8);
+    for (4 * (VALUE_VIEW + VALUE_TRIAL)..bytes.len) |len| {
+        prng.random().bytes(&bytes);
+        const from = prng.random().uintLessThan(usize, len / 2);
+        for (from..len) |i| bytes[i] = switch ((i - from) % VALUE) {
+            0...2 => @truncate(37 * ((i - from) / VALUE)),
+            else => |place| @intCast(place),
+        };
+        const first = firstValues(bytes[0..len]).?;
+        try std.testing.expect(first + 3 * VALUE >= from and first < from + 32 + VALUE);
+        try std.testing.expect(valuesAt(bytes[first..][0..VALUE_VIEW]));
+        const part = len / VALUE_PLACES;
+        const view = bytes[first..][0..VALUE_VIEW].*;
+        prng.random().bytes(&bytes);
+        for ([_]usize{ part, 3 * part }) |place| bytes[place..][0..VALUE_VIEW].* = view;
+        const patch = firstValues(bytes[0..len]).?;
+        try std.testing.expect(patch <= part and patch + 2 * VALUE >= part);
+    }
+    try std.testing.expectEqual(null, firstValues(bytes[bytes.len / 2 ..][0 .. 4 * (VALUE_VIEW + VALUE_TRIAL) - 1]));
+    for (&bytes, 0..) |*byte, i| byte.* = if (i % VALUE < 2) prng.random().int(u8) else 'x';
+    try std.testing.expectEqual(null, firstValues(&bytes));
+    @memset(&bytes, 'x');
+    try std.testing.expectEqual(null, firstValues(&bytes));
 }
 
 test "[edge] - [zstd compressor]: no match reaches past the window, where the ring still holds older bytes" {

@@ -10,6 +10,10 @@ Changes by version, newest first. Before 1.0, a minor version may change the API
 - **gzip, zlib, raw DEFLATE, and BGZF reading speed**: text, JSON, and source code decode about 5% faster, and BAM files and short reads in FASTQ 1% to 2%.
 - **LZ4 reading speed** (`lz4.Decompressor`, `lz4.SliceDecoder`): frames of up to a few KiB decode faster.
 
+### Fixed
+
+- **zstd frames of timestamps** (`even`, `dense`): evenly spaced times, counters, and other 8-byte numbers whose upper bytes repeat could take up to twice the space that `zstd` needs at its default level. They now take about the same space. Writing and reading them takes longer than before, when most of the repeats were missed: reading takes about as long as for a frame from `zstd`, and writing at `even` up to a third longer. Other data keeps its bytes, but for a few frames that differ by a fraction of a percent.
+
 ## [0.6.0] - 2026-12-25
 
 zipir reads and writes LZ4 and Snappy, in the files of their own tools and as the bare blocks that databases and Parquet store. It can compress one slice of memory into another and recognizes the format of a stream. Compressing to gzip, zlib, raw DEFLATE, and BGZF takes less time, and so does decompressing zstd. Readers, writers, and the command report several failures that they passed over in silence before. gzip, zlib, raw DEFLATE, BGZF, and tar output is the same as in 0.5.3. zstd frames can differ slightly in size, and every zstd decoder reads them. Files written by earlier versions read as before.

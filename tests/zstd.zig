@@ -962,6 +962,27 @@ test "[property] - [zstd round trip]: at dense a small piece of random bases cos
     }
 }
 
+test "[property] - [zstd round trip]: times at even steps take under half their size at even and dense, whatever stands before them" {
+    const allocator = std.testing.allocator;
+    const plain = try allocator.alloc(u8, 20_000 + 300_000);
+    defer allocator.free(plain);
+    const pair = try Pair.init();
+    defer pair.deinit();
+    for ([_][2]usize{ .{ 0, 9000 }, .{ 3, 33_000 }, .{ 300, 131_072 }, .{ 0, 300_000 }, .{ 20_000, 60_000 } }) |case| {
+        const before, const len = case;
+        var prng = std.Random.DefaultPrng.init(before + len);
+        prng.random().bytes(plain[0..before]);
+        for (0..len / 8) |k| std.mem.writeInt(u64, plain[before + 8 * k ..][0..8], 1_765_584_000_000_000 + 10_000_000 * @as(u64, k), .little);
+        const input = plain[0 .. before + len / 8 * 8];
+        for ([_]zipir.Preset{ .even, .dense }) |preset| {
+            try pair.roundTrip(input, preset, null);
+            const coded = try encodeOne(allocator, pair.encoder, preset, input);
+            defer allocator.free(coded);
+            try std.testing.expect((coded.len - before) * 2 < len);
+        }
+    }
+}
+
 test "[edge] - [zstd round trip]: empty, one byte, and block-boundary inputs round-trip" {
     const allocator = std.testing.allocator;
     const plain = try makePlain(allocator, 300_000);
