@@ -431,10 +431,10 @@ fn roundTrips(_: void, smith: *Smith) anyerror!void {
     defer std.testing.allocator.free(encoded);
     const decoded = try std.testing.allocator.alloc(u8, len + 1);
     defer std.testing.allocator.free(decoded);
-    const formats = @typeInfo(zipir.Format).@"enum".fields.len;
-    switch (smith.index(formats + 1)) {
-        inline 0...formats - 1 => |k| {
-            const format: zipir.Format = @enumFromInt(k);
+    const formats = comptime std.enums.values(zipir.Format);
+    switch (smith.index(formats.len + 1)) {
+        inline 0...formats.len - 1 => |k| {
+            const format = formats[k];
             const encoder = try std.testing.allocator.create(zipir.Compressor(format));
             defer std.testing.allocator.destroy(encoder);
             var sink = std.Io.Writer.fixed(encoded);
