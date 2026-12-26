@@ -345,7 +345,7 @@ const Frames = struct {
         return .{ .source = source, .plain = plain, .options = options };
     }
 
-    fn step(self: *Frames, direct: []u8) DecompressError!void {
+    inline fn step(self: *Frames, direct: []u8) DecompressError!void {
         return switch (self.phase) {
             .frame => self.nextFrame(),
             .block => self.nextBlock(),
@@ -394,16 +394,16 @@ const Frames = struct {
     fn header(self: *Frames) DecompressError!void {
         const src = self.source;
         var bytes: [2 + 8 + 4 + 1]u8 = undefined;
-        src.readSliceAll(bytes[0..1]) catch |e| return inputError(e);
+        bytes[0] = src.takeByte() catch |e| return inputError(e);
         const flags = bytes[0];
         if (flags & 0xC2 != 0x40) return error.BadHeader;
-        src.readSliceAll(bytes[1..2]) catch |e| return inputError(e);
+        bytes[1] = src.takeByte() catch |e| return inputError(e);
         const code = bytes[1] >> 4;
         if (bytes[1] & 0x8F != 0 or code < 4) return error.BadHeader;
         const has_size = flags & 8 != 0;
         const has_dictionary = flags & 1 != 0;
         const len = 2 + 8 * @as(usize, @intFromBool(has_size)) + 4 * @as(usize, @intFromBool(has_dictionary));
-        src.readSliceAll(bytes[2 .. len + 1]) catch |e| return inputError(e);
+        for (bytes[2 .. len + 1]) |*byte| byte.* = src.takeByte() catch |e| return inputError(e);
         if (@as(u8, @truncate(Xxh32.hash(bytes[0..len]) >> 8)) != bytes[len]) return error.BadHeader;
         if (has_dictionary and !std.mem.allEqual(u8, bytes[len - 4 .. len], 0)) return error.DictionaryUnsupported;
         self.linked = flags & 0x20 == 0;

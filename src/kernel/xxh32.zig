@@ -42,7 +42,12 @@ pub const Xxh32 = struct {
         var sum = if (self.size < STRIPE) P5 else std.math.rotl(u32, lanes[0], 1) +% std.math.rotl(u32, lanes[1], 7) +%
             std.math.rotl(u32, lanes[2], 12) +% std.math.rotl(u32, lanes[3], 18);
         sum +%= @truncate(self.size);
-        var rest: []const u8 = self.held[0..@intCast(self.size % STRIPE)];
+        return ending(sum, self.held[0..@intCast(self.size % STRIPE)]);
+    }
+
+    inline fn ending(start: u32, tail: []const u8) u32 {
+        var sum = start;
+        var rest = tail;
         while (rest.len >= 4) : (rest = rest[4..]) {
             sum = std.math.rotl(u32, sum +% std.mem.readInt(u32, rest[0..4], .little) *% P3, 17) *% P4;
         }
@@ -53,6 +58,7 @@ pub const Xxh32 = struct {
     }
 
     pub fn hash(bytes: []const u8) u32 {
+        if (bytes.len < STRIPE) return ending(P5 +% @as(u32, @intCast(bytes.len)), bytes);
         var check = init();
         check.update(bytes);
         return check.final();
