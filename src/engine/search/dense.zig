@@ -91,7 +91,7 @@ pub fn Dense(comptime Format: type) type {
             return @ptrCast(&self.memory);
         }
 
-        fn code(self: *Self, comptime Places: type, window: []const u8, start: usize, out: *Format, nodes: *Nodes) void {
+        noinline fn code(self: *Self, comptime Places: type, window: []const u8, start: usize, out: *Format, nodes: *Nodes) void {
             const places = self.holding(Places);
             const base = window.ptr;
             const size = window.len;
