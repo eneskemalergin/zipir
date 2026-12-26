@@ -160,11 +160,15 @@ pub fn Fast(comptime log: u32, comptime min_match: u32) type {
             return base + index;
         }
 
+        inline fn same(h: *const History, base: [*]const u8, ip: u32, from: u32) bool {
+            const older = from < h.prefix_lo;
+            const bytes = if (older) @as([*]const u8, @ptrFromInt(@intFromPtr(h.ring.ptr) -% h.ext_base)) else base;
+            return read32(at(bytes, from)) == read32(at(base, ip)) and (!older or from + 4 <= h.prefix_lo);
+        }
+
         inline fn found(comptime two: bool, h: *const History, base: [*]const u8, ip: u32, cand: u32, lo: u32, plo: u32) bool {
-            if (ip -% cand -% 1 < ip - plo) return read32(at(base, cand)) == read32(at(base, ip));
-            if (!two) return false;
-            if (lo + 4 > h.prefix_lo or cand -% lo > h.prefix_lo - lo - 4) return false;
-            return read32(h.ring.ptr + (cand - h.ext_base)) == read32(at(base, ip));
+            if (!two) return ip -% cand -% 1 < ip - plo and read32(at(base, cand)) == read32(at(base, ip));
+            return ip -% cand -% 1 < ip - lo and same(h, base, ip, cand);
         }
 
         inline fn length(comptime two: bool, h: *const History, ip: u32, cand: u32, end: u32) u32 {
@@ -207,7 +211,7 @@ pub fn Fast(comptime log: u32, comptime min_match: u32) type {
                 search: while (true) {
                     self.table[hash0] = ip0;
                     const rep_hit_now = if (two)
-                        repFound(true, h, ip2, rep1, lo)
+                        rep1 != 0 and same(h, base, ip2, ip2 - rep1)
                     else
                         read32(at(base, ip2)) == read32(at(base, ip2 -% rep1)) ^ rep_mask;
                     if (rep_hit_now) {

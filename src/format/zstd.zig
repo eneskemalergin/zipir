@@ -959,6 +959,28 @@ test "[property] - [zstd compressor]: a frame is the same whatever position it s
     }
 }
 
+test "[edge] - [zstd compressor]: at fast a repeat is not taken across the end of the ring, whatever lies behind it" {
+    const allocator = std.testing.allocator;
+    const plain = try allocator.alloc(u8, 5 * BLOCK_MAX + 64);
+    defer allocator.free(plain);
+    for (plain, 0..) |*byte, i| byte.* = "abcd"[i % 4];
+    @memcpy(plain[5 * BLOCK_MAX ..][0..8], "QRcdxxST");
+    const compressor = try allocator.create(Compressor);
+    defer allocator.destroy(compressor);
+    @memset(std.mem.asBytes(compressor), 'x');
+    var coded: std.Io.Writer.Allocating = .init(allocator);
+    defer coded.deinit();
+    try compressor.init(&coded.writer, .{ .preset = .fast });
+    try compressor.writer.writeAll(plain);
+    _ = try compressor.finish();
+
+    const back = try allocator.alloc(u8, plain.len);
+    defer allocator.free(back);
+    var decoder: SliceDecoder = .{};
+    try std.testing.expectEqual(plain.len, try decoder.decode(coded.written(), back));
+    try std.testing.expectEqualSlices(u8, plain, back);
+}
+
 test "[edge] - [zstd compressor]: no match reaches past the window, where the ring still holds older bytes" {
     const allocator = std.testing.allocator;
     const encoder = try allocator.create(Compressor);

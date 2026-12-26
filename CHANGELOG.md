@@ -4,6 +4,10 @@ Changes by version, newest first. Before 1.0, a minor version may change the API
 
 ## [Unreleased]
 
+### Changed
+
+- **zstd compression speed** (`fast`): streams of more than 640 KiB compress faster. The bytes are the same.
+
 ## [0.6.0] - 2026-12-25
 
 zipir reads and writes LZ4 and Snappy, in the files of their own tools and as the bare blocks that databases and Parquet store. It can compress one slice of memory into another and recognizes the format of a stream. Compressing to gzip, zlib, raw DEFLATE, and BGZF takes less time, and so does decompressing zstd. Readers, writers, and the command report several failures that they passed over in silence before. gzip, zlib, raw DEFLATE, BGZF, and tar output is the same as in 0.5.3. zstd frames can differ slightly in size, and every zstd decoder reads them. Files written by earlier versions read as before.
