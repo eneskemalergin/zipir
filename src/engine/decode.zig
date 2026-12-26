@@ -6,9 +6,10 @@
 //! `mark`. Table entries, the table builder, and the decode loops follow libdeflate's decoder (MIT; its notice is in
 //! `NOTICE`): an 11-bit literal/length root and an 8-bit distance root with subtables. Root entries of a dynamic table
 //! may hold two symbols, the first a literal; output and errors stay the same. `pairsPay` gives a block such pairs when
-//! its packed bytes, times the share of look-ups that would find one (a literal and a length count half), reach
-//! `PAIRS_BUILD` bytes plus a `PAIRS_UPKEEP`th of the block. The packed bytes are `stream_size` where the owner knows
-//! it, else the input at hand or an eighth of what the stream has decoded.
+//! its packed bytes, times the share of look-ups that would find one, reach `PAIRS_BUILD` bytes plus a `PAIRS_UPKEEP`th
+//! of the block; a length counts only after a literal of up to `PAIRS_FIRST` bits, as longer codes mean near-random
+//! bytes. The packed bytes are `stream_size` where the owner knows it, else the input at hand or an eighth of what the
+//! stream has decoded.
 
 const std = @import("std");
 const copy = @import("../kernel/copy.zig");
@@ -255,7 +256,8 @@ const FAST_READ = loop.READ;
 const TAIL_RUN = 16;
 
 const PAIRS_BUILD = 800;
-const PAIRS_UPKEEP = 16;
+const PAIRS_UPKEEP = 12;
+const PAIRS_FIRST = 7;
 const PAIRS_BLOCK = 16384;
 
 const RUN_SLACK = 144;
@@ -278,13 +280,16 @@ fn pairsPay(counts: *const [16]u32, lens: []const u4, input: usize) bool {
     for (lens[257..]) |len| lengths[len] += 1;
     for (&literals, lengths) |*count, others| count.* -= others;
     var share: u64 = 0;
-    var seconds: u64 = 0;
+    var second_literals: u64 = 0;
+    var second_lengths: u64 = 0;
     for (1..LIT_TABLEBITS) |len| {
         const rest: u5 = @intCast(LIT_TABLEBITS - len);
-        seconds += (2 * literals[len] + lengths[len]) << rest;
+        second_literals += literals[len] << rest;
+        second_lengths += lengths[len] << rest;
+        const seconds = second_literals + if (rest <= PAIRS_FIRST) second_lengths else 0;
         share += (literals[rest] << @intCast(len)) * seconds;
     }
-    return share * bytes >= needed << (2 * LIT_TABLEBITS + 1);
+    return share * bytes >= needed << (2 * LIT_TABLEBITS);
 }
 
 pub const Tables = struct {
@@ -1269,6 +1274,16 @@ test "[unit] - [deflate tables]: pairs are written for short literal codes in bl
     const short = countLens(used).all;
     for ([_]usize{ 0, 853, 1024 }) |input| try std.testing.expect(!pairsPay(&short, used, input));
     for ([_]usize{ 4096, 65536, std.math.maxInt(usize) }) |input| try std.testing.expect(pairsPay(&short, used, input));
+}
+
+test "[unit] - [deflate tables]: a length after a literal is a pair worth having only when the literal's code is short" {
+    for ([_]struct { u4, usize, bool }{ .{ 6, 32, true }, .{ 7, 64, true }, .{ 8, 128, false } }) |case| {
+        const len, const literals, const pays = case;
+        var lens: [260]u4 = @splat(0);
+        @memset(lens[0..literals], len);
+        @memset(lens[256..], 3);
+        try std.testing.expectEqual(pays, pairsPay(&countLens(&lens).all, &lens, 65536));
+    }
 }
 
 test "[property] - [deflate tables]: the deepest complete codes stay within the table bound" {

@@ -7,6 +7,7 @@ Changes by version, newest first. Before 1.0, a minor version may change the API
 ### Changed
 
 - **zstd compression speed** (`fast`): streams of more than 640 KiB compress faster. The bytes are the same.
+- **gzip, zlib, raw DEFLATE, and BGZF reading speed**: text, JSON, and source code decode about 5% faster, and BAM files and short reads in FASTQ 1% to 2%.
 - **LZ4 reading speed** (`lz4.Decompressor`, `lz4.SliceDecoder`): frames of up to a few KiB decode faster.
 
 ## [0.6.0] - 2026-12-25
