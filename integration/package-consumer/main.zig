@@ -1,5 +1,6 @@
 //! Public contracts of the `zipir` module as a dependent package sees them: streaming round trips and slice decoding
-//! for every format, BGZF indexing and seeking through a file, a tar archive inside gzip, and the public checks.
+//! for every format, BGZF indexing and seeking through a file, a tar archive inside gzip, the public checks, and the
+//! same calls from an object that is linked in.
 
 const std = @import("std");
 const zipir = @import("zipir");
@@ -189,5 +190,24 @@ test "[integration] - [package]: the public checks equal a member's trailer and 
         } else {
             try std.testing.expectEqual(adler.final(), std.mem.readInt(u32, bytes[bytes.len - 4 ..][0..4], .big));
         }
+    }
+}
+
+test "[integration] - [package]: an object that holds every format works when linked, and brings no crash reporter along" {
+    var compressed: [TEXT.len + 1024]u8 = undefined;
+    var plain: [TEXT.len]u8 = undefined;
+    inline for (.{ "gzip", "zlib", "deflate", "bgzf", "zstd", "lz4", "snappy" }) |format| {
+        const Call = fn ([*]const u8, usize, [*]u8, usize) callconv(.c) usize;
+        const compress = @extern(*const Call, .{ .name = "package_compress_" ++ format });
+        const decompress = @extern(*const Call, .{ .name = "package_decompress_" ++ format });
+        const len = compress(TEXT, TEXT.len, &compressed, compressed.len);
+        try std.testing.expect(len > 0 and len < TEXT.len / 4);
+        try std.testing.expectEqual(TEXT.len, decompress(&compressed, len, &plain, plain.len));
+        try std.testing.expectEqualStrings(TEXT, &plain);
+    }
+    const object = @embedFile("package_object");
+    try std.testing.expect(std.mem.indexOf(u8, object, "zipir: input and output overlap") != null);
+    for ([_][]const u8{ "panic: ", "stack trace", "debug_info_section" }) |part| {
+        try std.testing.expectEqual(null, std.mem.indexOf(u8, object, part));
     }
 }

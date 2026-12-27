@@ -4,6 +4,7 @@
 //! follows a window that moves down by `distance` and leaves 0 for every position that falls out of it.
 
 const std = @import("std");
+const wrongCall = @import("wrong_call.zig").wrongCall;
 
 pub fn zero(bytes: []u8) void {
     fill(bytes, 0);
@@ -38,7 +39,7 @@ pub inline fn put(comptime T: type, to: [*]u8, bytes: T) void {
 }
 
 pub inline fn requireApart(input: []const u8, output: []const u8) void {
-    if (!apart(input, output)) @panic("zipir: input and output overlap");
+    if (!apart(input, output)) wrongCall("input and output overlap");
 }
 
 pub fn apart(a: []const u8, b: []const u8) bool {

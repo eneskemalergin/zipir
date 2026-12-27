@@ -13,6 +13,7 @@
 
 const std = @import("std");
 const copy = @import("../kernel/copy.zig");
+const wrongCall = @import("../kernel/wrong_call.zig").wrongCall;
 const engine = @import("../engine/zstd/decode.zig");
 const stream_reader = @import("../stream/reader.zig");
 const stream_writer = @import("../stream/writer.zig");
@@ -550,7 +551,7 @@ pub const Compressor = struct {
     }
 
     pub fn pledge(self: *Compressor, size: u64) void {
-        if (self.writer.vtable != &vtable or self.header_written or self.writer.end != 0) @panic("zipir: pledge comes after init and before the first write");
+        if (self.writer.vtable != &vtable or self.header_written or self.writer.end != 0) wrongCall("pledge comes after init and before the first write");
         self.pledged = size;
     }
 

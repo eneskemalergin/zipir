@@ -15,6 +15,7 @@ const std = @import("std");
 const engine = @import("../engine/decode.zig");
 const codes = @import("../engine/codes.zig");
 const copy = @import("../kernel/copy.zig");
+const wrongCall = @import("../kernel/wrong_call.zig").wrongCall;
 
 pub const TrailingData = enum { reject, leave };
 
@@ -173,7 +174,7 @@ pub fn Decompressor(comptime Framing: type) type {
         }
 
         fn seekTo(self: *Self, source: *std.Io.File.Reader, coffset: u64, skip: u64, in_block: bool) DecompressError!void {
-            if (self.staging.input != &source.interface) @panic("zipir: seek needs the reader that init got");
+            if (self.staging.input != &source.interface) wrongCall("seek needs the reader that init got");
             const options = self.framing.options;
             source.seekTo(coffset) catch return self.refuse(error.ReadFailed);
             self.init(&source.interface, options);

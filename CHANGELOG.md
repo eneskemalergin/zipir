@@ -12,6 +12,7 @@ Changes by version, newest first. Before 1.0, a minor version may change the API
 
 ### Fixed
 
+- **Size of objects and libraries**: zipir inside an object or a library, such as one for a C program or for a second CPU, is about 170 KB smaller in release builds, as it was in 0.5.3. Version 0.6.0 brought Zig's crash reporter into each of them. A wrong call there still prints its message and aborts. In a Zig program it is a panic, as before, and so it is wherever the root has a panic handler of its own.
 - **Portable builds** (`-Dkernel-backend=portable`): no longer link the CPU-specific kernels. A program can hold a second copy of zipir, such as one inside another library, if that copy is portable.
 - **zstd frames of timestamps** (`even`, `dense`): evenly spaced times, counters, and other 8-byte numbers whose upper bytes repeat could take up to twice the space that `zstd` needs at its default level. They now take about the same space. Writing and reading them takes longer than before, when most of the repeats were missed: reading takes about as long as for a frame from `zstd`, and writing at `even` up to a third longer. Other data keeps its bytes, but for a few frames that differ by a fraction of a percent.
 
