@@ -62,7 +62,7 @@ package_source() {
 
     # A fresh consumer fetches the archive (never a checkout) and runs the outside-package tests against it.
     mkdir "$work/consumer"
-    cp integration/package-consumer/build.zig integration/package-consumer/main.zig "$work/consumer/"
+    cp integration/package-consumer/*.zig "$work/consumer/"
     (
         cd "$work/consumer"
         cat > build.zig.zon <<'ZON'
@@ -72,7 +72,7 @@ package_source() {
     .fingerprint = 0x4f58c3b67c1e05d2,
     .minimum_zig_version = "0.16.0",
     .dependencies = .{},
-    .paths = .{ "build.zig", "build.zig.zon", "main.zig" },
+    .paths = .{""},
 }
 ZON
         zig fetch --global-cache-dir "$work/zig-cache" --save=zipir "$archive"

@@ -1,7 +1,8 @@
 //! Ends the program in every build on a call that breaks a rule of the interface. A Zig program gets a panic, and so
-//! does a root with a panic handler of its own. An object or a library in a release build prints the message and
-//! aborts instead: a panic there would bring in the crash reporter of the standard library, which is larger than any
-//! decoder here, and once more for each object.
+//! does a root with a panic handler of its own. An object or a library that is built without safety checks, for Linux
+//! or macOS, prints the message and aborts instead: a panic there would bring in the crash reporter of the standard
+//! library, which is larger than any decoder here, and once more for each object. Where safety checks are on, that
+//! reporter is there anyway.
 
 const std = @import("std");
 const builtin = @import("builtin");
