@@ -54,7 +54,7 @@ pub fn build(b: *std.Build) void {
     kernel_options.addOption(KernelBackend, "kernel_backend", kernel_backend);
     kernel_options.addOption(bool, "as_object", false);
     for (BACKENDS) |backend| {
-        const mode = backendMode(target, backend.features);
+        const mode = if (kernel_backend == .portable) .absent else backendMode(target, backend.features);
         kernel_options.addOption(Mode, backend.name, mode);
         if (mode == .object) mod.addObject(backendObject(b, target, optimize, backend.name, backend.features));
     }
