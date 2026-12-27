@@ -1064,6 +1064,40 @@ test "[property] - [zstd]: the slice decoder and the reader agree on every trunc
     try support.expectSliceDecoderPropertyScaled(zstd);
 }
 
+test "[failure] - [zstd]: a block that is damaged in its literals and cut behind them names the damage, by slice and by reader" {
+    const allocator = std.testing.allocator;
+    const plain = try allocator.alloc(u8, 3000);
+    defer allocator.free(plain);
+    var prng = std.Random.DefaultPrng.init(146);
+    var back: usize = 0;
+    for (plain, 0..) |*letter, i| {
+        if (i % 40 == 0) back = 1 + prng.random().uintLessThan(usize, @max(i, 1));
+        letter.* = if (i >= 200 and i % 40 < 12) plain[i - back] else "etaoin shrdlu\n"[prng.random().uintLessThan(usize, 14)];
+    }
+    const encoder = try allocator.create(zstd.Compressor);
+    defer allocator.destroy(encoder);
+    const stream = try encodeOne(allocator, encoder, .even, plain);
+    defer allocator.free(stream);
+    const slicer = try allocator.create(zstd.SliceDecoder);
+    defer allocator.destroy(slicer);
+    const reader = try allocator.create(zstd.Decompressor);
+    defer allocator.destroy(reader);
+    const buffer = try allocator.alloc(u8, 2 * plain.len);
+    defer allocator.free(buffer);
+    var damaged: usize = 0;
+    for (0..60) |k| {
+        const at = 9 + k * 7;
+        stream[at] ^= @as(u8, 1) << @intCast(k % 8);
+        defer stream[at] ^= @as(u8, 1) << @intCast(k % 8);
+        for ([_]usize{ 1, 5, 20, 60, 100, stream.len / 3 }) |missing| {
+            const cut = stream[0 .. stream.len - missing];
+            try support.expectSliceMatchesReader(zstd, slicer, reader, cut, buffer[0..plain.len], buffer[plain.len..]);
+            if (slicer.decode(cut, buffer[0..plain.len])) |_| return error.TestUnexpectedResult else |err| damaged += @intFromBool(err == error.BadHuffman);
+        }
+    }
+    try std.testing.expect(damaged > 20);
+}
+
 test "[fuzz] - [zstd]: any bit flipped in a checksummed frame fails or decodes the same bytes" {
     const allocator = std.testing.allocator;
     const stream = CORPUS[4][0];

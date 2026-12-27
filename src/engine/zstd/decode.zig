@@ -184,7 +184,7 @@ fn decodeFrame(tables: *Tables, src: []const u8, used: *usize, out: []u8, start:
                 ip += 1;
             },
             2 => {
-                if (src.len - ip < block.size) return error.Truncated;
+                if (src.len - ip < block.size) return cutBlock(tables, &state, src[ip..], block.size, frame.block_max);
                 pos = decodeBlock(tables, &state, src[ip..][0..block.size], out, pos, .{ .lowest = start }, frame.block_max) catch |e| {
                     if (e != error.OutputLimitExceeded) return e;
                     return verifyBlock(tables, &state, src[ip..][0..block.size], out, pos, .{ .lowest = start }, frame.block_max);
@@ -643,6 +643,27 @@ inline fn copyMatch(dst: [*]u8, offset: usize, len: usize) void {
     if (!done) copyPeriodic(dst, offset, len);
 }
 
+noinline fn cutBlock(tables: *Tables, state: *Entropy, src: []const u8, size: usize, block_max: u32) Error {
+    @branchHint(.cold);
+    const head_len = @min(size, 5);
+    if (src.len < head_len) return error.Truncated;
+    const head = src[0..head_len];
+    const section = literalsLength(head, size) catch |e| return e;
+    if (src.len < section) return error.Truncated;
+    const lits = literalsHeader(head, head_len) catch |e| return e;
+    if (lits.size > block_max) return error.BadLiterals;
+    if (lits.kind < 2) return error.Truncated;
+    const stream = literalStream(tables, state, lits, src[lits.header..section]) catch |e| return e;
+    verifyLiterals(tables, state, lits, stream) catch |e| return e;
+    return error.Truncated;
+}
+
+fn verifyLiterals(tables: *Tables, state: *const Entropy, lits: Literals, stream: []const u8) Error!void {
+    const table = state.huf.?;
+    const checked = if (lits.four) entropy.verify4(&tables.huf, table, lits.size, stream) else entropy.verify1(&tables.huf, table, lits.size, stream);
+    checked catch return error.BadHuffman;
+}
+
 noinline fn verifyBlock(tables: *Tables, state: *Entropy, src: []const u8, out: []u8, pos: usize, history: History, block_max: u32) Error!usize {
     @branchHint(.cold);
     const head = src[0..@min(src.len, 5)];
@@ -651,10 +672,7 @@ noinline fn verifyBlock(tables: *Tables, state: *Entropy, src: []const u8, out: 
     if (lits.size <= out.len - pos) return error.OutputLimitExceeded;
     const body = src[lits.header..section];
     if (lits.kind >= 2) {
-        const stream = try literalStream(tables, state, lits, body);
-        const table = state.huf.?;
-        const checked = if (lits.four) entropy.verify4(&tables.huf, table, lits.size, stream) else entropy.verify1(&tables.huf, table, lits.size, stream);
-        checked catch return error.BadHuffman;
+        try verifyLiterals(tables, state, lits, try literalStream(tables, state, lits, body));
     }
     const placed: Placed = .{ .lit = out.len, .end = out.len + lits.size, .full_lit = pos + block_max - lits.size, .room_error = error.OutputLimitExceeded };
     return sequences(.virtual, tables, state, src[section..], out, pos, history, placed);
