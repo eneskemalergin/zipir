@@ -4,17 +4,22 @@ Changes by version, newest first. Before 1.0, a minor version may change the API
 
 ## [Unreleased]
 
+## [0.6.1] - 2026-12-26
+
+Timestamps and similar numbers take much less space in zstd frames, and zipir inside an object or a library is about as small as it was before 0.6.0. Text, source code, and BAM files are read faster from gzip, zlib, and BGZF. Nothing needs action: files of earlier versions read as before, and earlier versions read what this one writes.
+
 ### Changed
 
-- **zstd compression speed** (`fast`): streams of more than 640 KiB compress faster. The bytes are the same.
-- **gzip, zlib, raw DEFLATE, and BGZF reading speed**: text, JSON, and source code decode about 5% faster, and BAM files and short reads in FASTQ 1% to 2%.
-- **LZ4 reading speed** (`lz4.Decompressor`, `lz4.SliceDecoder`): frames of up to a few KiB decode faster.
+- **Reading speed of gzip, zlib, raw DEFLATE, and BGZF**: text, JSON, and source code take less time. BAM files and short reads in FASTQ gain a little, and mzML text with compressed arrays takes very slightly longer.
+- **Reading speed of LZ4** (`lz4.Decompressor`, `lz4.SliceDecoder`): small frames take less time.
+- **Writing speed of zstd** (`fast`): long streams take less time. The bytes are the same.
 
 ### Fixed
 
-- **Size of objects and libraries**: zipir inside an object or a library, such as one for a C program or for a second CPU, is as small as in 0.5.3 again when it is built with `ReleaseFast` or `ReleaseSmall`. Version 0.6.0 brought Zig's crash reporter into each of them, 170 KB or more. A wrong call there still prints its message and aborts. In a Zig program it is a panic, as before, and so it is wherever the root has a panic handler of its own.
-- **Portable builds** (`-Dkernel-backend=portable`): no longer link the CPU-specific kernels. A program can hold a second copy of zipir, such as one inside another library, if that copy is portable.
-- **zstd frames of timestamps** (`even`, `dense`): evenly spaced times, counters, and other 8-byte numbers whose upper bytes repeat could take up to twice the space that `zstd` needs at its default level. They now take about the same space. Writing and reading them takes longer than before, when most of the repeats were missed: reading takes about as long as for a frame from `zstd`, and writing at `even` up to a third longer. Other data keeps its bytes, but for a few frames that differ by a fraction of a percent.
+- **zstd frames of timestamps** (`even`, `dense`): evenly spaced times, counters, and other 8-byte numbers whose upper bytes repeat could take up to twice the space that `zstd` needs at its default level. Now they take about the same. Such frames take longer to write and to read than before, when most of the repeats were missed: reading is level with frames of `zstd`, and writing at `even` takes up to a third longer than `zstd` does. Other data keeps its bytes, except for a few frames that differ slightly in size.
+- **Damaged zstd frames that are also cut** (`zstd.SliceDecoder`): the error names the damage where it comes first, as the reader does. Before, it was always `Truncated`.
+- **Size of objects and libraries**: zipir inside an object or a library, such as one for a C program or for a second CPU, is small again when it is built with `ReleaseFast` or `ReleaseSmall`. Version 0.6.0 brought Zig's crash reporter into each of them, which is larger than most of the decoders. A wrong call there still prints its message and aborts. In a Zig program it is a panic, as before, and so it is wherever the root has a panic handler of its own.
+- **Portable builds** (`-Dkernel-backend=portable`): no longer link the kernels for particular CPUs. So a program can hold a second copy of zipir, such as one inside another library, if that copy is portable. Before, the linker refused it on a build for older CPUs.
 
 ## [0.6.0] - 2026-12-25
 
@@ -296,7 +301,8 @@ The first version under the name zipir (it began as z-flate). It was tagged but 
 - Streaming zlib decompression with RFC 1950 header checks, Adler-32 (an AVX2 kernel when the CPU has it), a trailing-data policy, and an output limit.
 - The `zipir compress`, `decompress`, and `test` commands for gzip.
 
-[Unreleased]: https://github.com/eneskemalergin/zipir/compare/v0.6.0...HEAD
+[Unreleased]: https://github.com/eneskemalergin/zipir/compare/v0.6.1...HEAD
+[0.6.1]: https://github.com/eneskemalergin/zipir/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/eneskemalergin/zipir/compare/v0.5.3...v0.6.0
 [0.5.3]: https://github.com/eneskemalergin/zipir/compare/v0.5.2...v0.5.3
 [0.5.2]: https://github.com/eneskemalergin/zipir/compare/v0.5.1...v0.5.2

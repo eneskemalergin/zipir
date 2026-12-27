@@ -8,7 +8,7 @@ Fetch the release's source package into your project. It holds the build files, 
 
 <!-- run: skip fetches from the network into the project's build.zig.zon -->
 ```console
-$ zig fetch --save=zipir https://github.com/eneskemalergin/zipir/releases/download/v0.6.0/zipir-0.6.0-source.tar.gz
+$ zig fetch --save=zipir https://github.com/eneskemalergin/zipir/releases/download/v0.6.1/zipir-0.6.1-source.tar.gz
 ```
 
 Zig records the package and its hash in your `build.zig.zon`. Fetch the archive, never a live checkout or `.`: a fetch copies what it is given into Zig's package cache.
